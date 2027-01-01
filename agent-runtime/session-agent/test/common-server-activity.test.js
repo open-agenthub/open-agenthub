@@ -537,3 +537,25 @@ test('only one single-select question can finish with one chat reply', async () 
   assert.deepEqual(calls.map(([launch, body]) => [launch, body.questionNumber]),
     [1, 2, 3, 4, 5].map(number => ['launch-a', number]));
 });
+
+test('the request of a hook that is gone is taken back at the hub, and only that one (#1095)', async t => {
+  const { spawn } = require('node:child_process');
+  const calls = [];
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_MODE: 'autonomous' }, {}, { fetchResponse(url) {
+    if (url.includes('/expire')) { calls.push(url.split('/permission/')[1]); return { ok: calls.length > 1, status: calls.length > 1 ? 200 : 503 }; }
+  } });
+  const hooks = [spawn('sleep', ['60']), spawn('sleep', ['60'])];
+  t.after(() => hooks.forEach(hook => hook.kill('SIGKILL')));
+  await Promise.all(hooks.map(hook => new Promise(done => hook.once('spawn', done))));
+  const tell = async body => (await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'approval-request', ...body }), '127.0.0.1')).status;
+  assert.equal(await tell({ id: 'main', pid: hooks[0].pid }), 200);
+  assert.equal(await tell({ id: 'background', pid: hooks[1].pid }), 200);
+  assert.equal(await tell({ id: '../x', pid: hooks[1].pid }), 400);
+  const look = h.intervals.filter(i => i.ms === 2000).at(-1).callback;
+  await look();
+  assert.deepEqual(calls, []);
+  hooks[0].kill('SIGKILL');
+  await new Promise(done => hooks[0].once('exit', done));
+  for (let i = 0; i < 3; i++) await look();
+  assert.deepEqual(calls, Array(2).fill('main/expire?interrupted=true'));
+});

@@ -280,6 +280,41 @@ public static class ChatFormatting
         return earlier + "\n\n" + later;
     }
 
+    /// <summary>The last message of a delivery that was stopped between its parts (docs/chat-relay.md).</summary>
+    public const string PartMissing = "A part of this answer may be missing. Full answer in the session.";
+
+    /// <summary>
+    /// Sends the parts of an answer one after the other. <paramref name="allowed"/> is asked before every part after the
+    /// first: the chat may have been unlinked or the session deleted meanwhile. <paramref name="send"/> is false when a
+    /// part did not arrive. The rest is then not sent, and the chat is told if it can still be reached: also when the
+    /// hub shuts down in between.
+    /// </summary>
+    /// <returns>Whether every part arrived.</returns>
+    public static async Task<bool> SendPartsAsync(IReadOnlyList<string> parts, Func<CancellationToken, Task<bool>> allowed,
+        Func<int, string, CancellationToken, Task<bool>> send, CancellationToken ct, int paceMs = 1100)
+    {
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var sent = false;
+            try
+            {
+                if (i > 0)
+                {
+                    await Task.Delay(paceMs, ct); // The chats tolerate about one message per second.
+                    if (!await allowed(ct)) return false;
+                }
+                sent = await send(i, parts[i], ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            if (sent) continue;
+            if (i == 0) return false;
+            using var last = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            if (await allowed(last.Token)) await send(i, PartMissing, last.Token);
+            return false;
+        }
+        return true;
+    }
+
     /// <summary>Answers a reply that was not typed because of a dialog (docs/chat-relay.md).</summary>
     public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent — " + takes switch
     {

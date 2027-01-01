@@ -67,8 +67,10 @@ public sealed class InternalController : AgentResponseController
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null, ISessionSharingService? sharing = null,
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
-        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null)
+        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
+        ChatDeliveries? deliveries = null)
     {
+        _deliveries = deliveries;
         _runs = runs;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
@@ -97,19 +99,33 @@ public sealed class InternalController : AgentResponseController
             ?? true;
     }
 
+    private readonly ChatDeliveries? _deliveries;
+
     private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
 
     private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
     {
         var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, dialog) : null;
-        // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
-        // must not delay the others or the agent hook's POST. Every notifier catches
-        // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver))
-            .Select(n => question is not null && n is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram
-                ? telegram.NotifyAsync(rec, ev, message, ct, question.RecordAsync)
-                : n.NotifyAsync(rec, ev, message, ct)));
-        if (question is not null) await SharedQuestions!.AskAsync(rec, message, question);
+        // Now, not at the delivery: a prompt that comes in between is not answered by this.
+        var prompts = _completions is null ? null : await _completions.PromptsAsync(rec.Id, ct);
+        // Each chat on its own: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing) must not delay the others
+        // or the agent hook's POST. Every notifier catches its own failures internally.
+        async Task NotifyAsync(INotifier notifier, CancellationToken token)
+        {
+            if (question is not null && notifier is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram)
+            {
+                await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync, prompts);
+                await SharedQuestions!.AskAsync(rec, message, question);
+            }
+            else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
+            else await notifier.NotifyAsync(rec, ev, message, token);
+        }
+        var notifiers = _notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver)).ToList();
+        await Task.WhenAll(notifiers.Select(n =>
+            _deliveries?.Enqueue(rec.Id, n.GetType().Name, token => NotifyAsync(n, token)) == true ? Task.CompletedTask : NotifyAsync(n, ct)));
+        // The copies name the owner's Telegram messages, so they follow those.
+        if (question is not null && !notifiers.Any(n => n is AgentHub.Api.Chat.Telegram.TelegramNotifier))
+            await SharedQuestions!.AskAsync(rec, message, question);
         if (!skipChat && SharedQuestions is { } relay)
             await relay.NotifyAsync(rec, ev, message, ct);
     }
@@ -131,11 +147,11 @@ public sealed class InternalController : AgentResponseController
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
+    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct, ChatCompletions.Report report = default)
     {
         if (_completions is null) return;
         foreach (var (platform, text) in await CompletionNoticesAsync(session, outcome, summary, reason, ct))
-            await _completions.QueueAsync(session, platform, text, ct);
+            await _completions.QueueAsync(session, platform, text, ct, report);
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> CompletionNoticesAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
@@ -173,7 +189,11 @@ public sealed class InternalController : AgentResponseController
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
     /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null);
+    /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
+    /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
+    /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
+        bool Continued = false, bool Failed = false, string? Turn = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -325,7 +345,8 @@ public sealed class InternalController : AgentResponseController
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)
-            await CompleteAsync(rec, body.Message.TrimEnd().EndsWith('?') ? "waiting for you" : "done", body.Message, null, ct);
+            await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
@@ -388,6 +409,27 @@ public sealed class InternalController : AgentResponseController
         var launch = Request.Headers["X-Agent-Launch"].ToString();
         if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
         await _store.SetRuntimeMcpProblemsAsync(id, session.CallbackToken, _run.Recorded, launch, body.Servers, ct);
+        return NoContent();
+    }
+
+    public record RuntimeNoticeReport(string[]? Notices);
+
+    /// <summary>What a person should know about this start, as words the web app has a sentence for. Each report replaces the one before.</summary>
+    [HttpPost("runtime-notices")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> ReportNotices(string id, [FromBody] RuntimeNoticeReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Notices is not { Length: <= 5 } || body.Notices.Any(n => n is not ("extension-missing" or "setup-token-refused"))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRuntimeNoticesAsync(id, session.CallbackToken, _run.Recorded, launch, body.Notices, ct);
         return NoContent();
     }
 
@@ -599,6 +641,19 @@ public sealed class InternalController : AgentResponseController
         return Ok(await _accountFailover.HandleAsync(rec, body with { Detail = detail }, ct));
     }
 
+    /// <summary>Claude refused the setup token this session runs on. The account is marked and nobody is moved: a broken
+    /// account must stay visible (docs/claude-setup-token.md).</summary>
+    [HttpPost("setup-token-refused")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> SetupTokenRefused(string id, [FromBody] SetupTokenRefusedReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } rec) return Unauthorized();
+        if (body.Fingerprint is not { Length: 64 }) return BadRequest();
+        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label)
+            await NotifyAllAsync(rec, "account-refused", $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct);
+        return NoContent();
+    }
+
     /// <summary>Persists a subscription credential file uploaded by the matching provider agent.</summary>
     [HttpPut("{agent}-credentials")]
     public async Task<IActionResult> ProviderCredentials(string id, string agent, CancellationToken ct)
@@ -803,11 +858,12 @@ public sealed class InternalController : AgentResponseController
     /// hook gets that decision back and can still honor it.
     /// </summary>
     [HttpPost("permission/{reqId}/expire")]
-    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct, [FromQuery] bool answeredInSession = false)
+    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct,
+        [FromQuery] bool answeredInSession = false, [FromQuery] bool interrupted = false)
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : null);
+        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : interrupted ? "interrupted" : null);
         if (resolved is null)
         {
             // Decided already. If it was kept for a repeated call, that call will not come from this hook any more.

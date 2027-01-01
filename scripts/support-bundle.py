@@ -70,7 +70,7 @@ SCHEMA_NAMES = frozenset((
     'SessionShareStore',
     'SingleUserOwnerStore',
     'SkillEmbeddingStore',
-    'SkillStore',
+    'SkillSearchVector', 'SkillStore',
     'SlackThreadStore',
     'UsageLimitStore',
     'UserDirectory',

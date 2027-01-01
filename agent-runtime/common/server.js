@@ -28,6 +28,8 @@ const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('.
 const { createSecretMask } = require('./secret-mask');
 const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
+const { isPassingStatus } = require('./hub-wait');
+const { createRequestWatch } = require('./request-watch');
 const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
@@ -197,7 +199,7 @@ function createCommonServer(options = {}) {
   const attachmentMaterializer = supplied.attachmentMaterializer ||
     new AttachmentMaterializer({ env, fetch: fetchImpl, store: fileStore });
   const workspaceDiff = supplied.workspaceDiff || createWorkspaceDiff(env.AGENTHUB_WORKSPACE_ROOT || '/workspace');
-  const secretMask = supplied.secretMask || createSecretMask({ env, fs });
+  const secretMask = supplied.secretMask || createSecretMask({ env, fs, own: driver.secretValues });
   const installGitIdentity = supplied.installGitIdentity ||
     (payload => gitIdentity.install(payload, { setupCliAuth: require('node:path').join(__dirname, 'setup-cli-auth.sh') }));
 
@@ -218,6 +220,8 @@ function createCommonServer(options = {}) {
   // commands and tools launched by the provider inherit this environment. Code
   // running as the agent user is therefore inside the credential trust boundary.
   const agentEnv = childEnv === undefined ? env : { ...env, ...childEnv };
+  // A credential that can be exchanged while this server runs is added at each start.
+  const startEnv = () => typeof driver.startEnv === 'function' ? driver.startEnv(agentEnv) : agentEnv;
 
   const port = parseInt(env.AGENTHUB_PORT || '7681', 10);
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
@@ -391,6 +395,11 @@ function createCommonServer(options = {}) {
   // A replica may disappear after the pod accepted a push but before recording it.
   // Keep only recent IDs and acknowledgements, never the body or a retryable refusal.
   const pushReceipts = new Map();
+  const accountWatch = callback && token && typeof driver.createAccountWatch === 'function'
+    ? driver.createAccountWatch({ env, files: fs.promises, send: sendStartReport, now, extensionAlive: () => modAlive(),
+      interactive: mode === 'interactive' && env.AGENTHUB_UI_MODE !== 'chat' }) : null;
+  // The mod is not there and will not come: what it would have done falls to the terminal.
+  const withoutMod = () => accountWatch?.extensionMissing() === true;
   // The CLI's own usage-limit notice, read off its output (docs/account-limits.md). Armed once
   // per agent start; the hub hears the first hit and nothing more until the next start.
   const limitDetector = createLimitDetector({
@@ -409,7 +418,7 @@ function createCommonServer(options = {}) {
   // (driver.turnHooks) and that has no mod to hand them to (docs/priority-messages.md, #173).
   const nextTurn = driver.turnHooks === true && mode === 'interactive'
     ? createNextTurnDelivery({
-      now, fetchImpl, callback, token, takeMessages: driver.fleetNextTurn !== false,
+      now, fetchImpl, callback, token, get takeMessages() { return driver.fleetNextTurn !== false || withoutMod(); },
       interruptKeys: driver.interruptKeys, guard: noDialog,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)),
       Terminal: supplied.HeadlessTerminal && (() => supplied.HeadlessTerminal),
@@ -571,6 +580,12 @@ function createCommonServer(options = {}) {
 
   // Activity is opt-in so older terminal viewers keep receiving only PTY bytes. Control frames
   // are never remembered: replaying an old working state would leave a finished turn spinning.
+  const requestWatch = createRequestWatch({ now, setIntervalImpl, clearIntervalImpl, withdraw: async id => {
+    const response = await fetchImpl(`${callback}/permission/${id}/expire?interrupted=true`, { method: 'POST', redirect: 'error',
+      headers: { ...hubHeaders, 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) });
+    // A refusal stays one; only a hub that is away is asked again.
+    return !isPassingStatus(response.status);
+  } });
   const activityClients = new Set();
   // Older hubs subscribe without a role. Only a positive grant includes command details.
   const detailClients = new WeakSet();
@@ -1474,7 +1489,11 @@ function createCommonServer(options = {}) {
   // The body is rebuilt here from a fixed list of numeric fields, whatever the driver returned:
   // the files it reads hold the whole conversation, and none of it may reach the hub this way.
   let lastUsageReport = '';
-  function postUsage(done, required = false) {
+  function postUsage(done, required = false, looked = false) {
+    // A run that the provider refused at once is over before the first look.
+    // Bounded, because the report repeats while the hub does not answer.
+    if (accountWatch && !looked) return void Promise.race([accountWatch.check(transcriptFile),
+      new Promise(resolve => setTimeoutImpl(resolve, 3_000))]).finally(() => postUsage(done, required, true));
     void models?.check(transcriptFile);
     if (!callback || !token || typeof driver.readUsage !== 'function') return done();
     let totals = null;
@@ -1700,7 +1719,7 @@ function createCommonServer(options = {}) {
 
   function startPiped(command) {
     const child = spawnProcess(command.cmd, command.args, {
-      cwd, env: agentEnv, stdio: ['pipe', 'pipe', 'pipe']
+      cwd, env: startEnv(), stdio: ['pipe', 'pipe', 'pipe']
     });
     // Writable streams can emit `error` in addition to invoking the write callback.
     // The callback assigns failure to its chat turn; this listener keeps the runtime alive.
@@ -1814,6 +1833,7 @@ function createCommonServer(options = {}) {
     forwardedLimits.clear();
     launchedAt = now();
     models?.reset(launchedAt);
+    accountWatch?.started();
     if (!firstLaunchedAt) firstLaunchedAt = launchedAt;
     chatMode = command.pipe === true;
     // A piped CLI reads its stream from the start; there is no screen to wait for.
@@ -1829,7 +1849,7 @@ function createCommonServer(options = {}) {
 
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
-      cwd, env: agentEnv
+      cwd, env: startEnv()
     });
 
     // A login wrapper can wait for a person before it runs the command.
@@ -2128,11 +2148,16 @@ function createCommonServer(options = {}) {
       fileError(response, 400, 'invalid_credential');
       return;
     }
+    if (live && driver.takesLiveReload?.(env, body) === false) {
+      fileError(response, 409, 'live_reload_unsupported');
+      return;
+    }
 
     const target = credentials.credentialTarget(env, driver);
     credentials.writeBaselineHash(credentials.baselineFile(env), credentials.sha256(body), fs);
     if (typeof driver.installCredential === 'function') driver.installCredential(env, body, target, fs);
     else credentials.writeCredentialFile(target, body, fs);
+    secretMask.refresh();
     if (live) {
       // The same login with new tokens: the CLI notices the file changed and uses it on its
       // next request, so a restart would only cost the user a running turn.
@@ -2416,7 +2441,7 @@ function createCommonServer(options = {}) {
       sendJson(response, 200, result);
     }
 
-    if (modNextTurn && !message.priority && nextTurn) {
+    if (modNextTurn && !message.priority && nextTurn && !withoutMod()) {
       modPending = true;
       return modAlive() ? acknowledge({ delivered: 'next-turn' }) : unavailable('not_priority');
     }
@@ -2430,7 +2455,7 @@ function createCommonServer(options = {}) {
       return;
     }
     if (!message.priority) {
-      if (!nextTurn || driver.fleetNextTurn === false || chatMode) return unavailable('not_priority');
+      if (!nextTurn || (driver.fleetNextTurn === false && !withoutMod()) || chatMode) return unavailable('not_priority');
       // Not typed now: the agent may be mid-turn or in a menu. The hub leaves the row in the
       // inbox, and the turn's end (or an idle prompt) takes it from there.
       nextTurn.accept();
@@ -2532,6 +2557,12 @@ function createCommonServer(options = {}) {
       const exit = body.waiting && Number.isInteger(body.curlExit) && body.curlExit >= 0 && body.curlExit <= 255
         ? ' (curl exit ' + body.curlExit + ')' : '';
       console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's' + exit);
+      return sendJson(response, 200, {});
+    }
+    if (event === 'approval-request') {
+      if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) return fileError(response, 400, 'invalid_event');
+      if (body.done === true) requestWatch.done(body.id);
+      else if (Number.isSafeInteger(body.pid) && body.pid > 1) requestWatch.add(body.id, body.pid);
       return sendJson(response, 200, {});
     }
     // Autonomous runs have approval hooks too, but no interactive turn queue.
@@ -3444,7 +3475,7 @@ function createCommonServer(options = {}) {
   // the ETag an unchanged library costs one small request per interval.
   // Discover even without a viewer: a coordinator can clear between persistence ticks.
   if (typeof driver.findTranscript === 'function') {
-    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); } }, 1000);
+    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); void accountWatch?.check(file); } }, 1000);
   }
 
   const skillsSyncMs = skillsSyncIntervalMs(env);

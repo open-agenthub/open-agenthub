@@ -45,6 +45,15 @@ function turnOf(payload) {
   return typeof id === 'string' && id ? id : null;
 }
 
+/** The turn as it may leave the pod: the same for every hook of one turn, and no id of the CLI's. */
+function turnKey(payload) {
+  // Cursor numbers its answers; whether a continuation keeps the number is not verified. With a new one
+  // it counts as another turn and adds nothing.
+  const conversation = conversationOf(payload), turn = turnOf(payload) ?? payload.generation_id;
+  return conversation && turn
+    ? crypto.createHash('sha256').update(JSON.stringify([conversation, turn])).digest('hex').slice(0, 32) : undefined;
+}
+
 function noteFile(conversation, env) {
   return path.join(directory(env), PREFIX + crypto.createHash('sha256').update(conversation).digest('hex').slice(0, 16));
 }
@@ -296,4 +305,4 @@ function runSummary(env = process.env, fsImpl = fs) {
   return turn && turn.only && !turn.error && turn.text && !asks(turn.text) ? whole(note.answer) : null;
 }
 
-module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome, whole };
+module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome, turnKey, whole };

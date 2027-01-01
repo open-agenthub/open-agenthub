@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
 
 namespace AgentHub.Api.Services;
 
@@ -167,6 +168,16 @@ public interface ISessionService
     /// <summary>Renames an account or makes it the default. Null when the account does not exist.</summary>
     Task<ProviderAccountInfo?> UpdateProviderAccountAsync(string owner, AgentKind agent, string id,
         UpdateProviderAccountRequest req, CancellationToken ct = default) => throw new NotSupportedException();
+
+    /// <summary>Stores a Claude setup token: as a new account, or with <paramref name="id"/> in place of the token of that
+    /// one, whose running sessions then restart on it. Throws <see cref="ArgumentException"/> for what is no setup token
+    /// and <see cref="KeyNotFoundException"/> for an unknown account.</summary>
+    Task<StoredSetupToken> StoreSetupTokenAsync(string owner, string? id, StoreSetupTokenRequest req, CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    /// <summary>A session's setup token was refused. Returns the account's name the first time, else null.</summary>
+    Task<string?> MarkSetupTokenRefusedAsync(SessionRecord session, string fingerprint, CancellationToken ct = default)
+        => Task.FromResult<string?>(null);
 
     /// <summary>Forgets one account. Idempotent, like <see cref="DeleteProviderCredentialsAsync"/>.</summary>
     Task DeleteProviderAccountAsync(string owner, AgentKind agent, string id, CancellationToken ct = default)

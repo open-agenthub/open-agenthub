@@ -11,6 +11,7 @@
 // fleet     a message from another agent continues the turn together with the reminder
 // fleetlate the message arrives during the reminder's turn and continues that one
 // personmid a person writes while the reminder's turn still has a tool call to make
+// failed    the model fails before it has answered at all (#1114)
 // skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
@@ -24,7 +25,7 @@ const scenario = process.argv[2] || 'plain'
 const root = path.resolve(import.meta.dirname, '..', '..')
 const runtime = process.env.RUNTIME_SOURCE || path.join(root, 'agent-runtime')
 const started = Date.now()
-const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts.map(part => String(part).replace(/[\r\n]/g, ' ')))
+const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts.map(part => JSON.stringify(part)))
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const until = async (condition, ms) => { const end = Date.now() + ms; while (!condition() && Date.now() < end) await wait(100) }
 const body = async request => { const parts = []; for await (const part of request) parts.push(part); return Buffer.concat(parts).toString() }
@@ -56,6 +57,9 @@ const hub = http.createServer(async (request, response) => {
       headers: { 'content-type': 'application/json', 'x-agent-token': request.headers['x-agent-token'] }, body: raw })
     log('real hub answered', answer.status)
   }
+  // The session agent reports a submitted prompt, which ends the tracking of an answered one.
+  if (process.env.FORWARD && request.url === '/agenthub/turn' && data.event === 'prompt')
+    await fetch(`${process.env.FORWARD}/internal/sessions/s-claude/turn-started`, { method: 'POST', headers: { 'x-agent-token': request.headers['x-agent-token'] } })
   log('hub  ', request.url, raw)
   // The session agent's answer to a Stop: waiting messages become the continuation.
   if (request.url === '/agenthub/turn' && data.event === 'stop') {
@@ -88,11 +92,14 @@ const model = http.createServer(async (request, response) => {
   if (!side) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
     kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
+    if (scenario === 'failed') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
+      return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
     if (person) blocks = [{ type: 'text', text: 'ANSWER TO THE PERSON' }]
     else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
     else if (reminder && asked.includes('tool_result')) blocks = [{ type: 'text', text: 'Nothing new for the library.' }]
     else if (reminder) {
       reminderRequested = true
+      await wait(Number(process.env.REMINDER_MS || 0))
       if (['person', 'personmid', 'priority'].includes(scenario)) await new Promise(resolve => { releaseReminder = resolve })
       if (scenario === 'error') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
         return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
@@ -173,7 +180,7 @@ try {
   await until(() => /\? for shortcuts|❯/.test(screen), 40000)
   await wait(2500)
   await type('please do the work')
-  await until(() => reminderRequested || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  await until(() => reminderRequested || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
   if (scenario === 'priority') {
     await wait(300)
     inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: true, interrupt: false })

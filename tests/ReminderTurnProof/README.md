@@ -27,6 +27,10 @@ COMPLETION_PROOF=1 SHARED_PROOF=1 ConnectionStrings__Postgres=<empty database> \
 FORWARD=http://127.0.0.1:8613 IDLE_MS=3000 CODEX_BIN=<codex> NODE_PATH=<node_modules with node-pty> node hub.mjs
 ```
 
+`FROM_CHAT=1` sends the prompt from the owner's Telegram chat first (#1105). Use `IDLE_MS=8000` with it, so that
+Claude's idle notice comes after the "done" notice as it does in a pod, and run Codex with and without
+`REMINDER_MS=5000`, because the "done" notice waits three seconds.
+
 `RUNTIME_SOURCE=<checkout>/agent-runtime` runs the hooks of another version against this backend. For a
 new runtime with an older backend, build the relay host in a checkout of that version.
 

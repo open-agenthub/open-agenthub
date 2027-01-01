@@ -14,10 +14,12 @@ const payload = { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { comma
 
 // answers: [status, body] per request, the last one repeated; status 0 drops the connection.
 async function serve(answers) {
-  const requests = [];
+  const requests = [], told = [];
   const server = createServer((request, response) => {
     let body = '';
     request.on('data', chunk => { body += chunk; }).on('end', () => {
+      // The session agent's own port, where the hook says which request it waits for (#1095).
+      if (body.includes('"approval-request"')) { told.push(JSON.parse(body)); return told.length === told.lose ? request.socket.destroy() : response.writeHead(200).end('{}'); }
       requests.push({ method: request.method, path: request.url, body: body ? JSON.parse(body) : null });
       const [status, answer] = answers[Math.min(requests.length, answers.length) - 1];
       if (!status) return request.socket.destroy();
@@ -27,7 +29,7 @@ async function serve(answers) {
     });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  return { requests, port: server.address().port, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
+  return { requests, told, port: server.address().port, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise(resolve => server.close(resolve)) };
 }
 
 async function run(env, input = payload) {
@@ -228,4 +230,43 @@ test('decided tool requests read no second policy answer', async () => {
   }
   // No hub at all: nothing could have a policy.
   assert.equal((await run({}, MCP_CALLS[0])).decision, 'ask');
+});
+
+test('the session agent hears which request the hook waits for, and that it ended by itself (#1095)', async () => {
+  const agent = await serve([[200, {}]]);
+  for (const [name, answers, env] of [
+    ['decided', [[200, { id: 'req-1' }], [200, { decision: 'allow' }]], {}],
+    ['at its limit', [[200, { id: 'req-1' }], [200, { decision: 'pending' }]], { AGENTHUB_PERMISSION_POLL_SECONDS: '1' }],
+    ['handed on, because the hub went away', [[200, { id: 'req-1' }], [503]], { AGENTHUB_PERMISSION_POLL_SECONDS: '1' }]
+  ]) {
+    const hub = await serve(answers);
+    agent.told.length = 0;
+    await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port), ...env });
+    const [first, last] = agent.told;
+    assert.deepEqual({ ...first, pid: typeof first.pid }, { event: 'approval-request', id: 'req-1', pid: 'number' }, name);
+    assert.deepEqual(last, { event: 'approval-request', id: 'req-1', done: true }, name);
+    await hub.close();
+  }
+  // Ended from outside, it says nothing: then the session agent takes the request back.
+  const hub = await serve([[200, { id: 'req-1' }], [200, { decision: 'pending' }]]);
+  agent.told.length = 0;
+  const child = spawn('bash', [hook], { env: { PATH: process.env.PATH, HOME: os.tmpdir(), AGENTHUB_CALLBACK_TOKEN: 'tok', AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port) } });
+  child.stdin.end(JSON.stringify(payload));
+  while (!agent.told.length) await new Promise(next => setTimeout(next, 20));
+  assert.equal(agent.told[0].pid, child.pid);
+  child.kill('SIGTERM');
+  await new Promise(done => child.on('close', done));
+  assert.equal(agent.told.length, 1);
+  await hub.close();
+  await agent.close();
+});
+
+test('a lost report that the hook ended by itself is repeated (#1095)', async () => {
+  const agent = await serve([[200, {}]]);
+  const hub = await serve([[200, { id: 'req-1' }], [200, { decision: 'allow' }]]);
+  agent.told.lose = 2;
+  await run({ AGENTHUB_CALLBACK_URL: hub.url, AGENTHUB_PORT: String(agent.port) });
+  assert.deepEqual(agent.told.map(m => m.done), [undefined, true, true]);
+  await hub.close();
+  await agent.close();
 });

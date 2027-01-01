@@ -14,7 +14,8 @@ export async function startBackend(name) {
   // "wx" never touches a file that is there already, and only our own is removed again.
   try { fs.writeFileSync(kube, 'apiVersion: v1\nkind: Config\nclusters: [{name: x, cluster: {server: "https://127.0.0.1:1"}}]\nusers: [{name: x, user: {token: x}}]\ncontexts: [{name: x, context: {cluster: x, user: x}}]\ncurrent-context: x\n', { flag: 'wx' }) } catch (e) { if (e.code !== 'EEXIST') throw e; madeKube = false }
   fs.mkdirSync(work, { recursive: true })
-  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=proof', '-keyout', work + '/key.pem', '-out', work + '/cert.pem'], { stdio: 'ignore' })
+  // Kept for the next start on the same database, whose keys are encrypted with it.
+  if (!fs.existsSync(work + '/cert.pem')) execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=proof', '-keyout', work + '/key.pem', '-out', work + '/cert.pem'], { stdio: 'ignore' })
   const log = fs.openSync(work + '/backend.log', 'w')
   const backend = spawn(process.env.DOTNET || 'dotnet', [dll], { cwd: work, stdio: ['ignore', log, log], env: { ...process.env, ASPNETCORE_URLS: 'http://127.0.0.1:8080', ConnectionStrings__Postgres: database, Auth__InsecureDevMode: 'true', Browser__Enabled: 'false',
     DataProtection__CertificatePem: fs.readFileSync(work + '/cert.pem', 'utf8'), DataProtection__PrivateKeyPem: fs.readFileSync(work + '/key.pem', 'utf8') } })

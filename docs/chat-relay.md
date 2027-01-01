@@ -101,6 +101,15 @@ them, and every other kind counts as input. The note holds the answer unmasked. 
 0600 beside its final name and renamed, no link is followed, and it is removed when it was used and at the
 next prompt. It lies in `TMPDIR`, outside the state directory a pause saves.
 
+A message that came from chat gets its answer as a short "done" notice and counts as answered from then
+on, so that a late idle notice cannot post a second time. A text given later in the same turn is no such
+repeat (#1105). An addition belongs to the turn it was made in: the hooks mark it `continued` and name the
+turn by a hash, and the hub adds it only to the notice of that turn, once. It joins the notice while that
+still waits for its three seconds, and is a notice of its own afterwards. While a notice waits, one of another
+turn joins it too: either can be the answer a person waits for. Treating it like any other notice
+dropped a question after "done", and before it replaced the answer. We did not reopen the message for
+every idle notice, because the plain ones repeat what was sent.
+
 An older runtime sends neither field and behaves as before. An older hub ignores both: it gets the answer
 in `message` for a plain reminder turn, and only the later text when something else was answered.
 
@@ -191,6 +200,39 @@ cancel a pending notice. Claim each notice atomically before posting because cal
 and polling workers can run on different replicas. Retrying an ambiguous network
 failure could duplicate a delivered message. Delivery is best effort if a worker
 dies after claiming or a chat service is unavailable.
+
+## Delivery does not wait for the hook (#1116)
+
+A long answer goes out in parts, about one per second, and the hooks of Codex, OpenCode and Cursor wait
+three seconds. Tied to the hook's request, the delivery ended with it and the chat missed the end of the
+answer. The hub now answers the hook at once and delivers from a queue in memory
+(`backend/Chat/ChatDeliveries.cs`), one message at a time for each session and chat, in the order they
+were reported. At most 20 wait for one session and chat and 500 in all; more are dropped with a line in the
+log. Before every part after the first the relay asks again whether the chat is still linked and the session
+still exists.
+
+What a report means is fixed when the hub accepts it, because its delivery can meet a newer prompt. Every
+prompt from chat has an id. The report notes the one that was open, and only that one counts as answered by
+it; with none open it answers nothing. A late delivery also leaves the working indicator of the newer prompt
+alone. A shared question is recorded only while it is still the session's current one. The chat and its
+thread are looked up at the delivery, since the person may have moved them. Plain replies follow the session
+whose message arrived last, which is the one the person sees.
+
+The order holds within one replica: two reports of a session that reach different replicas can overlap, as
+they could before. What is reported after the queue has ended at a shutdown is delivered within the
+request, as it was before.
+
+At a shutdown the hub has 20 seconds for what is running and then 5 to tell the chat that a part may be
+missing. The time counts from the signal: the host stops the web server first, and an open terminal can keep
+that busy for the whole 30 seconds the pod has. A part that the chat refuses ends the message with the same
+hint. A hub that crashes loses what it had not sent.
+
+- *Rejected: a longer timeout in the hook.* It holds up the end of the agent's turn for as long as the chats
+  need, and a restart still loses the rest.
+- *Rejected: the queue of the copies for Collaborators.* It runs its work side by side, so the parts of two
+  answers could mix, and it exists only with the Enterprise licence.
+- *Not now: deliveries in a table.* It would survive a crash, but needs a row per chat with the state of every
+  part in three relays. A crash in the middle of a delivery is rare. The design is in #1116.
 
 ## Current notification settings
 

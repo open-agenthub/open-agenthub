@@ -25,7 +25,7 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
     private string Database => new NpgsqlConnectionStringBuilder(Server) { Database = _name, Pooling = false }.ConnectionString;
 
     public Task InitializeAsync() => Server == "" ? Task.CompletedTask : ExecuteAsync(Server, $"CREATE DATABASE {_name}");
-    public Task DisposeAsync() => Server == "" ? Task.CompletedTask : ExecuteAsync(Server, $"DROP DATABASE IF EXISTS {_name} WITH (FORCE)");
+    public Task DisposeAsync() => Server == "" ? Task.CompletedTask : TestDatabase.DropAsync(Server, _name);
 
 
     private IConfiguration Config(string application, int? port = null, string? database = null)
@@ -293,7 +293,7 @@ public sealed class SharedSessionLockTests : IAsyncLifetime
         }
         finally
         {
-            await ExecuteAsync(Database, $"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await TestDatabase.DropAsync(Database, name);
             await ExecuteAsync(Database, $"DROP ROLE IF EXISTS {name}");
         }
     }
