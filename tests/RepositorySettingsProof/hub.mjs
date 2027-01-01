@@ -134,6 +134,34 @@ try {
   await startPod(strict.id, { answer: leftOut })
   const below = await spawnChild(strict.id, repo)
   check((await startPod(below.id, {})).setting === '0' && /session that started this one leaves them out/.test(below.repositorySettingsReason), 'a parent without them says so to its agent', String(below.repositorySettingsReason))
+
+  // The administrator's default, set on the page. The person's choices above stay and come first.
+  const fresh = 'https://elsewhere.example.com/new/one', setDefault = async value => {
+    await page.goto('http://127.0.0.1:5173/settings/session-defaults')
+    await page.locator('[data-repository-settings-default]').selectOption(value)
+    await until('the default to be stored', async () => (await api('GET', '/session-defaults')).repositorySettings === value)
+  }
+  const old = await create('from before', { repos: [{ url: fresh }] })
+  await startPod(old.id, {})
+  await setDefault('OffUnlessChosen')
+  for (const [width, colorScheme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']]) {
+    // The size of a target depends on the pointer, so the phone needs a touch screen and not only its width.
+    const view = await browser.newPage({ viewport: { width, height: 900 }, colorScheme, hasTouch: width === 390, isMobile: width === 390 })
+    await view.goto('http://127.0.0.1:5173/settings/session-defaults')
+    const size = await view.locator('[data-repository-settings-default]').boundingBox()
+    check(size.height >= (width === 390 ? 44 : 24) && await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `the setting fits at ${width} ${colorScheme}`, JSON.stringify(size))
+    await view.screenshot({ path: `${OUT}/default-${width}-${colorScheme}.png` })
+    await view.close()
+  }
+  const silent = await create('nobody chose', { repos: [{ url: fresh }] })
+  check((await startPod(silent.id, {})).setting === '0' && silent.repositorySettings === false && /unless somebody chooses/.test(silent.repositorySettingsReason), 'a request without the field starts without them, and says why', JSON.stringify(silent.repositorySettingsReason))
+  const chosen = await create('somebody chose', { repos: [{ url: fresh }], repositorySettings: true })
+  check((await startPod(chosen.id, {})).setting === '1', 'a request that asks for them gets them')
+  check((await api('GET', '/sessions/' + old.id)).repositorySettings == null && !(await api('GET', '/sessions/' + old.id)).repositorySettingsPendingRestart, 'a session from before does not change')
+  const inherits = await spawnChild(parent.id, repo)
+  check((await startPod(inherits.id, {})).setting === '1' && inherits.repositorySettings === true, 'a child follows its parent and not the default')
+  await setDefault('AsToday')
+  check((await startPod((await create('as before', { repos: [{ url: fresh }] })).id, {})).setting === '1', 'and back again')
 } catch (error) { check(false, String(error.message).split('\n')[0]); await page.screenshot({ path: OUT + '/hub-error.png' }).catch(() => {}) }
 await browser.close()
 console.log(failed ? failed + ' failed' : 'ALL PASS'); process.exit(failed ? 1 : 0)

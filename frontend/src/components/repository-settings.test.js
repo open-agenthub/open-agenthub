@@ -40,25 +40,30 @@ describe('the value before somebody chooses', () => {
   })
 })
 
-it('waits for the stored choices for a short time, and asks again after a failure', async () => {
+it('waits for an answer for a short time, and takes back an earlier one that it cannot confirm', async () => {
   vi.useFakeTimers()
   try {
-    let answer
-    const load = vi.fn().mockRejectedValueOnce(new Error('offline')).mockImplementation(() => new Promise(resolve => { answer = resolve }))
-    const { choices, read, ready } = useRepositoryChoices(load)
+    const late = [], load = vi.fn().mockResolvedValueOnce({ 'a/b': true }).mockRejectedValueOnce(new Error('offline')).mockImplementation(() => new Promise(resolve => late.push(resolve)))
+    const { choices, offUnlessChosen, read } = useRepositoryChoices(load, () => ({ repositorySettings: 'AsToday' }))
+    const known = () => [choices.value, offUnlessChosen.value]
     await read()
-    expect(choices.value).toEqual({})
+    expect(known()).toEqual([{ 'a/b': true }, false])
+    await read()
+    expect(known()).toEqual([{}, true])
+    // Whoever sends joins a read that is on its way, and does not wait a second time.
     let done = false
-    void ready(3000).then(() => { done = true })
     void read()
-    await vi.advanceTimersByTimeAsync(2900)
-    expect([done, load.mock.calls.length]).toEqual([false, 2])
+    await vi.advanceTimersByTimeAsync(2000)
+    void read().then(() => { done = true })
+    await vi.advanceTimersByTimeAsync(900)
+    expect([done, load.mock.calls.length]).toEqual([false, 3])
     await vi.advanceTimersByTimeAsync(200)
-    expect(done).toBe(true)
-    answer({ 'a/b': false }); await vi.advanceTimersByTimeAsync(0)
-    expect(choices.value).toEqual({ 'a/b': false })
-    await ready(); read()
-    expect(load).toHaveBeenCalledTimes(2)
+    expect([done, ...known()]).toEqual([true, {}, true])
+    // An answer after the limit changes nothing any more; the next read does.
+    late[0]({ 'a/b': true }); await vi.advanceTimersByTimeAsync(0)
+    expect(known()).toEqual([{}, true])
+    void read(); await vi.advanceTimersByTimeAsync(0); late[1]({ 'a/b': false }); await vi.advanceTimersByTimeAsync(0)
+    expect(known()).toEqual([{ 'a/b': false }, false])
   } finally { vi.useRealTimers() }
 })
 

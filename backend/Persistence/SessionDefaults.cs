@@ -1,6 +1,11 @@
 namespace AgentHub.Api.Persistence;
 
-public sealed record SessionDefaults(bool AutoApprove, bool ChartDefault, bool Overridden);
+public sealed record SessionDefaults(bool AutoApprove, bool ChartDefault, bool Overridden,
+    RepositorySettingsDefault RepositorySettings = RepositorySettingsDefault.AsToday);
+
+/// <summary>Whether new sessions use a repository's own agent settings when nobody chose
+/// (docs/project-agent-settings.md). Stored by name, so that a later value can be added.</summary>
+public enum RepositorySettingsDefault { AsToday, OffUnlessChosen }
 
 // Read on creation so a change made through one replica takes effect on every replica.
 public sealed class SessionDefaultsStore(IConfiguration configuration, Licensing.IEnterpriseLicense? license = null)
@@ -39,18 +44,33 @@ public sealed class SessionDefaultsStore(IConfiguration configuration, Licensing
 
     public async Task<SessionDefaults> ReadAsync(CancellationToken ct)
     {
-        await using var cmd = _db.CreateCommand("SELECT auto_approve FROM session_defaults WHERE singleton");
-        var value = await cmd.ExecuteScalarAsync(ct) as bool?;
-        return new(value ?? _chartDefault, _chartDefault, value.HasValue);
+        await using var cmd = _db.CreateCommand("SELECT auto_approve, repository_settings FROM session_defaults WHERE singleton");
+        await using var row = await cmd.ExecuteReaderAsync(ct);
+        var found = await row.ReadAsync(ct);
+        bool? value = found && !row.IsDBNull(0) ? row.GetBoolean(0) : null;
+        // A name this version does not know is from a newer one, and every other value leaves more out than "as today".
+        var repositories = !found || row.IsDBNull(1) || row.GetString(1) == nameof(RepositorySettingsDefault.AsToday)
+            ? RepositorySettingsDefault.AsToday : RepositorySettingsDefault.OffUnlessChosen;
+        return new(value ?? _chartDefault, _chartDefault, value.HasValue, repositories);
     }
 
     public async Task SetAsync(bool? value, CancellationToken ct)
     {
-        await using var cmd = _db.CreateCommand(value.HasValue ? """
+        await using var cmd = _db.CreateCommand("""
             INSERT INTO session_defaults (singleton, auto_approve) VALUES (true, @value)
             ON CONFLICT (singleton) DO UPDATE SET auto_approve = EXCLUDED.auto_approve
-            """ : "DELETE FROM session_defaults WHERE singleton");
-        if (value.HasValue) cmd.Parameters.AddWithValue("value", value.Value);
+            """);
+        cmd.Parameters.AddWithValue("value", NpgsqlTypes.NpgsqlDbType.Boolean, (object?)value ?? DBNull.Value);
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    public async Task SetRepositorySettingsAsync(RepositorySettingsDefault value, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            INSERT INTO session_defaults (singleton, repository_settings) VALUES (true, @value)
+            ON CONFLICT (singleton) DO UPDATE SET repository_settings = EXCLUDED.repository_settings
+            """);
+        cmd.Parameters.AddWithValue("value", value.ToString());
         await cmd.ExecuteNonQueryAsync(ct);
     }
 }
