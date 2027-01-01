@@ -1501,7 +1501,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <summary>503: the sender keeps its key and asks or repeats, which goes on with the same session.</summary>
     private static SessionCreationRefusedException Unsettled(Exception? error = null) =>
-        new(503, "creation_unsettled", "The cluster did not confirm the start yet" + (error is not null && ClusterFailed(error) ? ": " + ClusterReason(error) : "."));
+        new(503, "creation_unsettled", error switch
+        {
+            null => "The cluster did not confirm the start yet.",
+            // Written for the person, like the answers of a first start.
+            ArgumentException or InvalidOperationException or AgentNotAllowedException => "The routine has no schedule yet: " + error.Message,
+            _ when ClusterFailed(error) => "The cluster did not confirm the start yet: " + ClusterReason(error),
+            _ => "The cluster did not confirm the start yet."
+        });
 
     private async Task<bool> HasScheduleAsync(string id, CancellationToken ct)
     {
@@ -1582,7 +1589,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
                 await _store.SourcesStoredAsync(rec.Id, unattended.Token);
             }
-            await SpawnAsync(owner, rec, RequestFromRecord(rec), resume: false, unattended.Token);
+            // Rights and logins may have changed since the first request. Without the check a missing login would turn the
+            // routine into "Failed", and nobody could give it its schedule any more.
+            await EnsureMayStartAsync(owner, rec, unattended.Token);
+            await SpawnAsync(owner, rec, RequestFromRecord(rec), resume: false, unattended.Token, refuseWithoutLogin: true);
         }
         catch (Exception e)
         {
@@ -1730,7 +1740,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
         IReadOnlyCollection<string> selected = [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)];
-        if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
+        if (once is null && rec.Mode == SessionMode.Scheduled && _startMarker is not null) await _store.AddRoutineAsync(rec, selected, preparedEphemeral.Count > 0, ct);
+        else if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
         else await _store.AddCreatedAsync(rec, selected, once, ct);
         // From here on there is a session. Its start does not end with the connection of the page that asked for it.
         using var unattended = new CancellationTokenSource(UnattendedStart);
@@ -1750,8 +1761,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
-            // Also without a key: whatever came with the routine is stored now.
-            if (rec.Mode == SessionMode.Scheduled && _startMarker is not null) await _store.SourcesStoredAsync(id, ct);
+            if (preparedEphemeral.Count > 0 && _startMarker is not null) await _store.SourcesStoredAsync(id, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
         // The session stays and can be resumed, so it keeps its sources.

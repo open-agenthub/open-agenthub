@@ -15,13 +15,19 @@ not in that answer is a suspect, no more: the answer comes from the API server's
    for, also when all routines are missing.
 3. The query of step 1 is repeated. A handover takes the CronJob away for a moment, and can have begun meanwhile.
 
-While every CronJob is there, this costs nothing. `scheduleState` is `missing`, `unknown` (the second request failed) or
+For the owner's own list this costs nothing while every CronJob is there. `scheduleState` is `missing`, `unknown` (the second request failed) or
 absent. The pages show `missing` only. If the first request fails, the whole list fails as before, and the page keeps the
 last one with its notice. Nothing is stored: the next list says what is true then.
 
 A suspended routine has its CronJob and is not missing. A routine that failed or is being deleted has another status.
 
-People the routine is shared with by name see the same. Whoever holds a link does not.
+People the routine is shared with by name see the same. Whoever holds a link does not. Their list did not need the cluster
+before: with shared routines in it, it now costs one request answered from the API server's cache, and the second one
+only for what is not in there.
+
+**A silent cluster must not hold up a list.** Each request has five seconds. In the shared list the first one without an
+answer makes all routines `unknown` and no second one is sent. In the direct check, chunks after the first one without an
+answer are not sent either.
 
 ## Create schedule again
 
@@ -35,14 +41,16 @@ so the cluster refuses a second one even if a request from a hub that has ended 
 - **The record's project applies**, for everything. An interrupted move between projects is noted on the CronJob only, and is
   gone with it. The record names the target if the move got that far, otherwise the source. The new template is built from
   the record alone, so it is never a mix, and it is not suspended.
-- **It starts on its schedule right away**, also if it was paused before. The hub does not store that, and says so beside the button.
+- **It is never suspended**, also if somebody had suspended the CronJob in the cluster before. The hub does not store that. The
+  page does not mention it: the web app cannot pause a routine, and "starts right away" was read as a run starting now.
 - **A refusal or no answer changes nothing.** The routine stays, with 422 and the reason, or 503 "not known yet". A missing login
   does not turn it into "Failed", as at a first start: it could not be given its schedule any more then.
 
 ### API sources that came with the task
 
-They are stored after the routine. If the hub ended in between, the routine would silently run without them. The session's row
-says whether any are outstanding (`api_sources_pending`): `true` refuses the button and asks for a new routine. Empty means that the
+They are stored after the routine, one by one. If the hub ended in between, the routine would silently run without some of them. The session's row
+says whether any are outstanding (`api_sources_pending`, written with the row, with and without a key). Only `false` means
+complete, however many entries exist. `true` refuses the button and asks for a new routine. Empty means that the
 routine is from before this note; then the button works, and the page says that the sources should be checked. The note is on the session and
 not on the start's key, which is forgotten after a week.
 

@@ -5,8 +5,7 @@ using k8s;
 namespace AgentHub.Api.Services;
 
 /// <summary>What the cluster says about a routine whose schedule (CronJob) was not seen (docs/missing-schedules.md).</summary>
-/// <param name="Sources">Whether the API sources that came with the task were stored: null when they were, or when
-/// there are some.</param>
+/// <param name="Sources">Whether the API sources that came with the task were all stored: null when they were.</param>
 public sealed record ScheduleCheck(string State, string? Sources)
 {
     /// <summary>A successful answer, not from a cache, does not have it.</summary>
@@ -33,7 +32,13 @@ public sealed partial class KubernetesSessionService
         var routines = (await _startMarker.RoutinesAsync(ids, ct)).Keys.ToList();
         var present = new HashSet<string>();
         // From the API server's cache, like the owner's own list: what is there needs no second look.
-        foreach (var chunk in routines.Chunk(ScheduleIdsPerRequest)) present.UnionWith(await SchedulesOfAsync(chunk, cached: true, ct) ?? []);
+        foreach (var chunk in routines.Chunk(ScheduleIdsPerRequest))
+        {
+            // No second look at a cluster that does not answer: this list must not wait for it again and again.
+            if (await SchedulesOfAsync(chunk, cached: true, ct) is not { } found)
+                return routines.Where(id => !present.Contains(id)).ToDictionary(id => id, _ => new ScheduleCheck(ScheduleCheck.Unknown, null));
+            present.UnionWith(found);
+        }
         return await ConfirmMissingAsync(routines.Where(id => !present.Contains(id)).ToList(), ct);
     }
 
@@ -47,24 +52,27 @@ public sealed partial class KubernetesSessionService
         if (suspects.Count == 0 || _startMarker is null) return result;
         var before = await _startMarker.RoutinesAsync(suspects, ct);
         var open = before.Where(r => !r.Value.Busy).Select(r => r.Key).ToList();
+        var answers = true;
         foreach (var chunk in open.Chunk(ScheduleIdsPerRequest))
         {
-            var there = await SchedulesOfAsync(chunk, cached: false, ct);
+            // After one request without an answer the others are not sent.
+            var there = answers ? await SchedulesOfAsync(chunk, cached: false, ct) : null;
+            answers = there is not null;
             foreach (var id in chunk.Where(id => there?.Contains(id) != true))
                 result[id] = new(there is null ? ScheduleCheck.Unknown : ScheduleCheck.Missing, null);
         }
         if (result.Count == 0) return result;
         // Asked again: a handover or a start may have begun meanwhile, and it takes the schedule away for a moment.
         var after = await _startMarker.RoutinesAsync(result.Keys, ct);
-        var stored = await _ephemeralApiMcps.ListSessionsWithEntriesAsync(result.Keys.ToArray(), ct);
         foreach (var (id, check) in result.ToList())
         {
             if (!after.TryGetValue(id, out var routine) || routine.Busy) { result.Remove(id); continue; }
-            result[id] = check with { Sources = stored.Contains(id) ? null : SourcesOf(routine) };
+            if (check.State == ScheduleCheck.Missing) result[id] = check with { Sources = SourcesOf(routine) };
         }
         return result;
     }
 
+    // Only the note says that all are there: a hub can also end between two of several.
     private static string? SourcesOf(RoutineStart routine) => routine.SourcesPending switch
     {
         true => ScheduleCheck.SourcesLost, false => null, null => ScheduleCheck.SourcesUnknown
@@ -115,9 +123,8 @@ public sealed partial class KubernetesSessionService
         {
             if (await _store.IsBeingWithdrawnAsync(id, ct))
                 throw new InvalidOperationException("This routine was not saved and is being removed. Create it again.");
-            if (_startMarker is not null && (await _startMarker.RoutinesAsync([id], ct)).TryGetValue(id, out var start) && start.SourcesPending == true
-                && !await SessionHasEphemeralMcpAsync(id, ct))
-                throw new InvalidOperationException("The API sources that came with this routine were not stored. Create the routine again.");
+            if (_startMarker is not null && (await _startMarker.RoutinesAsync([id], ct)).TryGetValue(id, out var start) && start.SourcesPending == true)
+                throw new InvalidOperationException("The API sources that came with this routine were not all stored. Create the routine again.");
             await EnsureMayStartAsync(owner, rec, ct);
             using var unattended = new CancellationTokenSource(UnattendedStart);
             await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;

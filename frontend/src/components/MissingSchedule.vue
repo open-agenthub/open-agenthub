@@ -38,10 +38,9 @@ async function create() {
 
 <template>
   <div v-if="session.scheduleState === 'missing'" ref="box" class="missing-schedule" data-missing-schedule>
-    <p><strong>No schedule in the cluster.</strong> This routine does not run.
+    <p><strong>This routine has no schedule and does not run.</strong>
       <template v-if="canManage && lost"> The API sources that came with it were not stored, so it has to be created as a new routine.</template>
-      <template v-else-if="canManage"> If you create the schedule again, it starts on its schedule right away, also if it was paused before.
-        <template v-if="session.scheduleSources === 'unknown'"> If it was created with its own API sources, check them afterwards: the hub cannot tell whether they were stored.</template></template>
+      <template v-else-if="canManage && session.scheduleSources === 'unknown'"> If it was created with its own API sources, check them afterwards: the hub cannot tell whether they were stored.</template>
       <template v-else-if="!readonly && access.canWrite && session.sharedBy"> Ask {{ session.sharedBy }} to create it again.</template>
     </p>
     <button v-if="canManage && !lost" type="button" data-create-schedule :aria-disabled="busy ? 'true' : undefined" @click.stop="create">{{ busy ? 'Creating…' : 'Create schedule again' }}</button>

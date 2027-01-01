@@ -175,7 +175,9 @@ public interface ISessionStore
     /// <summary>After its session was taken back: the same request may try again. Not while the session's row is there,
     /// and not once it was confirmed.</summary>
     Task<bool> ForgetCreationAsync(string owner, Guid key, string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>The API sources that came with the session are stored.</summary>
+    /// <summary>Adds a routine whose start has no key, with the note whether API sources came with it.</summary>
+    Task AddRoutineAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, bool sources, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>The API sources that came with the session are all stored.</summary>
     Task SourcesStoredAsync(string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
     Task<bool> IsBeingWithdrawnAsync(string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>The start of this session has worked, whatever its key: its owner had the schedule created again.</summary>
@@ -484,10 +486,13 @@ public sealed class PostgresSessionStore : ISessionStore
     public Task UpsertAsync(SessionRecord r, CancellationToken ct = default) => UpsertSelectingAsync(r, [], ct);
 
     public Task UpsertSelectingAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, CancellationToken ct = default) =>
-        WriteAsync(r, secretIds, null, ct);
+        WriteAsync(r, secretIds, null, null, ct);
+
+    public Task AddRoutineAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, bool sources, CancellationToken ct = default) =>
+        WriteAsync(r, secretIds, null, sources, ct);
 
     public Task AddCreatedAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation creation, CancellationToken ct = default) =>
-        WriteAsync(r, secretIds, creation, ct);
+        WriteAsync(r, secretIds, creation, creation.Sources, ct);
 
     public async Task<StoredCreation?> FindCreationAsync(string owner, Guid key, CancellationToken ct = default)
     {
@@ -559,7 +564,7 @@ public sealed class PostgresSessionStore : ISessionStore
         return cmd;
     }
 
-    private async Task WriteAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation? creation, CancellationToken ct)
+    private async Task WriteAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, SessionCreation? creation, bool? sourcesPending, CancellationToken ct)
     {
         // The project's row is locked in the statement that enters it: a deletion marks the row first, so it either
         // finds this session among the project's or this statement finds the mark. A session that is in the project
@@ -650,10 +655,10 @@ public sealed class PostgresSessionStore : ISessionStore
         await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         Bind(cmd, r);
         if (await cmd.ExecuteNonQueryAsync(ct) == 0) throw new ProjectDeletingException();
-        if (creation is not null)
+        if (sourcesPending is { } pending)
         {
             await using var sources = new NpgsqlCommand("UPDATE sessions SET api_sources_pending = @pending WHERE id = @id", connection, transaction);
-            sources.Parameters.AddWithValue("pending", creation.Sources);
+            sources.Parameters.AddWithValue("pending", pending);
             sources.Parameters.AddWithValue("id", r.Id);
             await sources.ExecuteNonQueryAsync(ct);
         }

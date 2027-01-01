@@ -90,6 +90,8 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public Action<bool>? BeforeScheduleList;
     /// <summary>The answer to a list that is not from the cache.</summary>
     public int? DirectListStatus;
+    /// <summary>Lists of CronJobs are never answered.</summary>
+    public bool SilentLists;
     /// <summary>The cache has not seen any CronJob yet.</summary>
     public bool StaleListIsEmpty;
     private int _version = 1;
@@ -176,9 +178,10 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         app.MapGet(cronPath, (string name) => ReadStatus is { } status ? Results.Json(new V1Status { Code = status }, statusCode: status)
             : name != "session-sid" || _cronDeleted ? CreatedSchedules.TryGetValue(name, out var made) ? Results.Text(made, "application/json") : Results.NotFound()
             : Results.Text(_cron.ToJsonString(), "application/json"));
-        app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", (string? labelSelector, string? resourceVersion) =>
+        app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", async (string? labelSelector, string? resourceVersion, CancellationToken gone) =>
         {
             ScheduleLists.Enqueue(labelSelector ?? "");
+            if (SilentLists) await Task.Delay(Timeout.Infinite, gone).ContinueWith(_ => { }, TaskScheduler.Default);
             if (BeforeScheduleList is { } before) before(resourceVersion == "0");
             if (resourceVersion != "0" && DirectListStatus is { } status) return Results.Json(new V1Status { Code = status }, statusCode: status);
             List<JsonNode> items = _cronDeleted || StaleListIsEmpty && resourceVersion == "0" ? [] : [_cron.DeepClone()];

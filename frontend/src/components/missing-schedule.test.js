@@ -18,7 +18,7 @@ it('says what is wrong, what the button does, and nothing when all is well or un
   const shown = session => mount(MissingSchedule, { props: { session } })
   expect(shown(routine({ scheduleState: null })).html()).toBe('<!--v-if-->')
   expect(shown(routine({ scheduleState: 'unknown' })).html()).toBe('<!--v-if-->')
-  expect(text(shown(routine()))).toBe('No schedule in the cluster. This routine does not run. If you create the schedule again, it starts on its schedule right away, also if it was paused before. Create schedule again')
+  expect(text(shown(routine()))).toBe('This routine has no schedule and does not run. Create schedule again')
   expect(text(shown(routine({ scheduleSources: 'unknown' })))).toMatch(/created with its own API sources, check them afterwards.*Create schedule again$/)
   const lost = shown(routine({ scheduleSources: 'lost' }))
   expect(text(lost)).toMatch(/has to be created as a new routine\.$/)
@@ -28,8 +28,8 @@ it('says what is wrong, what the button does, and nothing when all is well or un
 it('offers the button to the owner only, and tells a collaborator whom to ask', () => {
   const shown = (accessRole, props) => mount(MissingSchedule, { props: { session: routine({ accessRole, sharedBy: 'bob' }), ...props } })
   const collaborator = shown('Collaborator'), viewer = shown('Viewer')
-  expect(text(collaborator)).toBe('No schedule in the cluster. This routine does not run. Ask bob to create it again.')
-  expect(text(viewer)).toBe('No schedule in the cluster. This routine does not run.')
+  expect(text(collaborator)).toBe('This routine has no schedule and does not run. Ask bob to create it again.')
+  expect(text(viewer)).toBe('This routine has no schedule and does not run.')
   for (const wrapper of [collaborator, viewer, shown('Owner', { readonly: true })]) expect(wrapper.find('button').exists()).toBe(false)
 })
 
@@ -80,7 +80,7 @@ it('is marked in the sidebar and named on the routine’s page', () => {
   expect(sessionLine(routine())).toBe('No schedule')
   const notice = mount(SessionStoppedNotice, { props: { session: routine() } })
   // Not "waiting for its schedule" beside it.
-  expect(notice.findAll('strong').map(e => e.text())).toEqual(['No schedule in the cluster.'])
+  expect(notice.findAll('strong').map(e => e.text())).toEqual(['This routine has no schedule and does not run.'])
   expect(notice.find('[data-create-schedule]').exists()).toBe(true)
   expect(mount(SessionStoppedNotice, { props: { session: routine(), sharedToken: 't' } }).find('[data-create-schedule]').exists()).toBe(false)
 })

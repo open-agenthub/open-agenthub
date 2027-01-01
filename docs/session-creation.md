@@ -55,6 +55,8 @@ creation used to end with an error and forget the key while the session stayed, 
   is not confirmed, and the answer is 503 `creation_unsettled`. Repeating the request completes that routine, and so does
   the key alone. The CronJob is named after the session, so the cluster keeps one even if the first request arrives late.
   `starting_since` on the row says whether a request is open ([handover](apikey-handover.md)).
+- **Completing checks the rights again**, like a first start ([Routines without a schedule](missing-schedules.md)). A missing login or a
+  lost right keeps routine and key, and the 503 says the reason.
 - **Only the first request decides to take a session back.** It knows that nobody was told of the session yet. A refused
   repetition does not know what existed meanwhile, so it answers 503 and removes nothing. It only finishes a withdrawal
   that the first request began and could not end.

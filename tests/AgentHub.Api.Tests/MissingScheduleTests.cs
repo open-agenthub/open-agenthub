@@ -1,11 +1,18 @@
+using System.Text.Json;
+using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using k8s.Models;
 using k8s;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
+using HeaderUser = AgentHub.Api.Tests.SessionFileDeleteHttpPostgresTests.HeaderUser;
 
 namespace AgentHub.Api.Tests;
 
@@ -275,6 +282,129 @@ public sealed class MissingScheduleTests
         Assert.Null((await scene.Service.CreateScheduleAgainAsync("owner", "halfway")).ScheduleState);
         Assert.Equal("confirmed", (await scene.Database.Sessions.FindCreationAsync("owner", key))!.State);
         Assert.Equal("halfway", (await scene.Service.FindCreatedAsync("owner", key))!.Id);
+    }
+
+    /// <summary>Two came with the routine, and the hub ended after the first.</summary>
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task HalfStoredApiSources_AreNotEnough(bool withKey)
+    {
+        await using var scene = await Scene.StartAsync();
+        var request = new CreateSessionRequest { Title = "daily", Prompt = "Go", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled, Schedule = "0 6 * * *", EphemeralApiSources = [
+            new EphemeralApiSource { Name = "prices", SpecUrl = "https://api.example.com/a" }, new EphemeralApiSource { Name = "stock", SpecUrl = "https://api.example.com/b" }] };
+        var routine = withKey ? await scene.Service.CreateSessionOnceAsync("owner", request, Guid.NewGuid()) : await scene.Service.CreateSessionAsync("owner", request);
+        scene.Rig.CreatedSchedules.Clear();
+        Assert.Null((await scene.ListedAsync(routine.Id)).ScheduleSources);
+        var first = (await scene.Rig.EphemeralMcps.ListBySessionAsync(routine.Id))[0];
+        await scene.Rig.EphemeralMcps.DeleteBySessionAsync(routine.Id);
+        await scene.Rig.EphemeralMcps.RegisterAsync(first);
+        await scene.SqlAsync("UPDATE sessions SET api_sources_pending = true");
+        Assert.Equal("lost", (await scene.ListedAsync(routine.Id)).ScheduleSources);
+        Assert.Contains("not all stored", (await Assert.ThrowsAsync<InvalidOperationException>(() => scene.Service.CreateScheduleAgainAsync("owner", routine.Id))).Message);
+        Assert.Empty(scene.Rig.CreatedSchedules);
+    }
+
+    /// <summary>The note is written with the routine's row, with and without a key. Empty means only: older than the note.</summary>
+    [PostgreSqlTheory]
+    [InlineData(true, true), InlineData(true, false), InlineData(false, true), InlineData(false, false)]
+    public async Task TheNoteAboutSources_ComesWithTheRow(bool withKey, bool sources)
+    {
+        await using var scene = await Scene.StartAsync();
+        var row = new SessionRecord { Id = "r", Owner = "owner", Title = "r", Mode = SessionMode.Scheduled, Status = "Scheduled", AgentSessionId = "a", CallbackToken = "t" };
+        if (withKey) await scene.Database.Sessions.AddCreatedAsync(row, [], new SessionCreation(Guid.NewGuid(), "a", sources));
+        else await scene.Database.Sessions.AddRoutineAsync(row, [], sources);
+        var marker = new PostgresSessionStartMarker(scene.Database.Configuration);
+        Assert.Equal(sources, (await marker.RoutinesAsync(["r"]))["r"].SourcesPending);
+        // An edit of the session leaves it alone.
+        await scene.Database.Sessions.UpsertAsync(row);
+        Assert.Equal(sources, (await marker.RoutinesAsync(["r"]))["r"].SourcesPending);
+    }
+
+    /// <summary>The first request ended before the cluster was asked, and the login is gone when it is repeated.</summary>
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task ARepeatedStartWithoutItsLogin_KeepsTheRoutineAndSaysWhy(bool keyOnly)
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        var request = new CreateSessionRequest { Title = "daily", Prompt = "Go", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled, Schedule = "0 6 * * *" };
+        scene.Rig.CreateStatus = 500;
+        await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", request, key));
+        scene.Rig.CreateStatus = null;
+        await scene.SqlAsync("UPDATE sessions SET starting_since = NULL");
+        scene.Rig.DropSecret($"creds-{KubernetesSessionService.OwnerKey("owner")}");
+        Task<SessionInfo?> Again() => keyOnly ? scene.Service.CompleteCreatedAsync("owner", key) : scene.Service.CreateSessionOnceAsync("owner", request, key)!;
+        var open = await Assert.ThrowsAsync<SessionCreationRefusedException>(Again);
+        Assert.Equal((503, "creation_unsettled"), (open.Status, open.Code));
+        Assert.Contains("ApiKey credential is not stored", open.Message);
+        var stored = (await scene.Database.Sessions.FindCreationAsync("owner", key))!;
+        Assert.Equal("open", stored.State);
+        Assert.Equal("Scheduled", (await scene.Database.Sessions.GetByIdAsync(stored.SessionId))!.Status);
+        Assert.Equal("missing", (await scene.ListedAsync(stored.SessionId)).ScheduleState);
+
+        await scene.Service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        Assert.Equal(stored.SessionId, (await Again())!.Id);
+        Assert.Null((await scene.ListedAsync(stored.SessionId)).ScheduleState);
+    }
+
+    private static async Task<(Microsoft.AspNetCore.Builder.WebApplication App, HttpClient Bob)> SharedListAsync(Scene scene)
+    {
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Services.AddAuthentication(HeaderUser.Scheme).AddScheme<AuthenticationSchemeOptions, HeaderUser>(HeaderUser.Scheme, null);
+        builder.Services.AddControllers().AddApplicationPart(typeof(SharingController).Assembly);
+        builder.Services.AddSingleton<ISessionSharingService>(new SessionSharingService(scene.Database.Shares, new FakeEnterpriseLicense(true), null));
+        builder.Services.AddSingleton<ISessionService>(scene.Service);
+        var app = builder.Build();
+        app.UseAuthentication(); app.UseAuthorization(); app.MapControllers();
+        await app.StartAsync();
+        var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add(HeaderUser.Header, "bob");
+        return (app, client);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheSharedList_ShowsIt_AndDoesNotWaitForASilentCluster()
+    {
+        await using var scene = await Scene.StartAsync();
+        var (there, gone) = (await scene.RoutineAsync(), await scene.RoutineAsync(r => r with { Title = "gone" }));
+        scene.Rig.CreatedSchedules.TryRemove($"session-{gone.Id}", out _);
+        await scene.Database.AddUserAsync("bob");
+        foreach (var id in new[] { there.Id, gone.Id }) await scene.Database.Shares.UpsertDirectAsync("owner", id, "bob", ShareRole.Viewer);
+        var (app, bob) = await SharedListAsync(scene);
+        await using var running = app;
+        async Task<Dictionary<string, (string? State, bool Next)>> ListAsync()
+        {
+            using var answer = JsonDocument.Parse(await bob.GetStringAsync("/api/sessions/shared"));
+            return answer.RootElement.EnumerateArray().ToDictionary(s => s.GetProperty("id").GetString()!,
+                s => (s.TryGetProperty("scheduleState", out var state) ? state.GetString() : null, s.GetProperty("nextRunAt").ValueKind != JsonValueKind.Null));
+        }
+        scene.Rig.ScheduleLists.Clear();
+        var list = await ListAsync();
+        Assert.Equal(((string?)null, true), list[there.Id]);
+        Assert.Equal(("missing", false), list[gone.Id]);
+        Assert.Equal(2, scene.Rig.ScheduleLists.Count);
+
+        scene.Rig.SilentLists = true;
+        scene.Rig.ScheduleLists.Clear();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        list = await ListAsync();
+        Assert.InRange(watch.Elapsed.TotalSeconds, 4, 8);
+        Assert.Equal(("unknown", true), list[there.Id]);
+        Assert.Equal(("unknown", true), list[gone.Id]);
+        Assert.Single(scene.Rig.ScheduleLists);
+    }
+
+    [PostgreSqlFact]
+    public async Task AfterOneRequestWithoutAnAnswer_TheOthersAreNotSent()
+    {
+        await using var scene = await Scene.StartAsync();
+        for (var i = 0; i < 120; i++)
+            await scene.Database.Sessions.UpsertAsync(new() { Id = $"r{i:000}", Owner = "owner", Title = "r", Mode = SessionMode.Scheduled, Status = "Scheduled", Schedule = "0 6 * * *", AgentSessionId = "a", CallbackToken = "t" });
+        scene.Rig.DirectListStatus = 503;
+        scene.Rig.ScheduleLists.Clear();
+        Assert.All((await scene.Service.ListSessionsAsync("owner")).Where(s => s.Id != "sid"), r => Assert.Equal(("unknown", (string?)null), (r.ScheduleState, r.ScheduleSources)));
+        Assert.Equal(2, scene.Rig.ScheduleLists.Count);
     }
 
     [PostgreSqlFact]
