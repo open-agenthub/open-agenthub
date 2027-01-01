@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import { api } from '../api.js'
 import { isLicenseError } from '../lib/license.js'
 import LibraryShareControls from './LibraryShareControls.vue'
@@ -117,17 +117,79 @@ const form = ref({ name: '', description: '', content: '', projectId: '', commen
 const formFiles = ref([])
 const formError = ref('')
 const saving = ref(false)
+// The version the text in the form is based on. The hub refuses the save once there is a newer one.
+const baseVersion = ref(null)
+// The newer version, next to what was typed: { version, savedBy, savedAt, comment, name, description, content, files, fileChanges }
+const conflict = ref(null)
+const gone = ref(false)
+const notice = ref(null)
+
+function resetNotices() { formError.value = ''; conflict.value = null; gone.value = false }
+async function showNotice() {
+  await nextTick()
+  notice.value?.scrollIntoView?.({ block: 'center' })
+  notice.value?.focus({ preventScroll: true })
+}
+
+function fileChanges(before, after) {
+  const old = new Map(before.map(f => [f.path, f.content])), now = new Map(after.map(f => [f.path, f.content]))
+  return [
+    ...after.filter(f => !old.has(f.path)).map(f => `${f.path} was added`),
+    ...after.filter(f => old.has(f.path) && old.get(f.path) !== f.content).map(f => `${f.path} was changed`),
+    ...before.filter(f => !now.has(f.path)).map(f => `${f.path} was removed`)
+  ]
+}
+
+async function showNewer(id, stillHere) {
+  try {
+    const [now, versions] = await Promise.all([api.skill(id), api.skillVersions(id)])
+    if (!stillHere()) return
+    const saved = versions.find(v => v.version === now.version)
+    conflict.value = {
+      version: now.version, savedBy: saved?.createdBy, savedAt: saved?.createdAt, comment: saved?.comment,
+      name: now.name, description: now.description || '', content: now.content || '', files: now.files || [],
+      fileChanges: fileChanges(formFiles.value, now.files || [])
+    }
+  } catch (e) {
+    if (!stillHere()) return
+    if (e.status !== 404) {
+      formError.value = `A newer version was saved meanwhile, but it could not be loaded: ${e.message || e} Nothing was overwritten. Save again to retry.`
+      return
+    }
+    gone.value = true
+  }
+  await showNotice()
+}
+
+// Either way the files stay as they are in the newer version: this form cannot change them.
+function rebase() {
+  baseVersion.value = conflict.value.version
+  formFiles.value = conflict.value.files
+  conflict.value = null
+}
+function useSaved() {
+  const { name, description, content } = conflict.value
+  Object.assign(form.value, { name, description, content, comment: '' })
+  rebase()
+}
+// Saves nothing by itself. The next save is compared with the version that was just shown.
+function keepMine() { rebase() }
+// The files go with it: nobody else has them any more.
+function saveAsNew() { editingId.value = null; baseVersion.value = null; gone.value = false }
 
 function openCreate() {
   editingId.value = null
+  baseVersion.value = null
   form.value = { name: '', description: '', content: SKILL_TEMPLATE, projectId: '', comment: '' }
   formFiles.value = []
-  formError.value = ''
+  resetNotices()
   formOpen.value = true
 }
 
+const GONE = 'This skill was deleted, or you can no longer open it.'
+
 async function openEdit(item) {
-  formError.value = ''; error.value = ''
+  error.value = ''
   try {
     const full = await api.skill(item.id) // list rows carry no content
     editingId.value = item.id
@@ -139,8 +201,10 @@ async function openEdit(item) {
       comment: ''
     }
     formFiles.value = full.files || []
+    baseVersion.value = full.version ?? null
+    resetNotices()
     formOpen.value = true
-  } catch (e) { error.value = String(e.message || e) }
+  } catch (e) { error.value = e.status === 404 ? GONE : String(e.message || e) }
 }
 
 async function save() {
@@ -151,6 +215,8 @@ async function save() {
     return
   }
   saving.value = true
+  const mine = form.value, id = editingId.value
+  const stillHere = () => formOpen.value && form.value === mine
   try {
     const payload = {
       name,
@@ -158,13 +224,17 @@ async function save() {
       content: form.value.content,
       comment: form.value.comment.trim()
     }
-    if (editingId.value) await api.updateSkill(editingId.value, payload)
-    else await api.createSkill({ ...payload, projectId: form.value.projectId || null })
-    formOpen.value = false
+    if (id) await api.updateSkill(id, { ...payload, baseVersion: baseVersion.value })
+    else await api.createSkill({ ...payload, projectId: form.value.projectId || null, ...(formFiles.value.length ? { files: formFiles.value } : {}) })
+    if (stillHere()) formOpen.value = false
     await load()
     if (searchResults.value) await runSearch()
-  } catch (e) { formError.value = String(e.message || e) }
-  finally { saving.value = false }
+  } catch (e) {
+    if (!stillHere()) return
+    if (id && e.code === 'skill_changed') await showNewer(id, stillHere)
+    else if (id && e.status === 404) { gone.value = true; await showNotice() }
+    else formError.value = String(e.message || e)
+  } finally { saving.value = false }
 }
 
 async function remove(item) {
@@ -208,7 +278,7 @@ async function restoreVersion(item, version) {
     await load()
     historyItems.value = await api.skillVersions(item.id)
     historyPreview.value = null
-  } catch (e) { historyError.value = String(e.message || e) }
+  } catch (e) { historyError.value = e.status === 404 ? GONE : String(e.message || e) }
   finally { restoring.value = false }
 }
 
@@ -257,9 +327,33 @@ function scopeLabel(item) {
         </div>
         <div class="field">
           <label>Content <span class="dim">— SKILL.md markdown</span></label>
-          <textarea v-model="form.content" data-skill-content class="content" :placeholder="SKILL_TEMPLATE"></textarea>
+          <div :class="{ compare: conflict }">
+            <textarea v-model="form.content" data-skill-content class="content" aria-label="Content" :placeholder="SKILL_TEMPLATE"></textarea>
+            <div v-if="conflict" class="saved">
+              <strong>Saved as version {{ conflict.version }}</strong>
+              <pre class="preview mono" tabindex="0" data-skill-saved-content>{{ conflict.content }}</pre>
+            </div>
+          </div>
         </div>
-        <div v-if="editingId && formFiles.length" class="field" data-skill-files>
+        <div v-if="conflict" ref="notice" tabindex="-1" class="conflict" role="alert" data-skill-conflict>
+          <p>
+            <strong>Version {{ conflict.version }} was saved after you opened this skill.</strong>
+            <template v-if="conflict.savedBy"> By {{ conflict.savedBy }}, {{ new Date(conflict.savedAt).toLocaleString() }}<template v-if="conflict.comment">: {{ conflict.comment }}</template>.</template>
+            Nothing was overwritten.
+          </p>
+          <p v-if="conflict.name !== form.name.trim()">Its name is <span class="mono">{{ conflict.name }}</span>.</p>
+          <p v-if="conflict.description !== form.description.trim()">Its description is “{{ conflict.description }}”.</p>
+          <p v-if="conflict.fileChanges.length" data-skill-file-changes>Files: {{ conflict.fileChanges.join(', ') }}. Both choices keep the files of version {{ conflict.version }}.</p>
+          <div class="conflict-actions">
+            <button type="button" data-skill-take @click="useSaved">Use the saved version</button>
+            <button type="button" data-skill-keep @click="keepMine">Keep my text</button>
+          </div>
+        </div>
+        <div v-if="gone" ref="notice" tabindex="-1" class="conflict" role="alert" data-skill-gone>
+          <p><strong>This skill was deleted, or you can no longer edit it.</strong> Your text is still here. Nothing was saved.</p>
+          <div class="conflict-actions"><button type="button" data-skill-as-new @click="saveAsNew">Make it a new skill</button></div>
+        </div>
+        <div v-if="formFiles.length" class="field" data-skill-files>
           <label>Files <span class="dim">— scripts &amp; assets, kept on save (agents manage them via the skill-library MCP)</span></label>
           <div class="file-chips">
             <span v-for="f in formFiles" :key="f.path" class="pill file mono">{{ f.path }}</span>
@@ -272,7 +366,7 @@ function scopeLabel(item) {
         <p v-if="formError" class="err" data-skill-form-error>{{ formError }}</p>
         <div class="row">
           <button @click="formOpen = false">Cancel</button>
-          <button class="primary" data-skill-save :disabled="saving || !form.name.trim()" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
+          <button class="primary" data-skill-save :disabled="saving || !!conflict || gone || !form.name.trim()" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
         </div>
       </div>
 
@@ -351,6 +445,14 @@ function scopeLabel(item) {
 .dim { color: var(--faint); font-weight: 400; }
 .mono { font-family: var(--mono); font-size: 13px; }
 .content { min-height: 180px; font-family: var(--mono); font-size: 12px; }
+/* Side by side where there is room for two texts, otherwise one below the other. */
+.compare { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.saved { min-width: 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.saved .preview { flex: 1; margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.conflict { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--radius); font-size: 12px; line-height: 1.5; color: var(--text); }
+.conflict p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (pointer: coarse) { .form-card button { min-height: 44px; } }
 .list { display: flex; flex-direction: column; gap: 10px; }
 .item { padding: 14px 16px; }
 .item-row { display: flex; align-items: center; gap: 12px; }

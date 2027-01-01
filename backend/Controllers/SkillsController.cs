@@ -164,6 +164,10 @@ public sealed class SkillsController : ControllerBase
         {
             return NotFound();
         }
+        catch (SkillConflict)
+        {
+            return Conflict(new { code = "skill_changed", error = "This skill was saved again after it was opened. Nothing was overwritten." });
+        }
         catch (ArgumentException exception)
         {
             return BadRequest(new { error = exception.Message });

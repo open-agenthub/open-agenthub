@@ -278,7 +278,11 @@ internal sealed class InMemorySkillStore : ISkillStore
 
     public Task<SkillRecord> UpdateAsync(string owner, string id, SaveSkillRequest request, CancellationToken ct = default)
     {
-        lock (_items) return Task.FromResult(Update(owner, id, request));
+        lock (_items)
+        {
+            if (_items.TryGetValue(id, out var current) && current.Owner == owner) SkillConflict.CheckVersion(current, request.BaseVersion);
+            return Task.FromResult(Update(owner, id, request));
+        }
     }
 
     private SkillRecord Update(string owner, string id, SaveSkillRequest request)

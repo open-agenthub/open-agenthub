@@ -86,7 +86,9 @@ public sealed record SaveSkillRequest(
     string? SavedBy = null,
     // null = keep the current version's files (update) / none (create);
     // [] = remove all files; a list replaces them.
-    IReadOnlyList<SkillFile>? Files = null);
+    IReadOnlyList<SkillFile>? Files = null,
+    // Update only: the version the caller edited. Missing = an older page or a script, which saves as before.
+    int? BaseVersion = null);
 
 /// <summary>List/detail view of a catalog MCP server. ConfigJson is only
 /// returned to its owner — shared entries may contain tokens.
