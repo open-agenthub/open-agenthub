@@ -9,6 +9,47 @@ namespace AgentHub.Api.Tests;
 
 public sealed partial class KubernetesBrowserServiceTests
 {
+    [PostgreSqlTheory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task SweepDuringAdoption_GivesTheNewWaiterItsFullTimeout(bool ready, bool nearDeadline)
+    {
+        await using var db = await BrowserDatabase.CreateAsync();
+        const int timeout = 600;
+        if (nearDeadline) db.Configuration["Browser:StartupTimeoutSeconds"] = timeout.ToString();
+        var session = Session(db.Ids[0]);
+        var at = DateTime.UtcNow.AddSeconds(nearDeadline ? 1 - timeout : -420);
+        var lease = BrowserLease.Pending(session.Id, "pending", [1]) with { CreatedAt = at, UpdatedAt = at };
+        Assert.True(await db.Leases.TryCreateAsync(lease));
+        var cluster = new DelayedBrowserCluster { Ready = ready, HoldFirstRead = true };
+        cluster.Pods[session.Id] = lease.LeaseId;
+        var waiter = db.Service(cluster).EnsureAsync(new(session), IPAddress.Loopback);
+        try
+        {
+            await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Advance both timestamps by the same elapsed duration while the second start is waiting.
+            if (nearDeadline)
+                await db.ExecAsync("UPDATE browser_leases SET created_at=created_at-interval '6 minutes', updated_at=updated_at-interval '6 minutes'");
+            var sweep = new BrowserReconcileService(db.Configuration, db.Leases, new FixedSessionStore(session),
+                cluster, db.Service(cluster), new PostgresBrowserSessionLock(db.Configuration), new Runs(null),
+                Microsoft.Extensions.Logging.Abstractions.NullLogger<BrowserReconcileService>.Instance);
+            await sweep.ReconcileAsync(default);
+            Assert.Equal(0, cluster.Deletes);
+            Assert.Equal(ready ? BrowserPhase.Running : BrowserPhase.Pending,
+                (await db.Leases.GetBySessionAsync(session.Id))!.Phase);
+        }
+        finally
+        {
+            cluster.Ready = true;
+            cluster.AllowRead.TrySetResult();
+            await ObserveAsync([waiter]);
+        }
+        await waiter;
+        Assert.Equal(lease.LeaseId, (await db.Leases.GetBySessionAsync(session.Id))!.LeaseId);
+        Assert.Equal(0, cluster.Creates);
+    }
+
     [PostgreSqlFact]
     public async Task SlowCreates_ShareOneConnectionAndLeaveThePoolFree()
     {
@@ -254,7 +295,7 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         public ConcurrentDictionary<string, string> Pods { get; } = new();
         public volatile bool Ready;
-        public bool HoldRead, HoldDelete, HoldCreate, HoldReply;
+        public bool HoldFirstRead, HoldRead, HoldDelete, HoldCreate, HoldReply;
         public int Creating;
         public readonly TaskCompletionSource AllowCreate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Creates, Reads, Deletes;
@@ -274,10 +315,10 @@ public sealed partial class KubernetesBrowserServiceTests
         }
         public async Task<BrowserPodSnapshot?> GetAsync(string ns, string id, CancellationToken ct = default)
         {
-            Interlocked.Increment(ref Reads);
+            var read = Interlocked.Increment(ref Reads);
             var lease = Pods.GetValueOrDefault(id);
             ReadEntered.TrySetResult();
-            if (HoldRead) await AllowRead.Task.WaitAsync(ct);
+            if (HoldRead || (HoldFirstRead && read == 1)) await AllowRead.Task.WaitAsync(ct);
             return lease is null ? null : new("127.0.0.2", Ready, null, lease);
         }
         /// <summary>The pod is still there when the time to stop is over.</summary>

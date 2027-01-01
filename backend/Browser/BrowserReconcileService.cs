@@ -94,16 +94,16 @@ public sealed class BrowserReconcileService(
             {
                 await FailAsync(lease, failure, ct);
             }
-            // Creation precedes the readiness deadline. Allow one extra sweep interval for
-            // cluster calls before collecting a Pending lease whose waiter disappeared.
-            else if (lease.Phase == BrowserPhase.Pending &&
-                DateTime.UtcNow - lease.CreatedAt > TimeSpan.FromSeconds(_options.StartupTimeoutSeconds) + TimeSpan.FromMinutes(5))
-            {
-                await FailAsync(lease, "startup_timeout", ct);
-            }
             else if (lease.Phase == BrowserPhase.Pending && pod is { Ready: true, PodIp: not null })
             {
                 await leases.SetRunningAsync(lease.LeaseId, pod.PodIp, ct);
+            }
+            // A waiter may have adopted this generation since we listed it. Only a start
+            // refreshes a Pending lease, so ordinary status reads cannot postpone cleanup.
+            else if (currentLease.Phase == BrowserPhase.Pending &&
+                DateTime.UtcNow - currentLease.UpdatedAt > TimeSpan.FromSeconds(_options.StartupTimeoutSeconds) + TimeSpan.FromMinutes(5))
+            {
+                await FailAsync(currentLease, "startup_timeout", ct);
             }
         }
 

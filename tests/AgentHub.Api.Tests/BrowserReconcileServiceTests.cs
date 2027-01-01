@@ -14,14 +14,21 @@ public sealed class BrowserReconcileServiceTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task AbandonedPendingLease_PastStartupAndGrace_CleansThePod(bool ready)
+    public async Task OldPendingLease_PromotesReadyAndCleansUnready(bool ready)
     {
-        var lease = BrowserLease.Pending("s1", "l1", [1]) with { CreatedAt = DateTime.UtcNow.AddMinutes(-7) };
+        var at = DateTime.UtcNow.AddMinutes(-7);
+        var lease = BrowserLease.Pending("s1", "l1", [1]) with { CreatedAt = at, UpdatedAt = at };
         var leases = new ReconcileLeaseStore(lease);
         var cluster = new ReconcileCluster { Snapshot = new("10.0.0.9", ready, null, "l1") };
 
         await Service(leases, cluster, Session(SessionStatus.Running)).ReconcileAsync(default);
 
+        if (ready)
+        {
+            Assert.Equal(0, cluster.DeleteCalls);
+            Assert.Equal(BrowserPhase.Running, leases.Item?.Phase);
+            return;
+        }
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Equal(BrowserPhase.Failed, leases.Item?.Phase);
         Assert.Equal("startup_timeout", leases.Item?.FailureCode);
@@ -140,6 +147,7 @@ public sealed class BrowserReconcileServiceTests
         public Task<BrowserLease?> GetByLeaseAsync(string leaseId, CancellationToken ct = default) => Task.FromResult(Item?.LeaseId == leaseId ? Item : null);
         public Task<IReadOnlyDictionary<string, BrowserLease>> ListBySessionsAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) => Task.FromResult<IReadOnlyDictionary<string, BrowserLease>>(Item is not null && ids.Contains(Item.SessionId) ? new Dictionary<string, BrowserLease> { [Item.SessionId] = Item } : new Dictionary<string, BrowserLease>());
         public Task<IReadOnlyCollection<BrowserLease>> ListAsync(CancellationToken ct = default) => Task.FromResult<IReadOnlyCollection<BrowserLease>>(Item is null ? [] : [Item]);
+        public Task RefreshPendingAsync(string leaseId, CancellationToken ct) => throw new NotSupportedException();
         public Task SetRunningAsync(string leaseId, string podIp, CancellationToken ct = default)
         {
             if (Item?.LeaseId == leaseId)

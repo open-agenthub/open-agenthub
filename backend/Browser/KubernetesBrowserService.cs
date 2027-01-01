@@ -135,7 +135,7 @@ public sealed class KubernetesBrowserService : IBrowserService
                 }
                 else
                 {
-                    lease = await _leases.GetBySessionAsync(session.Id, ct)
+                    lease = existing = await _leases.GetBySessionAsync(session.Id, ct)
                         ?? throw new InvalidOperationException("Browser lease creation raced without a winner.");
                 }
             }
@@ -143,6 +143,10 @@ public sealed class KubernetesBrowserService : IBrowserService
             {
                 lease = existing;
             }
+            // Adoption starts another full readiness wait. Refresh under the same lock as
+            // the sweep, without replacing a pod that may already be serving the session.
+            if (existing?.Phase == BrowserPhase.Pending)
+                await _leases.RefreshPendingAsync(lease.LeaseId, ct);
         }
         finally
         {

@@ -54,9 +54,16 @@ finalization. The connection budget is in [Postgres connections](postgres-connec
 
 If the hub cannot confirm ownership after a failed or cancelled creation, it skips cleanup
 and reports the original error. `BrowserReconcileService.ReconcileAsync` runs at startup and
-every five minutes. It handles a missing pod on the next pass and adopts a ready pod for a
-live session during the startup window. A lease still Pending after the configured readiness
-timeout plus five minutes for creation is collected on the next successful pass. At the
-default 90 seconds, that normally means 6½ to 11½ minutes from lease creation. The sweep
-checks the phase and generation again under the lock, deletes the pod and records a failed
-start. A scheduled pod that cannot be removed stays in Stopping for the run sweep to retry.
+every five minutes. It handles a missing pod on the next pass and promotes a ready pod for
+a live session regardless of age. For an unready pod the sweep reads the current generation,
+phase and `updated_at` under the lock. After the readiness timeout plus five minutes of
+grace, the next successful pass deletes the pod and records a failed start. At the default
+90 seconds, that normally means 6½ to 11½ minutes after the latest start. A scheduled pod
+that cannot be removed stays in Stopping for the run sweep to retry.
+
+Creation sets both timestamps. Adopting a Pending lease refreshes only `updated_at` because
+the new waiter gets a full readiness timeout. The other writers switch the phase to Running,
+Failed or Stopping. Status polls and heartbeats do not extend the wait. During a rolling
+update an older hub can still adopt without refreshing the timestamp. Replacing an old lease
+instead would discard a potentially ready browser and could delay startup while the cluster
+releases the old pod name.

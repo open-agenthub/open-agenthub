@@ -400,6 +400,8 @@ public sealed partial class KubernetesBrowserServiceTests
             Items.Where(x => sessionIds.Contains(x.Key)).ToDictionary()); }
         public Task<IReadOnlyCollection<BrowserLease>> ListAsync(CancellationToken ct = default)
         { lock (Items) return Task.FromResult<IReadOnlyCollection<BrowserLease>>(Items.Values.ToArray()); }
+        public Task RefreshPendingAsync(string leaseId, CancellationToken ct) =>
+            Update(leaseId, x => x.Phase == BrowserPhase.Pending ? x with { UpdatedAt = DateTime.UtcNow } : x);
         public Task SetRunningAsync(string leaseId, string podIp, CancellationToken ct = default) =>
             Update(leaseId, x => x with { Phase = BrowserPhase.Running, PodIp = podIp });
         public Task SetFailedAsync(string leaseId, string failureCode, CancellationToken ct = default) =>
