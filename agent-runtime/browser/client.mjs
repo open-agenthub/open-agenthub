@@ -39,15 +39,17 @@ export class BrowserBackendClient {
 
   dialog(body = {}) { return this.#request('POST', body); }
 
-  async #request(method, dialog) {
-    const response = await this.fetchImpl(dialog ? this.url + '/dialog' : this.url, {
+  page(body) { return this.#request('POST', body, '/page'); }
+
+  async #request(method, payload, path = '/dialog') {
+    const response = await this.fetchImpl(payload ? this.url + path : this.url, {
       method,
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
-        ...(dialog && { 'Content-Type': 'application/json' }) },
-      body: dialog && JSON.stringify(dialog),
-      signal: AbortSignal.timeout(dialog ? 8000 : 300_000)
+        ...(payload && { 'Content-Type': 'application/json' }) },
+      body: payload && JSON.stringify(payload),
+      signal: AbortSignal.timeout(path === '/page' ? 55000 : payload ? 8000 : 300_000)
     });
-    const bytes = await readBounded(response, MAX_RESPONSE_BYTES);
+    const bytes = await readBounded(response, path === '/page' ? 32 * 1024 * 1024 : MAX_RESPONSE_BYTES);
     if (!response.ok) throw new Error(startError(bytes) ?? `browser_backend_http_${response.status}`);
     if (response.status === 204 || bytes.length === 0) return null;
     try { return JSON.parse(new TextDecoder().decode(bytes)); }

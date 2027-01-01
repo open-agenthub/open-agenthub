@@ -14,7 +14,7 @@ const STDERR_TAIL = 8 * 1024;
 /** Starts the test browser and resolves its CDP endpoint once /json/version answers. */
 export async function launchBrowser(t, cleanup) {
   const profile = await mkdtemp(join(tmpdir(), 'browser-test-'));
-  cleanup.push(() => rm(profile, { recursive: true, force: true }));
+  cleanup.push(() => rm(profile, { recursive: true, force: true, maxRetries: 5 }));
   const child = spawn(process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, [
     '--no-sandbox', '--no-first-run', '--no-default-browser-check', '--disable-gpu',
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank',
