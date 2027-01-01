@@ -137,3 +137,41 @@ a local bare repository. It asserts exit 128 and Git's exact missing-branch erro
 script regression injects credential-bearing output and asserts that neither stdout nor the
 termination file contains those values. PostgreSQL tests exercise the actual migration, column
 projection and targeted update, including resume clearing the old failure.
+
+## What another agent can see
+
+The session tools use the existing access checks. For a visible start problem the hub selects
+a fixed sentence and action from the type of problem. It never quotes the diagnostic in the
+tool response or the parent notice. A clone error can contain both an address and arbitrary
+text supplied by a server. Masking known credentials alone would still leave that text.
+An unknown cause gets no retry recommendation.
+
+The database records the first observation of a continuous problem. This time can be
+later than the actual failure and is unknown for older failures. Directory reads use
+the same session projection as detail reads so looking up the advice costs no extra
+query per entry. Asking the cluster for events for every entry would slow down lists.
+
+## Parent inbox
+
+The recovery pass checks suspect pods even when the owner has no session page open.
+A failure qualifies immediately. A capacity wait must still be visible after two minutes
+to avoid reporting normal scheduling delays. One database statement claims the notice
+and writes the inbox entry, checking the parent and owner again. A failure replaces an unread wait. If the parent already received
+the wait, the failure gets a separate message. Pending retries keep the same incident
+until the runtime reports Running, the session pauses or the task succeeds. A process-local flag would lose that distinction
+after a restart and could send duplicates from two replicas.
+
+An explicit resume clears the incident in the same write that changes the status to
+Pending. Automatic restarts keep it because the caller is still waiting for the
+same start. An exhausted recovery is a separate outcome. The interruption record
+supplies the time for both list and detail. Writing that record marks the paused
+session for a single notice. Looking only at the phase would confuse a failed
+recovery with an intentional pause. The tools omit the interruption diagnostic.
+
+The two minutes start when the capacity warning appears. Clearing that warning
+resets its clock even if another problem is still open. This keeps the original
+incident time useful without counting a previous image delay as a capacity wait.
+
+During a rolling update an older hub treats an explicit resume like an automatic
+retry, so a second failure before the agent reports Running may produce no new
+parent notice. The current state remains available through the session tools.

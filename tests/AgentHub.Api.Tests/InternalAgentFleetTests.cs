@@ -24,6 +24,26 @@ public class InternalAgentFleetTests
     // ------------------------------------------------------------------ directory
 
     [Fact]
+    public async Task ProjectAndDetailGiveSafeAdviceToExistingPeersOnly()
+    {
+        var world = World();
+        foreach (var row in world.Records.Where(s => s.Id is "coder" or "other-project"))
+            (row.Status, row.FailureReason, row.StartProblemAt) = ("Failed", "clone: canary", DateTime.UtcNow);
+        var controller = world.Controller("reviewer");
+        var result = Assert.IsType<OkObjectResult>(await controller.ProjectAgents("reviewer", default));
+        var peers = Assert.IsAssignableFrom<IReadOnlyList<ProjectAgentInfo>>(result.Value);
+        var problem = peers.Single(s => s.Id == "coder").StartProblem;
+        Assert.Equal("clone", problem!.Code);
+        Assert.NotNull(problem.Since);
+        Assert.DoesNotContain(peers, s => s.Id == "other-project");
+        var peer = Assert.IsType<OkObjectResult>(await controller.GetPeer("reviewer", "coder", default));
+        var detail = Assert.IsType<SessionInfo>(peer.Value);
+        Assert.Equal(problem, detail.StartProblem);
+        Assert.Equal(problem.Message, detail.FailureReason);
+        Assert.IsType<NotFoundResult>(await controller.GetPeer("reviewer", "other-project", default));
+    }
+
+    [Fact]
     public async Task ProjectAgents_ListsSameOwnerSameProject_WithSelfMarker()
     {
         var world = World();
@@ -578,7 +598,8 @@ public class InternalAgentFleetTests
         {
             Id = r.Id, Title = r.Title, Description = r.Description, Owner = r.Owner,
             ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId,
-            Mode = r.Mode, Phase = "Running"
+            Mode = r.Mode, Phase = r.FailureReason is null ? "Running" : r.Status, FailureReason = r.FailureReason,
+            StartProblem = StartProblem.Describe(r.Status, r.FailureReason, r.StartProblemAt)
         };
 
         public Task<IReadOnlyList<SessionInfo>> ListSessionsAsync(string owner, CancellationToken ct = default) =>

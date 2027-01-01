@@ -25,6 +25,37 @@ public class ExternalSessionsMcpPostgresTests
         Assert.DoesNotContain("private body", send);
     }
 
+    [PostgreSqlFact]
+    public async Task OwnerToolsDescribeTheFailureWithoutTheRepositoryDiagnostic()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "child");
+        await db.Sessions.SetFailureReasonAsync("child", "clone: https://alice:canary@example.com/repo", true);
+        var (remote, tools, _) = await Clients(db);
+        var entry = Assert.Single(await tools.ListAgents());
+        Assert.Equal("clone", entry.StartProblem!.Code);
+        var detail = await tools.GetSession("child");
+        Assert.Equal(entry.StartProblem, detail.StartProblem);
+        foreach (var method in typeof(AgentHubMcpTools).GetMethods().Where(m => m.ReturnType == typeof(Task<SessionInfo>)))
+        {
+            var args = method.GetParameters().Select(p => p.Name switch
+            {
+                "id" or "sessionId" => "child",
+                "credentialId" => "login",
+                _ => p.DefaultValue
+            }).ToArray();
+            var response = await (Task<SessionInfo>)method.Invoke(tools, args)!;
+            Assert.Equal(entry.StartProblem, response.StartProblem);
+            Assert.Equal(entry.StartProblem.Message, response.FailureReason);
+        }
+        Assert.Equal(detail.FailureReason, Assert.Single(await tools.ListSessions()).FailureReason);
+        Assert.StartsWith("clone:", (await db.Sessions.GetByIdAsync("child"))!.FailureReason);
+        Assert.Equal(entry.StartProblem.Message, detail.FailureReason);
+        var external = Assert.IsType<SessionInfo>(Assert.IsType<OkObjectResult>((await remote.Get("child", default)).Result).Value);
+        Assert.Equal(detail.FailureReason, external.FailureReason);
+        Assert.DoesNotContain("example.com", external.FailureReason);
+    }
+
     [PostgreSqlTheory]
     [InlineData(ShareRole.Viewer)]
     [InlineData(ShareRole.Collaborator)]
@@ -171,6 +202,9 @@ public class ExternalSessionsMcpPostgresTests
         {
             nameof(ISessionService.ListSessionsAsync) => List((string)args![0]!),
             nameof(ISessionService.GetSessionAsync) => Get((string)args![0]!, (string)args[1]!),
+            nameof(ISessionService.CreateSessionAsync) or nameof(ISessionService.UpdateSessionAsync)
+                or nameof(ISessionService.SwitchSessionCredentialAsync) or nameof(ISessionService.ConvertSessionAsync)
+                => Get((string)args![0]!, "child"),
             nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
             nameof(ISessionService.GetConversationAsync) => Task.FromResult<IReadOnlyList<TranscriptEntry>?>(null),
             nameof(ISessionService.GetTranscriptAsync) => Task.FromResult<string?>("history"),
@@ -183,7 +217,7 @@ public class ExternalSessionsMcpPostgresTests
         private static SessionInfo Info(SessionRecord r) => new()
         {
             Id = r.Id, Owner = r.Owner, Title = r.Title, Mode = r.Mode,
-            Phase = r.Status, ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId
+            FailureReason = r.FailureReason, Phase = r.Status, ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId
         };
     }
 }

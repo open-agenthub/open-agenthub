@@ -3,7 +3,7 @@ const SAFE_KEYS = [
   // What the pod requests and is limited to, so a caller can read back the cpu/memory it asked for.
   'resources',
   'accessRole', 'sharedBy', 'canWrite', 'canManage',
-  'id', 'title', 'description', 'owner', 'mode', 'agent', 'authMode', 'phase', 'status', 'failureReason',
+  'id', 'title', 'description', 'owner', 'mode', 'agent', 'authMode', 'phase', 'status', 'failureReason', 'startProblem',
   'parentSessionId', 'projectId', 'prompt', 'schedule', 'timeZone', 'questionPending',
   'createdAt', 'hasMcp', 'autoApprove', 'nextRunAt',
   // The self-deletion setting and the deadline it yields (docs/session-expiry.md).

@@ -11,7 +11,7 @@ public sealed class ExternalSessionAccess(
     public async Task<SessionInfo?> GetAsync(string owner, string id, CancellationToken ct)
     {
         // Sharing records omit owned fleet metadata; owned reads must keep the owner's record.
-        if (await sessions.GetSessionAsync(owner, id, ct) is { } owned) return owned with { AccessRole = "Owner", CanWrite = true };
+        if (await sessions.GetSessionAsync(owner, id, ct) is { } owned) return StartProblem.ForAgent(owned) with { AccessRole = "Owner", CanWrite = true };
         var grant = access is null ? null : await access.ResolveUserAsync(owner, id, ct);
         return grant is null ? null : Project(grant);
     }
@@ -19,7 +19,7 @@ public sealed class ExternalSessionAccess(
     public async Task<IReadOnlyList<SessionInfo>> ListAsync(string owner, CancellationToken ct)
     {
         var result = (await sessions.ListSessionsAsync(owner, ct))
-            .Select(s => s with { AccessRole = "Owner", CanWrite = true }).ToList();
+            .Select(s => StartProblem.ForAgent(s) with { AccessRole = "Owner", CanWrite = true }).ToList();
         if (access is null || sharing is null) return result;
         IReadOnlyList<SharedSessionInfo> candidates;
         try { candidates = await sharing.ListSharedWithAsync(owner, ct); }
