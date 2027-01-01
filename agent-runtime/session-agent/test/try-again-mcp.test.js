@@ -53,6 +53,9 @@ test('agent_send says that nothing was sent, and passes on what was replaced', a
   assert.equal(again.isError, true);
   assert.match(again.text, /the message was not sent.*half a minute.*same input/s);
   assert.match((await call('sessions', 'agents_list', {}, 503, '{"error":"temporarily_unavailable_try_again"}')).text, /there is no list.*half a minute/s);
+  assert.match((await call('sessions', 'session_create', { prompt: 'x' }, 503, '{"error":"temporarily_unavailable_try_again"}')).text, /no session was created.*half a minute/s);
+  const child = await call('sessions', 'session_create', { prompt: 'x' }, 200, '{"id":"c1","note":"1 secret value was replaced by its name: TOKEN."}');
+  assert.deepEqual(JSON.parse(child.text), { id: 'c1', note: '1 secret value was replaced by its name: TOKEN.' });
   const answer = { id: 'm1', to: 's2', deliveredVia: 'inbox', note: '1 secret value was replaced by its name: TOKEN.' };
   const sent = await call('sessions', 'agent_send', input, 200, JSON.stringify(answer));
   assert.deepEqual([sent.isError ?? false, JSON.parse(sent.text)], [false, answer]);

@@ -162,7 +162,39 @@ public class InternalAgentFleetTests
     [InlineData("aaaaaaaa bbbbbbbb aaaaaaaa", "[secret:A] [secret:B] [secret:A]", "2 secret values were replaced by their names: A, B. The receiver did not get the value.")]
     [InlineData("[secret:A] aaaaaaaa [secret:C]", "[secret:A] [secret:A] [secret:C]", "1 secret value was replaced by its name: A. The receiver did not get the value.")]
     [InlineData("[secret:A]", "[secret:A]", null)]
+    // The value of A is part of a name the agent wrote.
+    [InlineData("[secret:aaaaaaaa]", "[secret:[secret:A]]", "1 secret value was replaced by its name: A. The receiver did not get the value.")]
+    [InlineData("aaaaaaaa", "", "A secret value was replaced. The receiver did not get the value.")]
     public void TheNoteNamesWhatWasReplaced(string written, string sent, string? note) => Assert.Equal(note, AgentMessaging.ReplacedNote(written, sent));
+
+    /// <summary>Everything a session's text is masked with leaves a name in the one form the note reads.</summary>
+    [Fact]
+    public void EveryKindOfSecret_LeavesAName()
+    {
+        static KeyValuePair<string, byte[]> Of(string name, string value) => new(name, System.Text.Encoding.UTF8.GetBytes(value));
+        var mcp = """{"mcpServers":{"x":{"url":"https://user:password-1234@mcp.example.com/?key=query-value-1","headers":{"Authorization":"Bearer header-value-1"},"env":{"K":"env-value-1234"}}}}""";
+        var values = SecretMask.SessionCredentials("callback-token-1", mcp).Append(Of("Claude setup token", "setup-token-1234")).Append(Of("a file.pem", "line-one-of-it\nline-two-of-it")).ToList();
+        foreach (var written in new[] { "callback-token-1", "password-1234", "query-value-1", "header-value-1", "env-value-1234", "setup-token-1234", "line-two-of-it" })
+            Assert.StartsWith("1 secret value was replaced by its name: ", AgentMessaging.ReplacedNote($"a {written} b", SecretMask.Apply($"a {written} b", values)));
+    }
+
+    [PostgreSqlFact]
+    public async Task AMessageThatGrowsByItsNames_IsKeptWhole()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var store = new PostgresSessionMessageStore(db.Configuration);
+        await store.InitializeAsync();
+        // The most there can be: the shortest value there is, again and again, and the longest name.
+        var name = $"[secret:{new string('N', SessionSecretStore.MaxNameLength)}]";
+        var body = string.Concat(Enumerable.Repeat(name, AgentMessaging.MaxBodyChars / SecretMask.MinLength));
+        for (var i = 0; i < AgentMessaging.InboxBatchLimit; i++)
+            await store.AddAsync(new() { Id = $"m{i}", ToSessionId = "coder", Owner = Owner, Body = body });
+        var taken = await store.TakeUndeliveredAsync("coder", AgentMessaging.InboxBatchLimit, MessageDeliveryVia.Inbox);
+        Assert.All(taken, m => Assert.Equal(body, m.Body));
+        Assert.Equal(AgentMessaging.InboxBatchLimit, taken.Count);
+        // server.js takes 64 KB; what is larger is refused there and stays in the inbox.
+        Assert.InRange(JsonSerializer.SerializeToUtf8Bytes(new { body }).Length, 30_000, 60_000);
+    }
 
     [Fact]
     public async Task Send_WhenTheSecretsCannotBeRead_IsRefused_AndNothingIsKept()

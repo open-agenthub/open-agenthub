@@ -17,7 +17,9 @@ const SAFE_KEYS = [
   'resolvedCredentialId', 'accountFailover',
   // Whether the repository's own agent settings start with it, and why not when nobody asked for that, so that the
   // agent can tell its owner (docs/project-agent-settings.md).
-  'repositorySettings', 'repositorySettingsReason'
+  'repositorySettings', 'repositorySettingsReason',
+  // Which secret values the hub replaced in the texts of session_create.
+  'note'
 ];
 
 /**

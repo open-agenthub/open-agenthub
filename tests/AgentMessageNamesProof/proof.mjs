@@ -60,6 +60,12 @@ check(person.status === 200 && (await stored()).some(m => m.body === `From me: $
 const inbox = await call('GET', `/internal/sessions/${receiver.id}/messages`, undefined, { 'X-Agent-Token': receiver.token });
 check(inbox.body.messages?.[0]?.body === row?.body, 'the receiving agent gets the same text', inbox.body.messages?.[0]?.body);
 
+const created = await client.callTool({ name: 'session_create', arguments: { title: `Child ${VALUE}`, prompt: `Deploy with ${VALUE}.`, secretIds: 'none', autoApprove: false } });
+const child = JSON.parse(created.content[0].text);
+const kept = child.id && (await call('GET', `/api/sessions/${child.id}`)).body;
+check(kept?.title === `Child [secret:${names[0]}]` && kept?.prompt === `Deploy with [secret:${names[0]}].`, 'a session started by the agent has the name in its title and prompt', `${kept?.title} / ${kept?.prompt}`);
+check(/1 secret value was replaced/.test(child.note), 'session_create says so', child.note);
+
 const times = [];
 for (let i = 0; i < Number(COUNT); i++) { const at = performance.now(); await send(`Message ${i} with ${VALUE}`); times.push(performance.now() - at); }
 times.sort((a, b) => a - b);
@@ -77,11 +83,17 @@ if (SECRETS_OFF) {
   check(refused.isError && /the message was not sent.*half a minute/s.test(refused.text), 'without the secrets the message is refused', refused.text);
   const events = notices.slice(noticed).map(n => n.event);
   check(count() === before && !events.includes('agent-message'), 'nothing is kept or announced', `${count() - before} new rows, notices: ${JSON.stringify(notices.slice(noticed).map(n => [n.event, n.message]))}, before: ${noticed}`);
+  const sessions = () => Number(sh(`${PSQL} -c "select count(*) from sessions"`)), had = sessions();
+  // The binding is back after the refusals, so this needs a second outage.
+  sh(SECRETS_OFF);
+  let notCreated;
+  try { await sleep(1500); notCreated = (await client.callTool({ name: 'session_create', arguments: { title: 'x', prompt: VALUE } })).content[0].text; } finally { sh(SECRETS_ON); }
+  check(/no session was created.*half a minute/s.test(notCreated) && sessions() === had, 'without the secrets no session is created', notCreated);
   await sleep(1500);
   const again = await tool(`During the outage ${VALUE}`);
   check(!again.isError && count() === before + 1, 'the same message arrives afterwards');
 }
-for (const id of [sender.id, receiver.id]) await call('DELETE', `/api/sessions/${id}`);
+for (const id of [child.id, sender.id, receiver.id].filter(Boolean)) await call('DELETE', `/api/sessions/${id}`);
 await call('DELETE', `/api/projects/${projectId}`);
 for (const id of ids) await call('DELETE', `/api/secrets/${id}`);
 await client.close(); webhook.close();

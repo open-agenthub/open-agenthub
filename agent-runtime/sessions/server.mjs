@@ -111,7 +111,9 @@ register('session_create', {
     + 'when that hits a usage limit; the default "auto" moves it to another available one. '
     + 'A repository this session does not have starts without its own agent settings (MCP servers, hooks, plugins, skills) '
     + 'unless the owner allowed them for it; repositorySettingsReason in the result then says so, and only the owner can change it. '
-    + 'repositorySettings: false leaves them out in any case.',
+    + 'repositorySettings: false leaves them out in any case. '
+    + 'Values of this session\'s secrets in title and prompt are replaced by their names, such as [secret:DEPLOY_TOKEN], and the '
+    + 'result\'s note says so; the child gets a secret through secretIds.',
   inputSchema: createSchema
 }, async (body) => text(sanitizeSession(await client.create(withCredentialSelection(withExpiry(body))))));
 
@@ -305,7 +307,7 @@ if (process.env.AGENTHUB_CONTAINERS_ENABLED === '1') registerContainerTools(regi
 function safeError(error, tool) {
   if (error?.detail === 'chat_inbox_unsupported') return error.detail;
   if (error?.message === 'sessions_backend_http_503' && error.detail === 'temporarily_unavailable_try_again')
-    return 'Open AgentHub could not take this request right now, so ' + ({ agent_send: 'the message was not sent. ', agents_list: 'there is no list. ' }[tool] ?? 'nobody was asked. ')
+    return 'Open AgentHub could not take this request right now, so ' + ({ agent_send: 'the message was not sent. ', agents_list: 'there is no list. ', session_create: 'no session was created. ' }[tool] ?? 'nobody was asked. ')
       + 'Wait about half a minute, then call this tool again with the same input.';
   const message = error instanceof Error ? error.message : '';
   const stable = [

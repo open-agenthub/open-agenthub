@@ -1000,6 +1000,16 @@ public sealed class InternalController : AgentResponseController
         if (rec is null) return Unauthorized();
         if (req.ScheduledBrowser || req.RoutineUploadSites is not null) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
 
+        // As in a message to another agent, and before anything is created. The child gets secrets by selection, not by text.
+        // mcpConfigJson and the repositories' addresses stay: their credentials are meant for the child, which masks them itself.
+        string?[] written = [req.Title, req.Prompt, req.Description, req.SystemPrompt];
+        IReadOnlyList<string> named;
+        try { named = await NamedAsync(id, written.Select(t => t ?? "").ToList(), ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { return TryAgain("No session was created. Ask again in about half a minute."); }
+        var replaced = AgentMessaging.ReplacedNote(string.Join("\n", written.Select(t => t ?? "")), string.Join("\n", named), AgentMessaging.ChildLacks);
+        string? Named(int at) => written[at] is null ? null : named[at];
+        req = req with { Title = named[0], Prompt = Named(1), Description = Named(2), SystemPrompt = Named(3) };
+
         // A child joins its parent's project and MCP servers unless the request names its own. The
         // agent does not know its project id, so without this every spawned session landed outside
         // the fleet: absent from agents_list, unreachable for agent_send, and without the MCP tools
@@ -1050,7 +1060,8 @@ public sealed class InternalController : AgentResponseController
         try
         {
             forced = await _svc.LimitChildMcpAsync(rec, forced, ct);
-            return Ok(await _svc.CreateSessionAsync(rec.Owner, forced, ct));
+            var child = await _svc.CreateSessionAsync(rec.Owner, forced, ct);
+            return Ok(replaced is null ? child : new SpawnedSessionInfo(child) { Note = replaced });
         }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e)
@@ -1447,10 +1458,17 @@ public sealed class InternalController : AgentResponseController
         return all.Where(s => s.Id == self.Id || IsFleetPeer(self, s.Id, s.ProjectId, parentOf)).ToList();
     }
 
+    // As a plain 500 an agent does not learn that the same request helps later, and gives up or writes something else.
     private const string NotSent = "The message was not sent. Send it again in about half a minute.";
 
-    // A list of sessions names their secrets, and those are in the cluster. As a plain 500 an agent does not learn that
-    // the same request helps later, and gives up or writes something else.
+    /// <summary>The texts of an agent with the names of its session's secrets. The limit ends the lookup too, not only the wait for it.</summary>
+    private async Task<IReadOnlyList<string>> NamedAsync(string id, IReadOnlyList<string> texts, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(AgentMessaging.SecretsLimit);
+        return await _svc.MaskSessionTextsAsync(id, texts, limit.Token).WaitAsync(limit.Token);
+    }
+
     private ObjectResult TryAgain(string message) =>
         StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code, message });
 
@@ -1575,7 +1593,7 @@ public sealed class InternalController : AgentResponseController
         string? replaced;
         try
         {
-            var named = await _svc.MaskSessionSecretsAsync(id, text, ct).WaitAsync(AgentMessaging.SecretsLimit, ct);
+            var named = (await NamedAsync(id, [text], ct))[0];
             replaced = AgentMessaging.ReplacedNote(text, named);
             text = named;
         }
