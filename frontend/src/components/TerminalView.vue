@@ -1372,7 +1372,9 @@ function interruptWorkspaceAgent() {
             <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}</span>
           </details>
         </div>
-        <RepositorySettingsNote v-if="managesSession" ref="settingsInfo" menu :session="session" @restarted="emit('runtime-updated')" />
+        <div class="settings-info">
+          <RepositorySettingsNote v-if="managesSession" ref="settingsInfo" menu :session="session" @restarted="emit('runtime-updated')" />
+        </div>
         <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">
           Message queue <span class="msg-badge">{{ queueCount }}</span>
         </button>
@@ -1501,8 +1503,8 @@ function interruptWorkspaceAgent() {
 /* :deep, because some entries come from child components (SecretRestartNote, the startup failure). */
 .problems :deep(.menu-info) { display: flex; flex-direction: column; gap: 3px; padding: 6px 10px 8px; margin-bottom: 2px; border-bottom: 1px solid var(--border-2); font-size: 13px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .problems :deep(.menu-info:last-child) { border-bottom: none; }
-.problems :deep(.menu-item) { display: flex; align-items: center; width: 100%; min-height: 24px; padding: 7px 0; border: none; border-radius: 8px; background: none; color: var(--accent); font-size: 12px; text-align: left; }
-.problems :deep(.menu-item:hover), .problems :deep(.menu-item:focus-visible) { background: var(--panel-2); }
+.problems :deep(.menu-item), .settings-info :deep(.menu-item) { display: flex; align-items: center; width: 100%; min-height: 24px; padding: 7px 0; border: none; border-radius: 8px; background: none; color: var(--accent); font-size: 12px; text-align: left; }
+.problems :deep(.menu-item:hover), .problems :deep(.menu-item:focus-visible), .settings-info :deep(.menu-item:hover), .settings-info :deep(.menu-item:focus-visible) { background: var(--panel-2); }
 .problems :deep(.menu-item.armed) { color: var(--warn); }
 .problems :deep(.menu-info code) { font-family: var(--mono); font-size: 12px; }
 .problem-error { color: var(--danger); font-family: var(--mono); font-size: 11px; }
@@ -1702,7 +1704,7 @@ function interruptWorkspaceAgent() {
   .terminal-tabs { --composer-target: 44px; --composer-hit: 44px; }
   .terminal-tabs > button[data-terminal-tab] { min-height: 44px; }
   /* The popover scrolls, so reserve the full hit area inside each row. */
-  .menu-item, .problems :deep(.menu-item) { min-height: var(--composer-hit); }
+  .menu-item, .problems :deep(.menu-item), .settings-info :deep(.menu-item) { min-height: var(--composer-hit); }
   .menu-secrets summary { min-height: var(--composer-hit); line-height: var(--composer-hit); }
   .session-bar { padding-top: 7px; }
   .term-keys { padding-block: 7px; padding-inline: 8px; gap: 4px; }

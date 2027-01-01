@@ -6,6 +6,7 @@ const api = vi.hoisted(() => ({ updateSession: vi.fn(), resumeSession: vi.fn(), 
 const progress = vi.hoisted(() => ({ confirm: vi.fn(), saveBefore: vi.fn() }))
 vi.mock('../api.js', () => ({ api }))
 vi.mock('../lib/progress-warning.js', () => ({ useProgressWarnings: () => progress }))
+import { toasts } from '../lib/toasts.js'
 import RepositorySettings from './RepositorySettings.vue'
 import RepositorySettingsNote from './RepositorySettingsNote.vue'
 import { couldNotLeaveOut, fileList, repositoryKey, repositorySettingsState, usedByDefault, useRepositoryChoices } from '../lib/repository-settings.js'
@@ -62,7 +63,8 @@ it('is one box with one sentence', async () => {
   expect(text(wrapper)).toBe('Use the repository’s agent settings — Its own MCP servers, hooks, plugins and skills start with the session; AGENTS.md and CLAUDE.md are always read.')
   await wrapper.get('input').setValue(false)
   expect(wrapper.props('modelValue')).toBe(false)
-  await wrapper.setProps({ several: true })
+  await wrapper.setProps({ several: true, note: 'Applies from the next run.' })
+  expect(text(wrapper)).toContain('are always read. Applies from the next run.')
   expect(text(wrapper)).toContain('Use the repositories’ agent settings — Their own')
 })
 
@@ -90,7 +92,7 @@ describe('the note on the session page', () => {
     }
   })
   it('names what was left out and what is still used', () => {
-    expect(text(chosen({ repositorySettingsReport: report(['.mcp.json', '.claude/settings.json']) }))).toContain('agent settings left out Left out: .mcp.json, .claude/settings.json')
+    expect(text(chosen({ repositorySettingsReport: report(['.mcp.json', '.claude/settings.json']) }))).toContain('agent settings left out .mcp.json, .claude/settings.json')
     const kept = text(note({ repositorySettingsReport: report(['.mcp.json'], ['.codex/config.toml']) }))
     expect(kept).toContain('Some agent settings are still used Kept because of local changes: .codex/config.toml Left out: .mcp.json')
     expect(fileList(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toBe('a, b, c, d, e and 2 more')
@@ -134,6 +136,13 @@ describe('the note on the session page', () => {
     chosen()
     await wrapper.get('button').trigger('click'); await wrapper.get('button').trigger('click'); await flushPromises()
     expect(wrapper.get('[role=alert]').text()).toBe('Saved, but not restarted: busy')
+    expect(wrapper.emitted('restarted')).toEqual([[{ id: 's', repositorySettings: true }]])
+  })
+  it('does not announce a restart that the person declined', async () => {
+    progress.saveBefore.mockResolvedValue(null)
+    chosen()
+    await wrapper.get('button').trigger('click'); await wrapper.get('button').trigger('click'); await flushPromises()
+    expect(toasts.at(-1).text).toBe('Saved. The repository’s agent settings are used from the next start.')
     expect(wrapper.emitted('restarted')).toEqual([[{ id: 's', repositorySettings: true }]])
   })
   it('only saves it for a routine', async () => {

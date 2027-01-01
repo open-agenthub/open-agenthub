@@ -12,7 +12,7 @@ defineProps({
   <label class="check repository-settings">
     <input v-model="model" type="checkbox" data-repository-settings />
     <span><b>Use {{ several ? 'the repositories’' : 'the repository’s' }} agent settings</b> — {{ several ? 'Their' : 'Its' }} own MCP servers, hooks, plugins
-      and skills start with the session; AGENTS.md and CLAUDE.md are always read.<template v-if="note"> {{ note }}</template></span>
+      and skills start with the session; AGENTS.md and CLAUDE.md are always read.{{ note && " " + note }}</span>
   </label>
 </template>
 

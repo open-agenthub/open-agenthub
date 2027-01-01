@@ -36,6 +36,7 @@ async function allow() {
   busy.value = true
   error.value = ''
   let updated = null
+  let restarted = failed.value
   try {
     updated = await api.updateSession(id, { repositorySettings: true })
     // Only the next default: the session itself has its value already.
@@ -43,10 +44,11 @@ async function allow() {
     if (failed.value) updated = await api.resumeSession(id) || updated
     else if (restartable.value) {
       const result = await progress.saveBefore('Restart', version => version ? api.applySessionResources(id, version) : api.applySessionResources(id))
-      if (result) updated = result
+      // Nothing when the person rather keeps the session running; the choice is saved all the same.
+      if (result) { updated = result; restarted = true }
     }
     notify({ kind: 'ok', text: failed.value ? 'Starting again with the repository’s agent settings.'
-      : restartable.value ? 'Restarting with the repository’s agent settings. The conversation continues.'
+      : restarted ? 'Restarting with the repository’s agent settings. The conversation continues.'
         : 'Saved. The repository’s agent settings are used from the next start.' })
   } catch (e) {
     error.value = (updated ? 'Saved, but not restarted: ' : '') + String(e.message || e)
@@ -70,7 +72,7 @@ async function allow() {
     <template v-else>
       <strong>{{ state.kind === 'kept' ? 'Some agent settings are still used' : 'Repository’s agent settings left out' }}</strong>
       <span v-if="state.present.length">Kept because of local changes: <b class="files">{{ fileList(state.present) }}</b></span>
-      <span v-if="state.leftOut.length">Left out: <b class="files">{{ fileList(state.leftOut) }}</b></span>
+      <span v-if="state.leftOut.length">{{ state.kind === 'kept' ? 'Left out: ' : '' }}<b class="files">{{ fileList(state.leftOut) }}</b></span>
     </template>
     <button v-if="state?.kind !== 'noAnswer' || failed" type="button" class="menu-item" :disabled="busy" data-repository-settings-allow @click="allow">
       {{ busy ? 'Working…' : armed ? 'Interrupt the turn and restart?' : action }}</button>

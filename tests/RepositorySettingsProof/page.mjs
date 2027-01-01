@@ -19,7 +19,8 @@ const report = (leftOut, present = []) => ({ leftOut, present, own: [] })
 const SESSIONS = {
   leftout: { ...base, repositorySettingsReport: report(['.mcp.json', '.claude/settings.json', '.claude/skills/release/SKILL.md', 'packages/shop/.codex/config.toml']) },
   kept: { ...base, repositorySettingsReport: report(['.mcp.json'], ['.claude/settings.json']) },
-  noanswer: { ...base, repositorySettingsUnanswered: true },
+  noanswer: { ...base, repositorySettingsUnanswered: true }, outdated: { ...base, repositorySettingsUnanswered: true, outdatedImage: true },
+  routine: { ...base, mode: 'Scheduled', phase: 'Scheduled', schedule: '0 6 * * 1-5', timeZone: 'Etc/UTC', prompt: 'Check the shop' },
   failed: { ...base, phase: 'Failed', canResume: true, failureReason: 'The session did not start, because the agent settings of the repository could not be left out. Start it again, or edit the session and allow the repository\'s agent settings. Reason: fatal: Unable to create \'/workspace/repo/.git/index.lock\': File exists.' }
 }
 let session = SESSIONS.leftout
@@ -61,10 +62,14 @@ async function pickRepository(page, { paste } = {}) {
   return card
 }
 const openProblems = async page => { await page.locator('[data-session-problems] button').first().click(); await page.locator('[data-repository-settings-note]').waitFor() }
+const openMenu = async page => { await page.getByRole('button', { name: /^Session actions/ }).last().click(); await page.locator('[data-edit-session]').waitFor() }
+const openEdit = async page => { await openMenu(page); await page.locator('[data-edit-session]').click(); await page.locator('[data-repository-settings]').waitFor({ state: 'attached' })
+  if (!await page.locator('[data-repository-settings]').isVisible()) await page.locator('[data-developer] summary, [data-developer] button').first().click() }
 const CASES = {
   'new-task-picked': { path: '/', go: page => pickRepository(page), check: async (page, name) => say(await page.locator('[data-repository-settings]').isChecked(), name + ': on for a listed repository') },
   'new-task-pasted': { path: '/', go: page => pickRepository(page, { paste: true }), check: async (page, name) => say(!await page.locator('[data-repository-settings]').isChecked(), name + ': off for another address') },
-  'session-left-out': { session: 'leftout', path: '/s/s1', go: openProblems }, 'session-kept': { session: 'kept', path: '/s/s1', go: openProblems },
+  'session-left-out': { session: 'leftout', path: '/s/s1', go: openMenu, check: async (page, name) => say(await page.locator('[data-session-problems]').count() === 0 && await page.locator('[data-repository-settings-note]').isVisible(), name + ': in the menu and not a problem') },
+  'session-outdated': { session: 'outdated', path: '/s/s1', go: openProblems }, edit: { session: 'leftout', path: '/s/s1', go: openEdit }, 'edit-routine': { session: 'routine', path: '/s/s1', go: openEdit }, 'session-kept': { session: 'kept', path: '/s/s1', go: openProblems },
   'session-no-answer': { session: 'noanswer', path: '/s/s1', go: openProblems }, 'session-failed': { session: 'failed', path: '/s/s1', go: openProblems },
   webhooks: { path: '/settings/webhooks', go: async page => { const box = page.locator('[data-repository-settings]'); await box.waitFor(); await box.scrollIntoViewIfNeeded(); return box } }
 }
