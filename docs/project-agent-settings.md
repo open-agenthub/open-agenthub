@@ -47,14 +47,27 @@ the person's connected Git account, also when its address was pasted, and off fo
 somebody else's event starts the session. What a person chose is the next default for that repository. Only the page remembers it.
 
 The field `repositorySettings` in the API and the MCP server may be missing. That means used, as before, so that no automation
-changes silently. A child session never gets settings that its parent leaves out. A change applies at the next start; the
-restart for changed resources applies it too.
+changes silently. A change applies at the next start; the restart for changed resources applies it too.
 
 The session's menu lists what was left out. That is what the person chose, so it has no warning sign. Settings that stay because of
 local changes, and a session that did not confirm the choice, are among its problems. From there the owner can use the settings after all, also when the session could not start without them.
 
 - **Asking at every start** was rejected: people learn to click yes, and a routine has nobody to ask.
 - **Push rights as the default** were left for later: AgentHub does not ask the Git provider for them today.
+
+### A session that another one started
+
+The agent names the repository of such a session, so its word is not enough to bring that repository's settings in:
+
+- The parent leaves them out: so does the child.
+- A repository that the parent has as well, in any spelling of its address: the parent's value.
+- Any other repository: only if the owner chose "use them" for it before. With several repositories this holds for each one.
+
+Otherwise the child starts without them, and the answer to `session_create` says why, so that the agent can tell its owner instead of
+guessing. The owner can use them from the child's page as for any other session, and that is remembered for the repository.
+
+- **Counting a connected Git account** was rejected here. The agent names the account itself, and the same host has the repositories of strangers.
+- **Refusing to start the child** was rejected: most tasks need only `AGENTS.md` and `CLAUDE.md`, which are always read.
 
 ## The answer of the runtime
 

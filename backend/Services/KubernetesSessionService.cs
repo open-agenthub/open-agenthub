@@ -78,6 +78,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private const string ComponentLabel = "agenthub.dev/component";
     private static readonly TimeSpan PresignTtl = TimeSpan.FromHours(12);
 
+    private readonly RepositorySettingsChoices? _settingsChoices;
+
     public KubernetesSessionService(IConfiguration cfg, ISessionStore store, IProjectStore projects,
         IArtifactStore artifacts, IBrowserService browsers, IGitAuthService gitAuth,
         Usage.UsageLimitService usageLimits, IAllowedAgentsProvider allowedAgents,
@@ -99,8 +101,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ISessionSecretCopyLock? secretCopyLock = null,
         ISessionStartMarker? startMarker = null,
         SessionInterruptionOptions? interruptionOptions = null,
-        IHostApplicationLifetime? lifetime = null)
+        IHostApplicationLifetime? lifetime = null,
+        RepositorySettingsChoices? settingsChoices = null)
     {
+        _settingsChoices = settingsChoices;
         _lifetime = lifetime;
         _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
@@ -1699,6 +1703,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var policy = EffectivePolicy(req.Policy, req.AllowedTools);
         var (autoDeleteAfter, autoDeleteFrom) = SessionExpiry.ForCreate(req.AutoDeleteAfterSeconds, req.AutoDeleteFrom, req.Mode);
 
+        var (repositorySettings, settingsReason) = await RepositorySettingsForAsync(owner, req, repos, ct);
+
         var id = Guid.NewGuid().ToString("n")[..12];
         var rec = new SessionRecord
         {
@@ -1725,7 +1731,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AgentPolicyJson = SerializePolicy(policy),
             AllowedToolsJson = SerializeAllowedTools(policy.AllowedTools),
             AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages,
-            Image = image, CommitTrailer = req.CommitTrailer, RepositorySettings = await ChildRepositorySettingsAsync(owner, req, ct), RunAsRoot = req.RunAsRoot,
+            Image = image, CommitTrailer = req.CommitTrailer, RepositorySettings = repositorySettings, RunAsRoot = req.RunAsRoot,
             AutoApprove = req.AutoApprove ?? (_defaults is null || (await _defaults.ReadAsync(ct)).AutoApprove),
             ScheduledBrowser = req.ScheduledBrowser,
             Cpu = req.Cpu, Memory = req.Memory, CpuLimit = cpuLimit, MemoryLimit = memoryLimit,
@@ -1779,7 +1785,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (once is not null) await ConfirmAsync(owner, once.Key, rec);
         // The start may have used up its time. What became of it is still to be told.
         using var answer = new CancellationTokenSource(SettleLimit);
-        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token);
+        return (await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token)) with { RepositorySettingsReason = settingsReason };
     }
 
     public async Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default)
@@ -2981,12 +2987,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
-    /// <summary>A session another one started leaves a repository's settings out whenever its parent does, however
-    /// it was created: an agent must not be the one that brings them in.</summary>
-    private async Task<bool?> ChildRepositorySettingsAsync(string owner, CreateSessionRequest req, CancellationToken ct) =>
-        req.RepositorySettings != false && req.ParentSessionId is { Length: > 0 } parent
-            && await _store.GetByIdAsync(parent, ct) is { RepositorySettings: false } found && found.Owner == owner
-            ? false : req.RepositorySettings;
+    /// <summary>However the session was created: an agent must not be the one that brings the settings in.</summary>
+    private async Task<(bool? Value, string? Reason)> RepositorySettingsForAsync(string owner, CreateSessionRequest req, List<RepoRef> repos, CancellationToken ct)
+    {
+        if (req.ParentSessionId is not { Length: > 0 } id || await _store.GetByIdAsync(id, ct) is not { } parent || parent.Owner != owner)
+            return (req.RepositorySettings, null);
+        var choices = _settingsChoices is null ? new Dictionary<string, bool>() : await _settingsChoices.ListAsync(owner, ct);
+        return ChildRepositorySettings.Decide(parent.RepositorySettings, ParseRepos(parent), repos, req.RepositorySettings, choices);
+    }
 
     /// <summary>
     /// Writes a scheduled session's new task (#724) or browser setting into its CronJob template. A variable's

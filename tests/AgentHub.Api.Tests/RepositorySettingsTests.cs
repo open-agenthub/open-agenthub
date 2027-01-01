@@ -158,6 +158,65 @@ public class RepositorySettingsTests
         Assert.Empty(await choices.ListAsync("three", default));
     }
 
+    private const string Own = "https://git.example.com/team/shop.git", Allowed = "https://git.example.com/team/docs", Refused = "https://git.example.com/team/old",
+        Unknown = "https://elsewhere.example.com/x/y", Broken = "https://user:secret@example.com/a%zz";
+
+    [Theory]
+    // The parent's repository, also in another spelling: the parent's value.
+    [InlineData(null, null, null, null, "git@git.example.com:team/shop")]
+    [InlineData(true, true, true, null, Own)]
+    [InlineData(null, false, false, null, Own)]
+    [InlineData(false, true, false, "leaves them out", Own)]
+    [InlineData(false, null, false, "leaves them out", Allowed)]
+    // No repository: nothing that could be brought in.
+    [InlineData(null, null, null, null)]
+    // Another one: only what the owner chose for it, whatever the agent says.
+    [InlineData(null, null, null, null, Allowed)]
+    [InlineData(null, true, true, null, Own, Allowed)]
+    [InlineData(null, true, false, "team/old", Refused)]
+    [InlineData(true, true, false, "elsewhere.example.com/x/y", Unknown)]
+    [InlineData(null, null, false, "elsewhere.example.com/x/y", Own, Allowed, Unknown)]
+    [InlineData(null, true, false, "could not be read", Broken)]
+    public void AChildGetsThemOnlyForWhatTheParentHasOrTheOwnerAllowed(bool? parent, bool? asked, bool? expected, string? reason, params string[] repos)
+    {
+        var choices = new Dictionary<string, bool> { ["git.example.com/team/docs"] = true, ["git.example.com/team/old"] = false };
+        var (value, why) = ChildRepositorySettings.Decide(parent, [new RepoRef { Url = Own }], repos.Select(url => new RepoRef { Url = url, ProviderId = "git" }), asked, choices);
+        Assert.Equal(expected, value);
+        if (reason is null) Assert.Null(why); else Assert.Contains(reason, why);
+        Assert.DoesNotContain("secret", why ?? "");
+    }
+
+    [PostgreSqlFact]
+    public async Task AChildOnAnotherRepository_StartsWithoutThem_UntilTheOwnerAllowedIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.ProjectId = null;
+        rig.Record.ReposJson = JsonSerializer.Serialize(new[] { new RepoRef { Url = Own } });
+        await db.Sessions.UpsertAsync(rig.Record);
+        var choices = new RepositorySettingsChoices(db.Configuration);
+        var hub = rig.CreateService(db, settingsChoices: choices);
+        await hub.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        async Task<(bool?, bool, string)> StartAsync(string? parent, string url)
+        {
+            var info = await hub.CreateSessionAsync("owner", new() { Title = "child", Prompt = "Go", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled,
+                Schedule = "0 6 * * *", ParentSessionId = parent, Repos = [new RepoRef { Url = url }], RepositorySettings = true });
+            Assert.Equal(info.RepositorySettings, (await db.Sessions.GetByIdAsync(info.Id))!.RepositorySettings);
+            // What the agent's container is really started with.
+            var env = System.Text.Json.Nodes.JsonNode.Parse(rig.CreatedSchedules[$"session-{info.Id}"])!["spec"]!["jobTemplate"]!["spec"]!["template"]!["spec"]!["containers"]!.AsArray()
+                .Single(c => c!["name"]!.GetValue<string>() == "agent")!["env"]!.AsArray().Single(e => e!["name"]!.GetValue<string>() == Variable)!["value"]!.GetValue<string>();
+            return (info.RepositorySettings, info.RepositorySettingsReason is not null, env);
+        }
+        Assert.Equal((true, false, "1"), await StartAsync("sid", "https://GIT.example.com:443/team/shop/"));
+        Assert.Equal((false, true, "0"), await StartAsync("sid", Unknown));
+        // Somebody else's choice does not count, the owner's does. A session without a parent is as before.
+        await choices.RememberAsync("other", [Unknown], true, default);
+        Assert.Equal((false, true, "0"), await StartAsync("sid", Unknown));
+        Assert.Equal((true, false, "1"), await StartAsync(null, Unknown));
+        await choices.RememberAsync("owner", [Unknown + ".git"], true, default);
+        Assert.Equal((true, false, "1"), await StartAsync("sid", Unknown));
+    }
+
     [PostgreSqlFact]
     public async Task ANewTriggerLeavesThemOut_AnOldOneKeepsUsingThem()
     {

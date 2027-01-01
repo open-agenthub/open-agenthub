@@ -87,3 +87,9 @@ test('sanitizeSession keeps the effective resources so a parent can read back it
   const resources = { cpuRequest: '1', cpuLimit: '4', memoryRequest: '1Gi', memoryLimit: '6Gi' };
   assert.deepEqual(sanitizeSession({ id: 's1', resources }).resources, resources);
 });
+
+test('sanitizeSession says whether and why the repository\'s own agent settings are left out', async () => {
+  const { sanitizeSession } = await import('../../sessions/sanitize.mjs');
+  const answer = { id: 's1', repositorySettings: false, repositorySettingsReason: 'The owner has not allowed them.' };
+  assert.deepEqual(sanitizeSession(answer), answer);
+});
