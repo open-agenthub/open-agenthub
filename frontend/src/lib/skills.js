@@ -32,7 +32,7 @@ const FIXED = {
   shared: { name: 'Shared with you', group: 'From others', who: 'Shared with you or one of your groups. Used by all your sessions.' }
 }
 export function libraryWords(library) {
-  if (!library) return { name: 'All', group: '', who: 'Everything you can read, from every project.' }
+  if (!library) return { name: 'All', group: '', who: '' }
   return FIXED[library.key] || (library.name
     ? { name: library.name, group: 'Projects', who: 'Used by every session in this project.' }
     : { name: 'From a deleted project', group: 'Projects', who: 'The project is gone. No session uses these skills any more.' })

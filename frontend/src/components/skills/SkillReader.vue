@@ -39,7 +39,8 @@ const isGuide = computed(() => file.value?.path === 'SKILL.md')
 // Foreign text. This is the renderer of the transcripts: it escapes first, so nothing in a skill becomes markup.
 const html = computed(() => file.value && /\.md$/i.test(file.value.path) ? renderMarkdown(isGuide.value ? guideText(file.value.content) : file.value.content) : null)
 watch([html, tab], () => nextTick(() => { if (text.value) void renderMermaidBlocks(text.value) }))
-const newest = computed(() => versions.value[0])
+// Of the text on screen: the list is a second request, and somebody may have saved in between.
+const newest = computed(() => versions.value.find(v => v.version === skill.value?.version))
 
 // --- what changed ---
 const picked = ref(0), against = ref(0)

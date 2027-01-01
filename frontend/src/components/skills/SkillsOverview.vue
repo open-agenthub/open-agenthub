@@ -124,7 +124,7 @@ defineExpose({ reload: load })
               <button v-if="shown.library" type="button" data-skills-search-all @click="library = ''">Search all libraries</button></div>
           </template>
           <template v-else>
-            <p v-if="!session && list.total" class="who">{{ current.who }}</p>
+            <p v-if="shown.library && list.total" class="who">{{ current.who }}</p>
             <section v-if="recent.length" data-skills-recent><h3>Recently learned <small>last 7 days</small></h3><div class="card"><SkillRow v-for="s in recent" :key="s.id" :skill="s" :library="where(s)" learned @open="emit('open', $event)" /></div></section>
             <section v-if="saved.length" data-skills-saved><h3>Saved by this session</h3><div class="card"><SkillRow v-for="s in saved" :key="s.id" :skill="s" :library="where(s)" learned @open="emit('open', $event)" /></div></section>
             <section v-if="list.items.length" data-skills-all><h3>{{ session ? 'Available to it' : `All ${counted(list.total, 'skill')}` }} <small>A to Z</small></h3><div class="card"><SkillRow v-for="s in list.items" :key="s.id" :skill="s" :library="where(s)" @open="emit('open', $event)" /></div></section>

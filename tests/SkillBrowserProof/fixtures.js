@@ -1,6 +1,6 @@
-// Made-up skills in the shape the finished API would have. Fields today's API does not send are marked NEW.
+// Made-up skills, and the answers of the routes behind the page for them.
 const HOUR = 3600e3, DAY = 24 * HOUR
-export const NOW = Date.parse('2027-01-01T11:30:00Z')
+export const NOW = Date.now()
 const at = ms => new Date(NOW - ms).toISOString()
 
 const HAND = [
@@ -32,31 +32,21 @@ const SESSIONS = [
   { id: 's1', title: 'Two invoices for order 10482' }, { id: 's2', title: 'Nightly stock import is red' },
   { id: 's3', title: 'Try the checkout on a phone' }, { id: null, title: null }, { id: 's5', title: 'Prepare the January release' }
 ]
+const session = i => ({ kind: 'session', name: SESSIONS[i].title, sessionId: SESSIONS[i].id })
 const PEOPLE = ['You', 'Mara Lindner', 'Jonas Weber']
-// NEW: who saved the newest version, and why. Today only the version list of one skill says it.
-const saver = i => i % 4 === 3 ? { kind: 'person', name: PEOPLE[i % 3] } : { kind: 'session', ...SESSIONS[i % 5] }
+const saver = i => i % 4 === 3 ? (i % 3 ? { kind: 'person', name: PEOPLE[i % 3] } : { kind: 'you' }) : session(i % 5)
 const WHY = ['Added the step that was missing when the run had already been retried.', 'The old command no longer exists; replaced it and noted how to check.', '', 'First version, written after the task was solved.', 'Shortened, and the pitfall is now at the top.']
 
-const rows = HAND.map(([library, name, description, version, age], i) => ({ library, name, description, version, age, by: i === 0 ? { kind: 'session', ...SESSIONS[0] } : saver(i), why: version === 1 ? WHY[3] : WHY[i % 3] }))
+const rows = HAND.map(([library, name, description, version, age], i) => ({ library, name, description, version, age, by: i === 0 ? session(0) : saver(i), why: version === 1 ? WHY[3] : WHY[i % 3] }))
 AREAS.forEach((area, a) => JOBS.forEach(([job, text], j) => {
   const i = a * JOBS.length + j
   rows.push({ library: LIBS[(i * 7 + a) % LIBS.length], name: `${area}-${job}`, description: text(area.replaceAll('-', ' ')), version: 1 + (i * 5) % 8, age: 8 * DAY + i * 11 * HOUR, by: saver(i), why: WHY[i % 5] })
 }))
-export const SKILLS = rows.map((r, i) => ({
-  id: `k${i}`, name: r.name, description: r.description, library: r.library, version: r.version, files: i % 3 === 0 ? 3 : i % 3 === 1 ? 0 : 1,
+const KEY = { shop: 'project:shop', app: 'project:app', personal: 'personal', org: 'everyone' }
+const SKILLS = rows.map((r, i) => ({
+  id: `k${i}`, name: r.name, description: r.description, library: KEY[r.library], version: r.version, fileCount: i % 3 === 0 ? 3 : i % 3 === 1 ? 0 : 1, mine: r.library !== 'org', owner: r.library === 'org' ? 'mara' : 'dev',
   createdAt: at(r.version === 1 ? r.age : r.age + 40 * DAY), updatedAt: at(r.age), savedBy: r.by, comment: r.why
 }))
-// A session in the web shop: its project, the person's own and what is shared with everyone.
-export const inSession = SKILLS.filter(s => ['shop', 'personal', 'org'].includes(s.library))
-export const savedBySession = SKILLS.filter(s => s.library === 'shop' && s.savedBy.id === 's1' && NOW - Date.parse(s.updatedAt) < 7 * DAY)
-export const LIBRARIES = [
-  { id: 'shop', kind: 'Project', name: 'Web shop', who: 'Used by every session in this project.' },
-  { id: 'app', kind: 'Project', name: 'Phone app and customer notifications', who: 'Used by every session in this project.' },
-  { id: 'travel', kind: 'Project', name: 'Travel planning', who: 'Used by every session in this project.' },
-  { id: 'personal', kind: 'You', name: 'Personal', who: 'Used by all your sessions. Only you see them.' },
-  { id: 'org', kind: 'Everyone', name: 'Organisation', who: 'Shared with everyone here. You can read them, not change them.' }
-].map(l => ({ ...l, count: SKILLS.filter(s => s.library === l.id).length, recent: SKILLS.filter(s => s.library === l.id && NOW - Date.parse(s.updatedAt) < 7 * DAY).length }))
-
 const V6 = `---
 name: checkout-double-invoice-after-payment-retry
 description: Find out why a customer got two invoices for one order, and correct it without sending a third.
@@ -96,15 +86,37 @@ const filesAt = v => [
   { path: 'templates/apology.md', content: '# Sorry, one invoice too many\n\nHello,\n\nyou received two invoices for one order. **Only the first one counts.** There is nothing you have to do.\n' }
 ]
 const HISTORY = [
-  [7, { kind: 'session', ...SESSIONS[0] }, 'Added the check for two payments: the last customer had really paid twice. A cancelled invoice also sent a third mail.', 2 * HOUR],
+  [7, session(0), 'Added the check for two payments: the last customer had really paid twice. A cancelled invoice also sent a third mail.', 2 * HOUR],
   [6, { kind: 'person', name: 'Mara Lindner' }, 'Order number instead of customer name.', 9 * DAY],
-  [5, { kind: 'session', ...SESSIONS[1] }, '', 16 * DAY],
-  [4, { kind: 'session', id: null, title: null }, 'Table of what each case means.', 21 * DAY],
-  [3, { kind: 'person', name: 'You' }, 'Restored version 1.', 33 * DAY],
-  [2, { kind: 'session', id: null, title: null }, 'Shorter steps.', 34 * DAY],
-  [1, { kind: 'session', id: null, title: null }, 'First version, written after the task was solved.', 42 * DAY]
+  [5, session(1), '', 16 * DAY],
+  [4, session(3), 'Table of what each case means.', 21 * DAY],
+  [3, { kind: 'you' }, 'Restored version 1.', 33 * DAY],
+  [2, session(3), 'Shorter steps.', 34 * DAY],
+  [1, session(3), 'First version, written after the task was solved.', 42 * DAY]
 ]
-export const versionsOf = () => HISTORY.map(([version, savedBy, comment, age]) => ({ version, savedBy, comment, createdAt: at(age) }))
-export const contentOf = (_, version) => ({ version, content: version >= 7 ? V7 : V6, files: filesAt(version) })
-// What search by meaning would return: no result has the words that were typed.
-export const SEARCH = { text: 'customer was billed twice', hits: ['checkout-double-invoice-after-payment-retry', ...SKILLS.filter(s => s.library === 'shop' && /^(invoice-archive|order-export|voucher-codes|tax-report)/.test(s.name)).slice(0, 4).map(s => s.name)] }
+const week = s => NOW - Date.parse(s.updatedAt) < 7 * DAY
+const library = (key, name = null) => { const inside = SKILLS.filter(s => s.library === key); return { key, name, count: inside.length, recent: inside.filter(week).length } }
+// What a search by meaning could return for this text. A fixed list: the pictures say nothing about the search itself.
+export const SEARCH = 'customer was billed twice'
+const HITS = [SKILLS[0], ...SKILLS.filter(s => /^(invoice-archive|order-export|voucher-codes)/.test(s.name)).slice(0, 5)]
+
+/** The answer of the hub, undefined for a route that is not about skills. */
+export function answer({ pathname, searchParams }) {
+  if (pathname === '/api/skills/libraries') return { total: SKILLS.length, recent: SKILLS.filter(week).length, searchByMeaning: true,
+    libraries: [library('project:shop', 'Web shop'), library('project:app', 'Phone app and customer notifications'), library('project:travel', 'Travel planning'), library('personal'), library('everyone')] }
+  if (pathname === '/api/skills/browse') {
+    const get = name => searchParams.get(name), offset = Number(get('offset') || 0), limit = Number(get('limit') || 50)
+    const usable = s => s.library !== 'project:app', saved = s => s.savedBy.sessionId === 's1' && week(s) && s.library === 'project:shop'
+    let found = get('q') ? HITS : get('sort') === 'name' ? [...SKILLS].sort((a, b) => a.name < b.name ? -1 : 1) : [...SKILLS].sort((a, b) => b.updatedAt < a.updatedAt ? -1 : 1)
+    if (get('session')) found = found.filter(get('saved') ? saved : usable)
+    if (get('library')) found = found.filter(s => s.library === get('library'))
+    return { items: found.slice(offset, offset + limit), total: found.length, nextOffset: offset + limit < found.length ? offset + limit : null,
+      session: get('session') ? { id: 's1', title: SESSIONS[0].title, usable: SKILLS.filter(usable).length, saved: SKILLS.filter(saved).length } : null }
+  }
+  const one = /^\/api\/skills\/(k\d+)(?:\/versions(?:\/(\d+))?)?$/.exec(pathname)
+  if (!one) return undefined
+  const skill = SKILLS.find(s => s.id === one[1])
+  if (pathname.endsWith('/versions')) return HISTORY.map(([version, savedBy, comment, age]) => ({ version, savedBy, comment, createdAt: at(age) }))
+  const version = Number(one[2] || 7)
+  return { ...skill, version, content: version >= 7 ? V7 : V6, files: filesAt(version) }
+}
