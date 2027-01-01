@@ -100,7 +100,7 @@ public sealed class TelegramUpdateService : BackgroundService
                     var u = TelegramUpdate.Parse(raw);
                     if (u is null) continue;
                     try { await DispatchAsync(u, stoppingToken); }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { throw; }
                     catch (Exception ex) { _log.LogWarning(ex, "Handling a Telegram update failed; continuing"); }
                 }
 
@@ -114,8 +114,8 @@ public sealed class TelegramUpdateService : BackgroundService
                     lastPrune = DateTime.UtcNow;
                 }
             }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken))
             {
                 _log.LogWarning(ex, "Telegram poll loop failed; retrying in 5s");
                 try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AgentHub.Api.Agents;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
@@ -240,7 +241,7 @@ public class SessionInterruptionRecoveryTests
         var world = new World();
         world.Add(Record(id: "a"));
         world.Add(Record(id: "b"));
-        world.Locks.Held.Add("a");
+        world.Locks.Held.TryAdd("a", true);
 
         await world.Service().RunOnceAsync(CancellationToken.None);
 
@@ -339,6 +340,21 @@ public class SessionInterruptionRecoveryTests
     }
 
     [Fact]
+    public async Task ASessionThatHangs_DoesNotHoldUpTheOthers()
+    {
+        var world = new World();
+        for (var i = 0; i < 6; i++) world.Add(Record(id: "s" + i));
+        var hang = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        world.Runtime.Hang["s0"] = hang.Task;
+        var pass = world.Service().RunOnceAsync(CancellationToken.None);
+        for (var end = DateTime.UtcNow.AddSeconds(20); world.Runtime.Restarted.Count < 5 && DateTime.UtcNow < end;) await Task.Delay(20);
+        Assert.Equal(["s1", "s2", "s3", "s4", "s5"], world.Runtime.Restarted.Order());
+        Assert.False(pass.IsCompleted);
+        hang.SetResult();
+        Assert.Equal(6, await pass);
+    }
+
+    [Fact]
     public async Task AnUnexpectedError_IsNotShownToTheOwner()
     {
         var world = new World();
@@ -434,9 +450,9 @@ public class SessionInterruptionRecoveryTests
 
     private sealed class FakeRuntime : ISessionRecoveryRuntime
     {
-        public Dictionary<string, V1Pod> Pods { get; } = [];
-        public List<string> Restarted { get; } = [];
-        public List<string> Removed { get; } = [];
+        public ConcurrentDictionary<string, V1Pod> Pods { get; } = [];
+        public ConcurrentQueue<string> Restarted { get; } = [];
+        public ConcurrentQueue<string> Removed { get; } = [];
         public Action<SessionRecord>? OnRestart { get; set; }
 
         public Task<IReadOnlyDictionary<string, V1Pod>> ListAgentPodsAsync(CancellationToken ct = default)
@@ -445,31 +461,32 @@ public class SessionInterruptionRecoveryTests
             => Task.FromResult(Pods.GetValueOrDefault(sessionId));
         public Task RemoveLostPodAsync(string sessionId, CancellationToken ct = default)
         {
-            Removed.Add(sessionId);
-            Pods.Remove(sessionId);
+            Removed.Enqueue(sessionId);
+            Pods.TryRemove(sessionId, out _);
             return Task.CompletedTask;
         }
-        public Task RestartInterruptedAsync(SessionRecord record, CancellationToken ct = default)
+        public Dictionary<string, Task> Hang { get; } = [];
+        public async Task RestartInterruptedAsync(SessionRecord record, CancellationToken ct = default)
         {
-            Restarted.Add(record.Id);
+            if (Hang.TryGetValue(record.Id, out var hang)) await hang;
+            Restarted.Enqueue(record.Id);
             OnRestart?.Invoke(record);
             // The resume sets the record Pending and creates a pod that is starting.
             record.Status = SessionStatus.Pending;
             Pods[record.Id] = Pod("Pending");
-            return Task.CompletedTask;
         }
     }
 
     private sealed class FakeLocks : ISessionExpiryLock
     {
-        public HashSet<string> Held { get; } = [];
-        public List<string> Taken { get; } = [];
+        public ConcurrentDictionary<string, bool> Held { get; } = [];
+        public ConcurrentQueue<string> Taken { get; } = [];
 
         public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default)
         {
-            if (!Held.Add(sessionId)) return Task.FromResult<IAsyncDisposable?>(null);
-            Taken.Add(sessionId);
-            return Task.FromResult<IAsyncDisposable?>(new Release(() => Held.Remove(sessionId)));
+            if (!Held.TryAdd(sessionId, true)) return Task.FromResult<IAsyncDisposable?>(null);
+            Taken.Enqueue(sessionId);
+            return Task.FromResult<IAsyncDisposable?>(new Release(() => Held.TryRemove(sessionId, out _)));
         }
 
         private sealed class Release(Action release) : IAsyncDisposable
@@ -480,13 +497,13 @@ public class SessionInterruptionRecoveryTests
 
     private sealed class FakeInterruptions(FakeSessionStore sessions) : ISessionInterruptionStore
     {
-        public Dictionary<string, SessionInterruption> Rows { get; } = [];
+        public ConcurrentDictionary<string, SessionInterruption> Rows { get; } = [];
         public Task InitializeAsync(CancellationToken ct = default) => Task.CompletedTask;
         public Task<SessionInterruption?> GetAsync(string sessionId, CancellationToken ct = default) => Task.FromResult(Rows.GetValueOrDefault(sessionId));
         public Task<IReadOnlyDictionary<string, SessionInterruption>> GetManyAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyDictionary<string, SessionInterruption>>(Rows.Where(r => ids.Contains(r.Key)).ToDictionary());
         public Task UpsertAsync(SessionInterruption row, CancellationToken ct = default) { Rows[row.SessionId] = row; return Task.CompletedTask; }
-        public Task DeleteAsync(string sessionId, CancellationToken ct = default) { Rows.Remove(sessionId); return Task.CompletedTask; }
+        public Task DeleteAsync(string sessionId, CancellationToken ct = default) { Rows.TryRemove(sessionId, out _); return Task.CompletedTask; }
         public Task<IReadOnlyList<string>> ListCandidateIdsAsync(CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<string>>(sessions.Records.Values
                 .Where(r => r.Status == SessionStatus.Running && r.Mode != SessionMode.Scheduled).Select(r => r.Id)
