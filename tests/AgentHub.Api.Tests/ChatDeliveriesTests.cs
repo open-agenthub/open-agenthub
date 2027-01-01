@@ -1,4 +1,6 @@
 using AgentHub.Api.Chat;
+using AgentHub.Api.Notifications;
+using AgentHub.Api.Persistence;
 using Microsoft.Extensions.Logging;
 using Xunit;
 
@@ -34,6 +36,42 @@ public class ChatDeliveriesTests
         gate.SetResult();
         await deliveries.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(Enumerable.Range(0, 10), order);
+    }
+
+    /// <summary>The account is marked before its message goes out, so a message that ends with the request is lost.</summary>
+    [Fact]
+    public async Task AnAccountMessageWaitsForTheAnswerBeforeIt_AndOutlivesItsRequest()
+    {
+        var deliveries = Create();
+        var chat = new AccountChat();
+        var webhook = new Webhook();
+        var gate = new TaskCompletionSource();
+        deliveries.Enqueue("s1", nameof(AccountChat), async _ => { await gate.Task; chat.Told.Add("answer"); });
+        using var request = new CancellationTokenSource();
+        await new INotifier[] { chat, webhook }.SendAccountEventAsync([new SessionRecord { Id = "s1", Owner = "o", Title = "t", CallbackToken = "t" }],
+            AccountEvents.Refused, "refused", request.Token, deliveries: deliveries).WaitAsync(TimeSpan.FromSeconds(5));
+        await request.CancelAsync();
+        Assert.Empty(chat.Told);
+        gate.SetResult();
+        await deliveries.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(["answer", "refused"], chat.Told);
+        Assert.Equal(["refused"], webhook.Told);
+    }
+
+    private class Webhook : INotifier
+    {
+        public List<string> Told { get; } = [];
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
+        {
+            ct.ThrowIfCancellationRequested();
+            Told.Add(message);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class AccountChat : Webhook, IAccountChat
+    {
+        public Task<bool> HasConversationAsync(SessionRecord session, CancellationToken ct) => Task.FromResult(true);
     }
 
     [Fact]
