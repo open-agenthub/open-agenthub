@@ -327,8 +327,8 @@ public sealed class AgentHubMcpTools(
 
     [McpServerTool(Name = "session_convert")]
     [Description("Continue a finished or paused Autonomous session as an Interactive one, so a person "
-                 + "can take the conversation on. Claude and Codex keep the conversation; Cursor and "
-                 + "OpenClaw start a new one in the same workspace. The session resumes right away "
+                 + "can take the conversation on. Claude, Codex, OpenCode and OpenClaw keep the conversation. Cursor "
+                 + "starts a new one in the same workspace. The session resumes right away "
                  + "unless resume is \"false\". Fails with session_not_convertible while the session "
                  + "is running or is not Autonomous.")]
     public async Task<SessionInfo> ConvertSession(
