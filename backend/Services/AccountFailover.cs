@@ -146,7 +146,7 @@ public sealed class AccountFailover : IAccountFailover
     /// </summary>
     public static ProviderAccountInfo? PickAlternative(IReadOnlyList<ProviderAccountInfo> accounts, string currentId) =>
         accounts
-            .Where(a => a.Id != currentId && !a.IsExhausted)
+            .Where(a => a.Id != currentId && !a.IsExhausted && !(a.Kind == ClaudeSetupToken.Kind && a.NeedsLogin))
             .OrderByDescending(a => a.IsDefault)
             .ThenBy(a => a.LastUsedAt ?? DateTime.MinValue)
             .FirstOrDefault();

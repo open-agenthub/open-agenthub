@@ -53,13 +53,14 @@ function mcpCredentials(config, add, credential = false) {
   }
 }
 
-function createSecretMask({ env = process.env, fs = require('node:fs') } = {}) {
+function createSecretMask({ env = process.env, fs = require('node:fs'), own = () => [] } = {}) {
   let patterns = [];
 
   // Read again before every upload, because the kubelet replaces the files of a running pod when
   // the owner changes a secret, and a value added since the last tick must not slip through.
   function refresh() {
-    const values = [];
+    // What the driver keeps out of every file and variable of this process.
+    const values = [...own()];
     const dir = env.AGENTHUB_SECRETS_DIR || '';
     if (dir) {
       let names = [];

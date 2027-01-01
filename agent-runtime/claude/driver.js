@@ -6,6 +6,8 @@ const { notASubcommand, ownArguments } = require('../common/prompt-argument');
 
 const { ruleParts } = require('../common/mcp-names');
 const modelEndpoint = require('../common/model-endpoint');
+const { writeCredentialFile } = require('../common/credential-install');
+const setupToken = require('./setup-token');
 const providerAddress = require('./provider-address');
 const { sessionSystemPrompt } = require('../common/platform-capabilities');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -16,6 +18,7 @@ function prepare(env) {
   if ((env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive') {
     env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION ??= '1';
   }
+  setupToken.load(env);
   const apiKey = env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_API_KEY;
   if (env.AGENTHUB_STATE_RESTORED === undefined) {
@@ -120,7 +123,7 @@ function buildCommand(env, allowResume) {
       if (UUID.test(saved)) { sessionId = saved; env.AGENTHUB_CLAUDE_SESSION_ID = saved; }
     } catch {}
   }
-  const args = [...providerAddress.args(env)];
+  const args = [...providerAddress.args(env, setupToken.inUse())];
 
   if (env.AGENTHUB_MCP_CONFIG) args.push('--mcp-config', env.AGENTHUB_MCP_CONFIG);
   else if (env.AGENTHUB_HAS_MCP === '1') args.push('--mcp-config', '/secrets/mcp/mcp.json');
@@ -333,7 +336,17 @@ module.exports = {
   prepare,
   // Same shape check the watcher applies before uploading, so a swap never installs a file the
   // watcher would then refuse to back up.
-  validCredential: require('./auth-watcher').validCredential,
+  validCredential: body => setupToken.parse(body) !== null || require('./auth-watcher').validCredential(body),
+  installCredential(env, body, target, fileSystem = fs) {
+    const token = setupToken.parse(body);
+    setupToken.use(token, env, fileSystem);
+    if (!token) writeCredentialFile(target, body, fileSystem);
+  },
+  // A renewed login belongs to another account than the token, and would end up in front of it.
+  takesLiveReload: (env, body) => !setupToken.active(env) && setupToken.parse(body) === null,
+  startEnv: setupToken.startEnv,
+  secretValues: setupToken.secretValues,
+  createAccountWatch: setupToken.createWatch,
   // Verified with 2.1.287: a running CLI keys its token cache on the file's mtime and sends the
   // next request with a file swapped in by rename, without a 401 first (issue #116).
   reloadsCredentialLive: true

@@ -639,7 +639,7 @@ public class AdvisoryLockReleaseTests
         }
         finally
         {
-            await RunAsync(admin, $"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await TestDatabase.DropAsync(admin, name);
             await RunAsync(admin, $"DROP ROLE IF EXISTS {name}");
         }
     }
