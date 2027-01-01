@@ -41,6 +41,13 @@ public interface ILibraryAccess
     Task<IReadOnlyList<SkillRecord>> ListAccessibleSkillsAsync(
         string owner, string? projectId, CancellationToken ct = default);
 
+    /// <summary>The skills a session can use: <see cref="ListAccessibleSkillsAsync"/>, one for each name.</summary>
+    Task<IReadOnlyList<SkillRecord>> ListSessionSkillsAsync(
+        string owner, string? projectId, CancellationToken ct = default);
+
+    /// <summary>Ids of the skills shared with everyone; none without an enterprise license.</summary>
+    Task<IReadOnlyCollection<string>> ListSkillIdsSharedWithEveryoneAsync(CancellationToken ct = default);
+
     /// <summary>Skills materialized into an agent pod, name conflicts resolved
     /// (project beats personal beats shared).</summary>
     Task<IReadOnlyList<SkillPayload>> ListSkillPayloadsAsync(
@@ -168,6 +175,13 @@ public sealed class LibraryAccessService : ILibraryAccess
             .Where(r => r.Owner != owner || r.ProjectId is null || r.ProjectId == projectId)
             .ToList();
     }
+
+    public Task<IReadOnlyList<SkillRecord>> ListSessionSkillsAsync(
+        string owner, string? projectId, CancellationToken ct = default) =>
+        ResolveSkillWinnersAsync(owner, projectId, ct);
+
+    public async Task<IReadOnlyCollection<string>> ListSkillIdsSharedWithEveryoneAsync(CancellationToken ct = default) =>
+        _license.Enabled ? await _shares.ListSharedWithEveryoneAsync(LibraryItemTypes.Skill, ct) : [];
 
     public async Task<IReadOnlyList<SkillPayload>> ListSkillPayloadsAsync(
         string owner, string? projectId, CancellationToken ct = default)
