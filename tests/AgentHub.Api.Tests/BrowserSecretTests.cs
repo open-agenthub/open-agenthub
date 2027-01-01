@@ -260,9 +260,20 @@ public sealed class BrowserSecretTests
         {
             Assert.Null(handler.Uri);
             recorded = true;
+            return true;
         });
         Assert.True(recorded);
         Assert.NotNull(handler.Uri);
+    }
+
+    [Fact]
+    public async Task AChangedSessionStopsBeforeTyping()
+    {
+        var handler = new Answer(HttpStatusCode.OK, "{}");
+        using var http = new HttpClient(handler);
+        var result = await RunAsync(new BrowserRuntimeClient(http), new Lines(), Secret(), onRecord: () => false);
+        Assert.Equal("browser_secret_unknown", Code(result));
+        Assert.Null(handler.Uri);
     }
 
     [Fact]
@@ -289,26 +300,28 @@ public sealed class BrowserSecretTests
         await db.AddSessionAsync("alice", "one");
         await db.AddSessionAsync("alice", "two");
         var store = db.Sessions;
-        await store.RecordBrowserUseAsync("one", "alice", "first", default);
-        await store.RecordBrowserUseAsync("one", "alice", "first", default);
-        await store.RecordBrowserUseAsync("one", "bob", "second", default);
+        Assert.True(await store.RecordBrowserUseAsync("one", "alice", "first", default));
+        Assert.True(await store.RecordBrowserUseAsync("one", "alice", "first", default));
+        Assert.False(await store.RecordBrowserUseAsync("one", "bob", "second", default));
         Assert.Equal("first", Assert.Single(await store.BrowserUsesAsync("one", "alice", default)));
         Assert.Empty(await store.BrowserUsesAsync("one", "bob", default));
         Assert.Empty(await store.BrowserUsesAsync("two", "alice", default));
         await store.ForgetBrowserUseAsync("alice", "first", default);
         Assert.Empty(await store.BrowserUsesAsync("one", "alice", default));
-        await store.RecordBrowserUseAsync("one", "alice", "first", default);
+        Assert.True(await store.RecordBrowserUseAsync("one", "alice", "first", default));
         await db.ExecuteAsync("UPDATE sessions SET owner='bob' WHERE id='one'");
         Assert.Empty(await store.BrowserUsesAsync("one", "alice", default));
-        await store.RecordBrowserUseAsync("one", "bob", "second", default);
+        Assert.False(await store.RecordBrowserUseAsync("one", "alice", "first", default));
+        Assert.True(await store.RecordBrowserUseAsync("one", "bob", "second", default));
         await db.ExecuteAsync("DELETE FROM sessions WHERE id='one'");
+        Assert.False(await store.RecordBrowserUseAsync("one", "bob", "second", default));
         Assert.Empty(await store.BrowserUsesAsync("one", "bob", default));
     }
 
     private static BrowserSecret Secret() => new("id-1", "shop-login", Site, false, Encoding.UTF8.GetBytes(Value));
     private static string? Code(ObjectResult result) => JsonSerializer.SerializeToElement(result.Value).GetProperty("code").GetString();
 
-    private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true, Action? onRecord = null, Action? onRead = null)
+    private static async Task<ObjectResult> RunAsync(IBrowserRuntimeClient runtime, ILogger log, BrowserSecret? secret, bool running = true, Func<bool>? onRecord = null, Action? onRead = null)
     {
         var sessions = DispatchProxy.Create<ISessionService, Sessions>();
         ((Sessions)sessions).Secret = secret;
@@ -322,17 +335,14 @@ public sealed class BrowserSecretTests
     public class Sessions : DispatchProxy
     {
         public BrowserSecret? Secret;
-        public Action? OnRecord, OnRead;
+        public Func<bool>? OnRecord;
+        public Action? OnRead;
         private Task<BrowserSecret?> Read()
         {
             OnRead?.Invoke();
             return Task.FromResult(Secret);
         }
-        private Task Record()
-        {
-            OnRecord?.Invoke();
-            return Task.CompletedTask;
-        }
+        private Task<bool> Record() => Task.FromResult(OnRecord?.Invoke() ?? true);
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name == nameof(ISessionService.HasBrowserGrantAsync)
             ? Task.FromResult(Secret is not null) : method.Name == nameof(ISessionService.BrowserSecretAsync)
             ? Read() : method.Name == nameof(ISessionService.RememberBrowserUseAsync)

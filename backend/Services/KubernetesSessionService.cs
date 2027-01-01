@@ -452,7 +452,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             entry.Delivery == SessionSecretDelivery.Browser && grants.Contains(entry.Id)) == 1;
     }
 
-    public Task RememberBrowserUseAsync(SessionRecord session, string secretId)
+    public Task<bool> RememberBrowserUseAsync(SessionRecord session, string secretId)
         => _store.RecordBrowserUseAsync(session.Id, session.Owner, secretId, CancellationToken.None);
 
     public async Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(SessionRecord session, CancellationToken ct)

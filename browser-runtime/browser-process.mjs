@@ -65,11 +65,20 @@ export class BrowserProcess {
 
   async start() {
     this.profile = await mkdtemp(join(this.directory, 'profile-'));
+    // Chromium and its libraries also load settings outside the user data directory.
+    // Keep all of them under the same disposable root, including temporary files.
     const env = { ...process.env };
+    for (const [key, name] of Object.entries({
+      HOME: 'home', XDG_CONFIG_HOME: 'config', XDG_DATA_HOME: 'data',
+      XDG_CACHE_HOME: 'cache', XDG_RUNTIME_DIR: 'run', TMPDIR: 'tmp'
+    })) {
+      env[key] = join(this.profile, name);
+      await mkdir(env[key], { mode: 0o700 });
+    }
     delete env.AGENTHUB_BROWSER_LEASE_TOKEN;
     const child = this.child = spawn(this.command, [
       ...this.args, '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9223',
-      '--user-data-dir=' + this.profile, 'about:blank'
+      '--user-data-dir=' + join(this.profile, 'chromium'), 'about:blank'
     ], { env, stdio: 'ignore' });
     child.once('exit', () => { if (this.child === child) this.onExit(); });
     await once(child, 'spawn');

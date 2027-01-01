@@ -99,6 +99,10 @@ The supervisor launches Chromium with a fresh profile and keeps the browser
 lease token out of the child environment. The launcher passes only a derived
 viewer token to the two display processes. Giving them the lease itself
 would give a viewer process credentials for more than display access.
+Each launch has its own home, configuration, data, cache, runtime and
+temporary directories under the disposable profile root. A separate
+Chromium user data directory alone would still share application settings.
+Managed certificates and system fonts remain available outside the profile.
 Chromium listens on loopback.
 The supervisor opens the compatibility port only after the hub confirms that
 this session has neither a browser grant nor a recorded use. A routine gets
@@ -129,6 +133,8 @@ copy of the original labels would duplicate the text kept for people.
 
 Keep sign-in cookies so pausing a session does not force another interactive sign-in.
 The hub records only session, owner and secret IDs before requesting a write.
+The same database statement checks the current owner. An existing entry
+counts as success only while the matching session still exists.
 Recording after a successful response would miss a write whose response was lost. Session
 deletion, transfer and secret deletion clear the corresponding records. Persisting
 values or their hashes would create another store of sensitive data.

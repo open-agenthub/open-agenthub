@@ -95,7 +95,7 @@ public interface ISessionService
         => Task.FromResult(text);
     Task<bool> HasBrowserGrantAsync(Persistence.SessionRecord session, string name, CancellationToken ct)
         => throw new NotSupportedException();
-    Task RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
+    Task<bool> RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
         => throw new NotSupportedException();
     Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(Persistence.SessionRecord session, CancellationToken ct)
         => throw new NotSupportedException();

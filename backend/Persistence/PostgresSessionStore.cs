@@ -201,7 +201,7 @@ public interface ISessionStore
         return true;
     }
     Task SetTerminalApprovalAsync(string id, string owner, Guid waitId, bool open, CancellationToken ct = default) => Task.CompletedTask;
-    Task RecordBrowserUseAsync(string session, string owner, string secret, CancellationToken ct)
+    Task<bool> RecordBrowserUseAsync(string session, string owner, string secret, CancellationToken ct)
         => throw new NotSupportedException();
     Task<IReadOnlySet<string>> BrowserUsesAsync(string session, string owner, CancellationToken ct)
         => throw new NotSupportedException();
@@ -700,18 +700,24 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task RecordBrowserUseAsync(string session, string owner, string secret, CancellationToken ct)
+    public async Task<bool> RecordBrowserUseAsync(string session, string owner, string secret, CancellationToken ct)
     {
         // Serialize with ownership changes, including transfers on another hub.
         await using var cmd = _db.CreateCommand("""
-            INSERT INTO browser_uses(session_id,owner,secret_id)
-            SELECT id,owner,$3 FROM sessions WHERE id=$1 AND owner=$2 FOR UPDATE
-            ON CONFLICT DO NOTHING
+            WITH current_session AS (
+                SELECT id,owner FROM sessions WHERE id=$1 AND owner=$2 FOR UPDATE
+            ), recorded AS (
+                INSERT INTO browser_uses(session_id,owner,secret_id)
+                SELECT id,owner,$3 FROM current_session
+                ON CONFLICT DO NOTHING
+            )
+            SELECT EXISTS (SELECT FROM current_session)
             """);
         cmd.Parameters.AddWithValue(session);
         cmd.Parameters.AddWithValue(owner);
         cmd.Parameters.AddWithValue(secret);
-        await cmd.ExecuteNonQueryAsync(ct);
+        // An existing receipt is fine. A missing owner match is not.
+        return await cmd.ExecuteScalarAsync(ct) is true;
     }
 
     public async Task<IReadOnlySet<string>> BrowserUsesAsync(string session, string owner, CancellationToken ct)

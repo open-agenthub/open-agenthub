@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import net from 'node:net';
-import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserProcess, BrowserPort } from '../browser-process.mjs';
@@ -36,6 +36,20 @@ test('a later grant starts a fresh browser with the same cookies', {
     const env = await readFile('/proc/' + launcher.child.pid + '/environ');
     assert.equal(env.includes('AGENTHUB_BROWSER_LEASE_TOKEN='), false);
   }
+  const directories = async () => {
+    if (process.platform !== 'linux') return {};
+    const env = (await readFile('/proc/' + launcher.child.pid + '/environ', 'utf8')).split('\0');
+    const paths = {};
+    for (const key of ['HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'TMPDIR']) {
+      const value = env.find(entry => entry.startsWith(key + '='))?.slice(key.length + 1);
+      assert.ok(value?.startsWith(launcher.profile + '/'), key);
+      assert.equal((await stat(value)).mode & 0o777, 0o700);
+      paths[key] = value;
+    }
+    return paths;
+  };
+  const previousPaths = await directories();
+  for (const path of Object.values(previousPaths)) await writeFile(join(path, 'marker'), 'previous');
   const connect = () => net.connect(compatibility.port, '127.0.0.1');
   const existing = connect();
   await once(existing, 'connect');
@@ -48,7 +62,13 @@ test('a later grant starts a fresh browser with the same cookies', {
     await page.locator('input').focus();
   };
   // A real loopback origin lets Chromium install a worker without contacting a site.
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
+    if (request.url === '/upload') {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      response.end(Buffer.concat(chunks));
+      return;
+    }
     response.setHeader('Content-Type', request.url === '/worker.js' ? 'text/javascript' : 'text/html');
     response.end('');
   });
@@ -97,8 +117,20 @@ test('a later grant starts a fresh browser with the same cookies', {
   assert.equal(fresh.url(), 'about:blank');
   assert.notEqual(launcher.profile, profile);
   await assert.rejects(access(profile), { code: 'ENOENT' });
+  for (const [key, path] of Object.entries(await directories())) {
+    assert.notEqual(path, previousPaths[key]);
+    await assert.rejects(access(previousPaths[key]), { code: 'ENOENT' });
+    await assert.rejects(access(join(path, 'marker')), { code: 'ENOENT' });
+  }
   await fresh.goto(origin);
   assert.deepEqual(await state(fresh), [null, 0]);
+  await fresh.setContent('<input type=file>');
+  const upload = join(directory, 'sample.txt');
+  await writeFile(upload, 'sample upload');
+  const [chooser] = await Promise.all([fresh.waitForEvent('filechooser'), fresh.locator('input').click()]);
+  await chooser.setFiles(upload);
+  assert.equal(await fresh.locator('input').evaluate(async input =>
+    (await fetch('/upload', { method: 'POST', body: input.files[0] })).text()), 'sample upload');
   await visit(fresh);
   assert.deepEqual(await fresh.evaluate(() => [document.cookie, localStorage.length]), ['signed=in', 0]);
   assert.equal(await prepare(), 204);
@@ -115,8 +147,10 @@ test('a later grant starts a fresh browser with the same cookies', {
 
 test('a failed restart keeps access closed and cannot confirm preparation', async t => {
   const calls = [];
+  const port = new BrowserPort(0);
+  await port.open();
   const supervisor = new BrowserSupervisor({
-    compatibility: { close: async () => calls.push('closed') },
+    compatibility: { close: async () => { await port.close(); calls.push('closed'); } },
     launcher: { restrict: async () => calls.push('restricted'), stop: () => { throw new Error('test'); } },
     context: { cookies: async () => [] }, ...emptyBrowserState, leaseId: 'running'
   });
@@ -127,5 +161,6 @@ test('a failed restart keeps access closed and cannot confirm preparation', asyn
   await supervisor.handleRequest(request, response);
   await supervisor.handleRequest(request, response);
   assert.deepEqual(statuses, [503, 503]);
+  await assert.rejects(once(net.connect(port.port, '127.0.0.1'), 'connect'), { code: 'ECONNREFUSED' });
   assert.deepEqual(calls, ['closed', 'restricted']);
 });

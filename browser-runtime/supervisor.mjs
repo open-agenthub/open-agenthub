@@ -795,6 +795,8 @@ export class BrowserSupervisor {
     this.mayCheckpoint = checkpoint;
     this.exposed = false;
     this.restricted = true;
+    // Clear only on success. A rejected restart keeps this browser unavailable
+    // because we cannot tell which parts of the transition completed.
     this.restarting = null;
   }
 

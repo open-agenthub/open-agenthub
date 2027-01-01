@@ -40,7 +40,7 @@ public static class BrowserSecretApi
         if (Encoding.UTF8.GetString(secret.Value).EnumerateRunes().Take(8).Count() < 8)
             return Refused("browser_secret_too_short");
         // Even a lost response can mean the page accepted the value.
-        await sessions.RememberBrowserUseAsync(session, secret.Id);
+        if (!await sessions.RememberBrowserUseAsync(session, secret.Id)) return Refused("browser_secret_unknown");
         try
         {
             var answer = await runtime.TypeSecretAsync(target.Browser, target.LeaseId, secret, ct);
