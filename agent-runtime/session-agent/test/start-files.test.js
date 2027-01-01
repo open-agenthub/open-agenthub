@@ -70,3 +70,27 @@ test('both storage paths have readable bytes before the first turn', async t => 
     launch: values => { first = values; } });
   assert.deepEqual(first, ['one', 'two']);
 });
+
+test('all provider commands receive the prompt on the first launch after a wait', async () => {
+  const file = { id: 'b'.repeat(32), name: 'chart.png', size: 12, mimeType: 'image/png' };
+  const providers = [
+    require('../../claude/driver'), require('../../codex/driver'), require('../../cursor/driver'),
+    require('../../openclaw/driver'), require('../../opencode/driver')
+  ];
+  const { createHarness } = require('./common-server-harness');
+  for (const driver of providers) for (const mode of ['interactive', 'autonomous']) {
+    const agent = createHarness({ ...env, AGENTHUB_WAIT_FOR_FILES: '1', AGENTHUB_MODE: mode,
+      AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1' }, { buildCommand: driver.buildCommand }, {
+      fetchResponse(url, options) {
+        if (url.endsWith('/start-files')) return options.method === 'GET'
+          ? { status: 200, json: async () => ({ revision: 'r', files: [file] }) } : { status: 204 };
+      }
+    });
+    agent.materializer.materializeResult = [{ ...file, localPath: '/files/chart.png' }];
+    await tick();
+    assert.equal(agent.spawns.length, 1, driver.name);
+    const prompts = agent.spawns[0].args.filter(arg => arg.includes(env.AGENTHUB_PROMPT));
+    assert.equal(prompts.length, 1, driver.name);
+    assert.ok(prompts[0].includes('"/files/chart.png"'));
+  }
+});
