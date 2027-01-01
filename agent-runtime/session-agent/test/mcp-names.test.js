@@ -97,11 +97,13 @@ test('the step writes a new document only when a name changes, and never the one
   write({ mcpServers: servers(['docs']) });
   assert.deepEqual(names.main(input, settings), {});
   for (const broken of ['{', '[]', '{"mcpServers":[]}', '{}']) { write(broken); assert.deepEqual(names.main(input, settings), {}); }
-  assert.equal(fs.existsSync(output), false);
+  assert.deepEqual(fs.readdirSync(folder), ['in.json']);
   write({ mcpServers: servers(['a.b', 'a_b']) });
   assert.deepEqual(names.main(input, settings), { 'a_b-2': 'a.b' });
-  assert.equal(fs.statSync(output).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(fs.readFileSync(output)).mcpServers, { a_b: entry('a_b'), 'a_b-2': entry('a.b') });
+  const written = fs.openSync(output, 'r');
+  t.after(() => fs.closeSync(written));
+  assert.equal(fs.fstatSync(written).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(written)).mcpServers, { a_b: entry('a_b'), 'a_b-2': entry('a.b') });
   assert.deepEqual(readReport(settings.env), [{ name: 'a.b', reason: 'renamed', as: 'a_b-2', other: 'a_b' }]);
   // A converter adds its own lines to these.
   require('../../common/mcp-entries').saveReport([{ name: 'old', reason: 'transport' }], 'test', settings.env);

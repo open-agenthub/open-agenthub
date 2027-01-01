@@ -837,6 +837,7 @@ public static class SessionDuplication
 public sealed record SessionInterruptionInfo(string State, int Attempts, DateTime InterruptedAt,
     DateTime? NextAttemptAt, string? Reason);
 
+/// <summary>An MCP server the runtime left out or gave another name, and why.</summary>
 /// <param name="As">For <c>renamed</c>: what the server is called in the session, because
 /// <paramref name="Other"/> has its name already (docs/mcp-server-names.md).</param>
 public record RuntimeMcpProblem(string Name, string Reason, string? As = null, string? Other = null);
