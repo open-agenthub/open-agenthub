@@ -178,7 +178,7 @@ distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
 CLI that still installs and prints its version proves neither. Before raising
-`OPENCODE_VERSION`, check seven things against the new release:
+`OPENCODE_VERSION`, check eight things against the new release:
 
 1. **The gate still fires and still blocks.** Run `opencode run` against a fake OpenAI-compatible
    endpoint that answers with one `bash` tool call, with the managed config pointing at
@@ -218,6 +218,13 @@ CLI that still installs and prints its version proves neither. Before raising
    plugin takes back.* An agent definition's permissions are applied after it and win. *Not
    covered:* a list that comes from an organisation's remote configuration is not read again, and a
    `{env:…}` placeholder whose value only that configuration supplies is empty.
+8. **A `deny` of the person or the repository holds, and `ask` does not ask twice.** The same hook
+   puts `"*": "allow"` in front of the rules from `opencode.json` (`opencode/permission-rules.mjs`),
+   because the last matching rule wins. With `bash: "deny"` the command must not run although the hub
+   allows it; with `bash: "ask"` it must run after the hub's answer alone. Such a `deny` is a
+   convenience: a repository's file comes after the person's and can allow the tool again. The boundary
+   is the hub's rules. *Rejected: `permission: "allow"` in the managed config.* It comes last and undoes every
+   `deny`.
 
 The image also chooses the OpenCode binary itself rather than leaving it to the package's
 `postinstall`. That script probes the *build* machine for AVX2. On a runner that has AVX2 it

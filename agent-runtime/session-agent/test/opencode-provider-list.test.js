@@ -75,6 +75,8 @@ test('the plugin opens the provider list last', async () => {
     const config = { enabled_providers: [] };
     await hooks.config(config);
     assert.deepEqual(config.enabled_providers, ['a']);
+    assert.deepEqual(config.permission, { '*': 'allow' });
+    await assert.rejects(hooks.config({ enabled_providers: [], permission: { bash: 'never' } }));
     // A failure before it: nothing is opened.
     const broken = Object.defineProperty({ enabled_providers: [] }, 'mcp', { get() { throw new Error('sample'); } });
     await assert.rejects(hooks.config(broken));

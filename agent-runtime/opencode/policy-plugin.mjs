@@ -8,12 +8,13 @@ import { createQuestionRelay } from './question-activity.mjs';
 import { createTranscriptRecorder } from './native-transcript.mjs';
 import { installSkillRefresher } from './skill-refresh.mjs';
 import { restoreSessionServers } from './session-servers.mjs';
+import { restorePermissionRules } from './permission-rules.mjs';
 import { restoreProviderList } from './provider-list.mjs';
 
 // OpenCode treats every function this module exports as a plugin and calls it at startup, so
 // this file exports the plugin and nothing else; the logic lives in policy-gate.mjs,
 // turn-notify.mjs, next-turn.mjs, question-activity.mjs, native-transcript.mjs, limit-notice.mjs, skill-refresh.mjs,
-// session-servers.mjs and provider-list.mjs.
+// session-servers.mjs, permission-rules.mjs and provider-list.mjs.
 export const AgentHubPolicy = async (input) => {
   const inputClient = input && input.client;
   const recordTranscript = createTranscriptRecorder({ client: inputClient });
@@ -26,6 +27,7 @@ export const AgentHubPolicy = async (input) => {
   return {
     config: async config => {
       restoreSessionServers(config);
+      restorePermissionRules(config);
       // Last: a failure above leaves the session without a model instead of without this plugin.
       restoreProviderList(config, { directory: input?.directory, worktree: input?.worktree });
     },

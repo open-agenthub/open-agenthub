@@ -285,8 +285,8 @@ message is handed over:
 
 The Codex hook reports `UserPromptSubmit` (busy) and `PermissionRequest` (an approval dialog is
 open) too; the OpenCode plugin reports `chat.message` as the prompt. OpenCode needs no approval
-report: its managed config sets OpenCode's own permission to `allow` and the plugin asks the hub,
-so its TUI never opens an approval dialog. It ignores Codex's helper threads — the title generation runs as a session without a rollout
+report: the plugin sets OpenCode's own permission to `allow`, except for what the person or the repository
+denies, and asks the hub itself, so its TUI never opens an approval dialog. It ignores Codex's helper threads — the title generation runs as a session without a rollout
 file, subagents carry an `agent_id` — whose prompts would otherwise mark an idle agent busy.
 
 Each message is headed as everywhere else (sender title and id), under one line saying these come
