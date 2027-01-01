@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 
 const name = 'race-' + Date.now();
 async function request(id, route, body) {
-  const result = await fetch('http://127.0.0.1:18176/internal/sessions/' + id + route, {
+  const port = id === 's2' ? process.env.SECOND_PORT || 18176 : 18176;
+  const result = await fetch(`http://127.0.0.1:${port}/internal/sessions/` + id + route, {
+    signal: AbortSignal.timeout(10000),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Agent-Token': id === 's1' ? 'proof-token' : 'other-token' },
     body: JSON.stringify(body)

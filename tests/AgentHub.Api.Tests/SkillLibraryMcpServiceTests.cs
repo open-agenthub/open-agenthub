@@ -316,4 +316,29 @@ public class SkillLibraryMcpServiceTests
         Assert.True(IsError(response));
         Assert.Contains("missing", ToolText(response));
     }
+
+    [Fact]
+    public async Task UploadChecksVersionAndIdentityEvenAcrossSameNamedScopes()
+    {
+        var (service, skills, _) = Build();
+        var personal = skills.Add("alice", "deploy", "# personal");
+        var project = skills.Add("alice", "deploy", "# project", "p");
+        async Task<JsonObject?> Upload(string id, int version, bool replace = false) =>
+            await CallAsync(service, Session(projectId: "p"), JsonSerializer.Serialize(new
+            {
+                jsonrpc = "2.0", id = 1, method = "tools/call",
+                @params = new { name = "upload_skill", arguments = new
+                    { name = "deploy", content = "# edit", base_id = id, base_version = version, replace } }
+            }));
+        Assert.True(IsError(await Upload(personal.Id, 1, true)));
+        Assert.False(IsError(await Upload(project.Id, 1)));
+        var conflict = await Upload(project.Id, 1);
+        Assert.True(IsError(conflict));
+        Assert.Contains("v2", ToolText(conflict));
+        Assert.Contains("get_skill", ToolText(conflict));
+        Assert.Equal(2, project.Version);
+        Assert.False(IsError(await Upload(project.Id, 1, true)));
+        Assert.Equal(3, project.Version);
+        Assert.Equal(1, personal.Version);
+    }
 }

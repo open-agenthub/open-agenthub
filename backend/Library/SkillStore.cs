@@ -181,7 +181,11 @@ public sealed class SkillStore : ISkillStore
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
         {
-            if (inS3) await DeleteContentAsync(id, [1], [], CancellationToken.None);
+            if (inS3)
+            {
+                await _artifacts.DeleteAsync(IArtifactStore.SkillKey(id), CancellationToken.None);
+                await _artifacts.DeleteAsync(IArtifactStore.SkillVersionKey(id, 1), CancellationToken.None);
+            }
             if (filesInS3.Any(f => f))
                 await DeleteFileObjectsAsync(id, 1, files.Select(f => f.Path), CancellationToken.None);
             throw new ArgumentException("A skill with this name already exists in this scope.");
@@ -190,23 +194,13 @@ public sealed class SkillStore : ISkillStore
 
     public async Task<SkillRecord> UpdateAsync(
         string owner, string id, SaveSkillRequest request, CancellationToken ct = default)
-        => (await SaveFromSessionAsync(owner, id, request, null, false, ct, fromSession: false)).Record;
+        => (await SaveNewVersionAsync(owner, id, request, ct)).Record;
 
     public Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
         int? baseVersion, bool import, CancellationToken ct) =>
-        SaveFromSessionAsync(owner, id, request, baseVersion, import, ct, fromSession: true);
+        SaveNewVersionAsync(owner, id, request, ct, new SessionEdit(baseVersion, import));
 
-    private async Task<SessionSave> SaveFromSessionAsync(string owner, string id, SaveSkillRequest request,
-        int? baseVersion, bool import, CancellationToken ct, bool fromSession)
-    {
-        var name = LibraryValidation.ValidateSkillName(request.Name);
-        var description = LibraryValidation.ValidateDescription(request.Description);
-        var content = LibraryValidation.ValidateSkillContent(request.Content);
-        var comment = LibraryValidation.ValidateComment(request.Comment);
-        var files = LibraryValidation.ValidateSkillFiles(request.Files);
-        return await SaveNewVersionAsync(owner, id, name, description, content,
-            request.SavedBy ?? owner, comment, files, ct, fromSession ? request : null, baseVersion, import);
-    }
+    private sealed record SessionEdit(int? BaseVersion, bool Import);
 
     public async Task<SkillRecord> RestoreVersionAsync(
         string owner, string id, int version, string? savedBy = null, CancellationToken ct = default)
@@ -217,18 +211,19 @@ public sealed class SkillStore : ISkillStore
         var content = await GetVersionContentAsync(id, version, ct)
             ?? throw new KeyNotFoundException();
         var files = await GetFilesAsync(id, version, ct);
-        return (await SaveNewVersionAsync(owner, id, target.Name, target.Description, content,
-            savedBy ?? owner, $"Restored version {version}.", files, ct)).Record;
+        return await UpdateAsync(owner, id, new SaveSkillRequest(target.Name, target.Description, content,
+            SavedBy: savedBy ?? owner, Comment: $"Restored version {version}.", Files: files), ct);
     }
 
-    /// <summary>Bumps the head to a fresh version and archives it in skill_versions.
-    /// The head's version counter is the single source of the next number.
-    /// files null = the new version keeps the current head's files.</summary>
     private async Task<SessionSave> SaveNewVersionAsync(
-        string owner, string id, string name, string description, string content,
-        string savedBy, string comment, IReadOnlyList<SkillFile>? files, CancellationToken ct,
-        SaveSkillRequest? session = null, int? baseVersion = null, bool import = false)
+        string owner, string id, SaveSkillRequest request, CancellationToken ct, SessionEdit? session = null)
     {
+        var name = LibraryValidation.ValidateSkillName(request.Name);
+        var description = LibraryValidation.ValidateDescription(request.Description);
+        var content = LibraryValidation.ValidateSkillContent(request.Content);
+        var comment = LibraryValidation.ValidateComment(request.Comment);
+        var files = LibraryValidation.ValidateSkillFiles(request.Files);
+        var savedBy = request.SavedBy ?? owner;
         var current = (await GetManyAsync([id], ct)).SingleOrDefault(r => r.Owner == owner);
         if (current is null)
         {
@@ -239,13 +234,13 @@ public sealed class SkillStore : ISkillStore
         files ??= await GetFilesAsync(id, current.Version, ct);
         if (session != null)
         {
-            SkillConflict.Check(current, session, null);
-            if (import)
+            SkillConflict.Check(current, request, null);
+            if (session.Import)
             {
                 var match = await SkillImporter.MatchAsync(this, current, content, files, ct);
                 if (match != null) return new SessionSave(current, match);
             }
-            SkillConflict.Check(current, session, baseVersion);
+            SkillConflict.Check(current, request, session.BaseVersion);
         }
         // A replica that loses the compare-and-swap must never write the winner's keys.
         // History is immutable, so checking its head in the UPDATE validates the entire
@@ -318,7 +313,7 @@ public sealed class SkillStore : ISkillStore
             if (session != null)
             {
                 if (latest == null) throw SkillConflict.Missing(name);
-                SkillConflict.Check(latest, session, current.Version);
+                SkillConflict.Check(latest, request, current.Version);
             }
             if (latest == null) throw new KeyNotFoundException();
             throw new ArgumentException("The skill changed concurrently — retry the save.");
@@ -543,16 +538,6 @@ public sealed class SkillStore : ISkillStore
         cmd.Parameters.AddWithValue("fileContents",
             files.Select((f, i) => inS3[i] ? null : f.Content).ToArray());
         cmd.Parameters.AddWithValue("fileInS3", inS3);
-    }
-
-    private async Task DeleteContentAsync(
-        string id, IEnumerable<int> versions, IEnumerable<string> fileKeys, CancellationToken ct)
-    {
-        await _artifacts.DeleteAsync(IArtifactStore.SkillKey(id), ct);
-        foreach (var version in versions)
-            await _artifacts.DeleteAsync(IArtifactStore.SkillVersionKey(id, version), ct);
-        foreach (var key in fileKeys)
-            await _artifacts.DeleteAsync(key, ct);
     }
 
     private async Task DeleteFileObjectsAsync(

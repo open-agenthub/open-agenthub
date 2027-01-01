@@ -111,3 +111,20 @@ test('skill collection skips symlinks and reads the file whose size it checked',
   const reader = { ...fs, statSync: swapAfterCheck(fs.statSync), fstatSync: swapAfterCheck(fs.fstatSync) };
   assert.equal(collectLocalSkills(dir, { fs: reader })[0].content, 'original');
 });
+
+test('a created folder keeps its acknowledged base through edits and conflicts', async () => {
+  const HOME = tempHome();
+  const root = path.join(HOME, '.claude', 'skills');
+  const env = { HOME, AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 't' };
+  const send = async result => syncUp(env, { fetch: async () => ({ ok: true, json: async () => result }) });
+  writeSkill(root, 'deploy', '# local');
+  assert.equal(collectLocalSkills(root)[0].baseVersion, 0);
+  await send({ created: ['deploy'], unchanged: [], bases: [{ name: 'deploy', id: 'item', version: 1 }] });
+  writeSkill(root, 'deploy', '# edited');
+  await send({ conflicts: { deploy: "Skill 'deploy' is now v3, so use get_skill in another directory to compare before uploading." } });
+  const [copy] = collectLocalSkills(root);
+  assert.equal(copy.content, '# edited');
+  assert.equal(copy.baseVersion, 1);
+  assert.equal(copy.baseId, 'item');
+  fs.rmSync(HOME, { recursive: true, force: true });
+});

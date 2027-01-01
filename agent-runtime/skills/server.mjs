@@ -100,6 +100,15 @@ export function createProxy(options = {}) {
   const root = sync.skillsDirFor(options.env || process.env);
   const reads = new Map();
   const copies = new Map();
+  const announced = new Set();
+
+  function noticeFor(name, base) {
+    // The manifest is editable session state. Only emit our own fixed wording
+    // in the instructions, never arbitrary text from a folder.
+    if (!sync.NAME_RE.test(name) || !base?.notice) return null;
+    const version = Number(/is now v(\d+)/.exec(base.notice)?.[1]);
+    return sync.conflictNotice(name, version);
+  }
 
   function inLibrary(dir, name) {
     if (!root || path.basename(dir) !== name) return false;
@@ -116,11 +125,12 @@ export function createProxy(options = {}) {
     const local = root && sync.readManifest(root).bases[args.name];
     // Reading the latest into a comparison directory must not advance the
     // starting version of the edited folder.
-    const copy = source && copies.get(source);
-    const base = (source && inLibrary(source, args.name) ? local : copy) || reads.get(args.name) || local;
+    const dir = source && path.basename(source) === 'SKILL.md' ? path.dirname(source) : source;
+    const copy = dir && copies.get(dir);
+    const base = (dir && inLibrary(dir, args.name) ? local : copy) || reads.get(args.name) || local;
     if (base && (!base.name || base.name === args.name)) {
       if (base.notice && !base.version && !args.replace && args.base_version == null)
-        throw new Error(base.notice);
+        throw new Error(noticeFor(args.name, base));
       args.base_version ??= base.version;
       args.base_id = base.id;
     }
@@ -133,18 +143,25 @@ export function createProxy(options = {}) {
     const result = await sync.withSkillLock(root, fs, async () => {
       const dir = path.join(root, skill.name);
       const manifest = sync.readManifest(root);
-      if (fs.existsSync(dir) && fs.readdirSync(dir).length &&
-          (!manifest.hashes[skill.name] || sync.hashDirectory(dir) !== manifest.hashes[skill.name]))
-        throw new Error('Local edits kept, use get_skill in another directory to compare.');
       // Extract away from the live tree so removed and renamed files cannot
       // survive a download or leave a half-written skill visible to sync.
       const staging = fs.mkdtempSync(path.join(path.dirname(root), '.skill-download-'));
       try {
         const { written } = await writeBundle(staging, archive, deps);
         const hash = sync.hashDirectory(staging);
+        if (fs.existsSync(dir) && fs.readdirSync(dir).length &&
+            (!manifest.hashes[skill.name] || sync.hashDirectory(dir) !== manifest.hashes[skill.name]))
+          throw new Error('Local edits kept, use get_skill in another directory to compare.');
         fs.mkdirSync(root, { recursive: true });
-        fs.rmSync(dir, { recursive: true, force: true });
-        fs.renameSync(staging, dir);
+        const previous = staging + '.old';
+        if (fs.existsSync(dir)) fs.renameSync(dir, previous);
+        try {
+          fs.renameSync(staging, dir);
+        } catch (error) {
+          if (fs.existsSync(previous)) fs.renameSync(previous, dir);
+          throw error;
+        }
+        fs.rmSync(previous, { recursive: true, force: true });
         sync.recordBase(root, skill, hash, true);
         return { dir, written: written.map(file => path.join(dir, path.relative(staging, file))) };
       } finally {
@@ -188,6 +205,21 @@ export function createProxy(options = {}) {
     const result = response?.result;
     if (!result || result.isError) return response;
 
+    const saved = result._meta?.skill;
+    if (saved && collected.kind === 'directory') {
+      copies.set(collected.source, saved);
+      if (inLibrary(collected.source, saved.name)) {
+        await sync.withSkillLock(root, fs, () => {
+          const manifest = sync.readManifest(root);
+          const hash = sync.hashPayload(args);
+          // Never advance the base of a different local edit made while the
+          // upload was in flight, or of files omitted from the upload.
+          if (sync.hashDirectory(collected.source) === hash)
+            sync.recordBase(root, saved, hash, manifest.skills.includes(saved.name));
+        });
+      }
+    }
+
     const read = collected.files.length === 1
       ? `1 file (${formatSize(collected.chars)})`
       : `${collected.files.length} files (${formatSize(collected.chars)})`;
@@ -219,7 +251,11 @@ export function createProxy(options = {}) {
     const result = response?.result;
     if (!result || result.isError) return response;
 
-    const skill = result._meta?.skill;
+    // Older hubs include the revision only in the first line. Pin their bundle
+    // too so even a mixed rollout keeps a fetched folder out of automatic import.
+    const header = /^skill: ([a-z0-9-]+) \(v(\d+), (?:project|personal|shared), id ([a-zA-Z0-9-]+)\)/.exec(
+      result.content?.[0]?.text || '');
+    const skill = result._meta?.skill || (header && { name: header[1], version: Number(header[2]), id: header[3] });
     const archive = await client.bundle(skill?.id ?? args.name, skill?.version ?? args.version);
     const { dir, written } = await download(outDir, archive, skill);
     if (skill) copies.set(dir, skill);
@@ -250,9 +286,14 @@ export function createProxy(options = {}) {
     const result = response?.result;
     const skill = result?._meta?.skill;
     if (skill) reads.set(skill.name, skill);
-    if (message.method === 'initialize' && result && root) {
-      const notices = Object.values(sync.readManifest(root).bases).map(b => b?.notice).filter(Boolean);
-      if (notices.length) result.instructions += '\n' + notices.join('\n');
+    if (root && result && !result.isError && (message.method === 'initialize' || result.content)) {
+      for (const [name, base] of Object.entries(sync.readManifest(root).bases)) {
+        const notice = noticeFor(name, base);
+        if (!notice || announced.has(notice)) continue;
+        if (message.method === 'initialize') result.instructions += '\n' + notice;
+        else result.content.push({ type: 'text', text: notice });
+        announced.add(notice);
+      }
     }
     return response;
   }

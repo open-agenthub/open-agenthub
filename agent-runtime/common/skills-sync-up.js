@@ -132,8 +132,8 @@ async function syncUp(env = process.env, deps = {}) {
         const skill = skills.find(s => s.name === name);
         if (!skill) continue;
         const manifest = readManifest(dir, fsImpl);
-        manifest.bases[skill.name] = { ...manifest.bases[skill.name], notice };
-        delete manifest.exists;
+        if (manifest.skills.includes(name)) continue;
+        manifest.bases[name] = { ...manifest.bases[name], notice };
         writeManifest(dir, manifest, fsImpl);
       }
     });

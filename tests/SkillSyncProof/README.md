@@ -15,3 +15,9 @@ check both the winning body and helper. For real storage use a disposable
 local bucket with S3__ServiceUrl, S3__Bucket, S3__Region, S3__AccessKey
 and S3__SecretKey set for the host. A rejected staged write should produce
 deletes for its own keys. Without these settings the backend uses PostgreSQL.
+
+For a cross-replica race launch another instance of the same host with
+`PROOF_PORT=18177` and the same database and bucket, then run
+`SECOND_PORT=18177 node tests/SkillSyncProof/race.mjs`.
+To test a new runtime against an older hub, start the base host with an
+empty database and run the current driver with `OLD_HUB=1`.

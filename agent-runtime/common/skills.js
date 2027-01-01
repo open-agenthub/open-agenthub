@@ -54,7 +54,7 @@ function readManifest(skillsDir, fsImpl = fs) {
   return {
     skills,
     hashes,
-    bases: parsed.bases || {},
+    bases: parsed.bases && typeof parsed.bases === 'object' ? parsed.bases : {},
     generation: Number.isSafeInteger(parsed.generation) ? parsed.generation : 0,
     exists: true
   };
@@ -141,7 +141,8 @@ function writeManifest(skillsDir, manifest, fsImpl) {
   const staging = path.join(path.dirname(skillsDir), STAGING);
   fsImpl.mkdirSync(staging, { recursive: true });
   const temp = path.join(staging, `${MANIFEST}.${process.pid}`);
-  fsImpl.writeFileSync(temp, JSON.stringify(manifest, null, 2));
+  const { skills, hashes, bases, generation } = manifest;
+  fsImpl.writeFileSync(temp, JSON.stringify({ skills, hashes, bases, generation }, null, 2));
   fsImpl.renameSync(temp, path.join(skillsDir, MANIFEST));
 }
 
@@ -175,6 +176,7 @@ function materializeSkills(payload, skillsDir, deps = {}) {
     if (editedLocally(name, hashDirectory(dir, fsImpl))) {
       managed.push(name);
       hashes[name] = before.hashes[name];
+      bases[name] = { ...before.bases[name], notice: conflictNotice(name) };
       result.kept.push(name);
       continue;
     }
@@ -293,6 +295,8 @@ async function withSkillLock(skillsDir, fsImpl, action) {
 }
 
 function conflictNotice(name, version) {
+  if (!Number.isSafeInteger(version))
+    return `Skill '${name}' is no longer in this library, so keep your edit and upload it under a new name.`;
   return `Skill '${name}' is now v${version}, so use get_skill in another directory to compare before uploading.`;
 }
 
@@ -307,9 +311,7 @@ function recordBase(skillsDir, skill, hash, managed, fsImpl = fs) {
     manifest.hashes[name] = hash;
     manifest.generation++;
   }
-  delete manifest.exists;
   writeManifest(skillsDir, manifest, fsImpl);
-
 }
 
 /**
@@ -348,7 +350,8 @@ function summary(result) {
 
 module.exports = {
   materializeSkills, pullSkills, linkAgentsSkills, summary, hashDirectory, readManifest,
-  withSkillLock, recordBase, writeManifest, hashPayload, skillsDirFor, MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
+  withSkillLock, recordBase, writeManifest, hashPayload, skillsDirFor, conflictNotice,
+  MANIFEST, NAME_RE, MAX_CONTENT, MAX_FILES, safeFilePath
 };
 
 if (require.main === module) {

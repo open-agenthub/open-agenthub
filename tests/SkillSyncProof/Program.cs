@@ -10,7 +10,8 @@ using AgentHub.Api.Persistence;
 using AgentHub.Api.Storage;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.WebHost.UseUrls("http://127.0.0.1:18176");
+var port = Environment.GetEnvironmentVariable("PROOF_PORT") ?? "18176";
+builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
 builder.Services.AddControllers().AddApplicationPart(typeof(SkillLibraryMcpController).Assembly);
 var session = new SessionRecord { Id = "s1", Owner = "proof-owner", CallbackToken = "proof-token" };
 var other = new SessionRecord { Id = "s2", Owner = "proof-owner", CallbackToken = "other-token" };

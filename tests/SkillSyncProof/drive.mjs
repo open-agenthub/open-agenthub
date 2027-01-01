@@ -35,7 +35,10 @@ try {
   console.log(a.sync());
   assert.match(b.call('get_skill'), /\(v3,/);
   console.log('v3 retained');
-  if (!process.env.RUNTIME_A) {
+  if (process.env.OLD_HUB) {
+    assert.match(a.call('upload_skill', { content: '# compatible', base_version: 3 }), /as v4/);
+    console.log('Older hub accepted optional arguments');
+  } else if (!process.env.RUNTIME_A) {
     const body = a.dir + '/SKILL.md';
     const manifest = path.join(path.dirname(a.dir), '.agenthub-managed.json');
     assert.match(a.call('upload_skill', { path: a.dir }), /now v3.*compare/);
@@ -56,6 +59,22 @@ try {
     assert.match(a.call('upload_skill', { path: a.dir, replace: true }), /as v4/);
     assert.match(b.call('restore_skill_version', { version: 3 }), /new v5/);
     console.log('Conflicts, restart recovery, renamed files and deliberate rollback passed');
+
+    const created = name + '-local';
+    const localDir = path.join(path.dirname(a.dir), created);
+    fs.mkdirSync(localDir);
+    const file = path.join(localDir, 'SKILL.md');
+    fs.writeFileSync(file, '# created here');
+    assert.match(a.sync(), /created: 1/);
+    fs.writeFileSync(file, '# updated here');
+    assert.match(a.sync(), /updated: 1/);
+    assert.match(b.call('upload_skill', { name: created, content: '# changed elsewhere' }), /as v3/);
+    fs.writeFileSync(file, '# unsaved edit');
+    assert.match(a.sync(), /skipped: 1/);
+    assert.equal(fs.readFileSync(file, 'utf8'), '# unsaved edit');
+    assert.match(b.call('get_skill', { name: created }), /# changed elsewhere/);
+    assert.match(a.call('upload_skill', { name: created, path: localDir }), /now v3.*compare/);
+    console.log('Session-created folder synced twice, then kept its conflicting edit');
   }
 } finally {
   a.clean();

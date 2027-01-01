@@ -1,4 +1,5 @@
 using AgentHub.Api.Library;
+using AgentHub.Api.Ee.Library;
 using AgentHub.Api.Persistence;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -97,5 +98,64 @@ public class SkillImporterTests
         Assert.Equal(2, all.Count);
         Assert.Equal("# personal", await skills.GetContentAsync(all.Single(r => r.ProjectId is null)));
         Assert.Equal("# project version", await skills.GetContentAsync(all.Single(r => r.ProjectId == "p1")));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("project")]
+    public async Task LegacyImportChecksNormalizedPathsAndBodiesAcrossHistory(string? project)
+    {
+        var (importer, skills) = Build();
+        var session = Session(project);
+        var original = new ImportedSkill("deploy", null, "# same",
+            [new("scripts/run", "first"), new("notes", "info")]);
+        await importer.ImportAsync(session, [original], default);
+        var renamed = original with { Files = [new("scripts/start", "first"), new("notes", "info")] };
+        Assert.Single((await importer.ImportAsync(session, [renamed], default)).Updated);
+        await importer.ImportAsync(session, [original with { Content = "# latest" }], default);
+        var old = original with { Files = [new("notes", "info"), new(@"scripts\run", "first")] };
+        var match = await importer.ImportAsync(session, [old], default);
+        Assert.Single(match.Unchanged);
+        Assert.Equal(1, Assert.Single(match.Bases).Version);
+        Assert.Equal(3, Assert.Single(await skills.ListByOwnerAsync("alice")).Version);
+    }
+
+    [Fact]
+    public async Task SessionCreatedFolderNeedsItsOriginalIdentityAndVersion()
+    {
+        var (importer, skills) = Build();
+        var folder = new ImportedSkill("deploy", null, "# first", [], BaseVersion: 0);
+        async Task<ImportSkillsResult> Save(ImportedSkill skill) =>
+            await importer.ImportAsync(Session(), [skill], default);
+        var origin = Assert.Single((await Save(folder)).Bases);
+        var edit = folder with { BaseId = origin.Id, BaseVersion = 1, Content = "# edited" };
+        Assert.Single((await Save(edit)).Updated);
+        Assert.Contains("v2", (await Save(edit with { Content = "# local" })).Conflicts["deploy"]);
+        Assert.Contains("v2", (await Save(folder with { Content = "# unknown" })).Conflicts["deploy"]);
+        await skills.DeleteAsync("alice", origin.Id);
+        Assert.Single((await Save(edit)).Conflicts);
+        Assert.Empty(await skills.ListByOwnerAsync("alice"));
+        var replacement = skills.Add("alice", "deploy", "# replacement");
+        Assert.Single((await Save(edit)).Conflicts);
+        Assert.Equal("# replacement", await skills.GetContentAsync(replacement));
+    }
+
+    [Fact]
+    public async Task RestoredSharedCopyDoesNotCreateAProjectOverride()
+    {
+        var skills = new InMemorySkillStore();
+        var shares = new InMemoryLibraryShareStore();
+        var shared = skills.Add("bob", "deploy", "# shared");
+        await shares.SetSharesAsync(LibraryItemTypes.Skill, shared.Id, true, null, null, "bob");
+        var library = new LibraryAccessService(new InMemoryMcpServerStore(), skills, shares,
+            new FakeEnterpriseLicense(true));
+        var importer = new SkillImporter(skills, LibraryTest.SearchService(skills),
+            NullLogger<SkillImporter>.Instance, library);
+        var copy = new ImportedSkill("deploy", null, "# shared", [], BaseVersion: 0);
+        var match = await importer.ImportAsync(Session("p"), [copy], default);
+        Assert.Equal(shared.Id, Assert.Single(match.Bases).Id);
+        var edit = await importer.ImportAsync(Session("p"), [copy with { Content = "# local" }], default);
+        Assert.Single(edit.Conflicts);
+        Assert.Empty(await skills.ListByOwnerAsync("alice"));
     }
 }
