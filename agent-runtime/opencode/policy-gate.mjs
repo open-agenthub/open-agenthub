@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import hubWait from '../common/hub-wait.js';
+import mcpNames from '../common/mcp-names.js';
 
 const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = hubWait;
 
@@ -232,7 +233,11 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   async function gate(tool, args, sessionID = '') {
     if (typeof tool !== 'string' || !tool || tool.length > 256) throw new Error(DENY_REASON);
     if (UNGATED.has(tool)) return;
-    const { name, input } = hubTool(tool, args, serverNames);
+    const called = hubTool(tool, args, serverNames);
+    // The hub's rules name a server as it is configured.
+    const name = mcpNames.configuredTool(called.name, env);
+    const input = RESOURCE_TOOLS.includes(name) && typeof called.input.server === 'string'
+      ? { ...called.input, server: mcpNames.configuredServer(called.input.server, env) } : called.input;
     const turn = turnOf(sessionID);
     // Every path without an answer ends in a denial. OpenCode's own rules are set to allow, so
     // there is no prompt behind this one to fall back on — not even in an interactive session.

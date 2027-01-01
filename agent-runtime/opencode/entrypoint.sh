@@ -86,6 +86,7 @@ OPENCODE_USER_CONFIG_DIR="$HOME/.config/opencode"
 mkdir -p "$OPENCODE_USER_CONFIG_DIR"
 chmod 700 "$OPENCODE_USER_CONFIG_DIR"
 export AGENTHUB_OPENCODE_INSTRUCTIONS="$OPENCODE_USER_CONFIG_DIR/agenthub-session.md"
+node "$RUNTIME/opencode/user-config.js" --mcp-report
 node "$RUNTIME/opencode/session-prompt.mjs" "$AGENTHUB_OPENCODE_INSTRUCTIONS"
 
 # User config: the session's MCP servers, the instructions file and the default model. The policy

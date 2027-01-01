@@ -20,6 +20,19 @@ public class LibraryValidationTests
         Assert.Throws<ArgumentException>(() => LibraryValidation.ValidateMcpServerName(name));
 
     [Theory]
+    [InlineData("docs.example", true)]
+    [InlineData("UPPER_case-2", true)]
+    [InlineData("c/slash", false)]
+    [InlineData("ümlaut", false)]
+    [InlineData("-.-", false)]
+    public void ANewMcpServerName_IsNarrowerThanASavedOne(string name, bool valid)
+    {
+        Assert.Equal(name, LibraryValidation.ValidateMcpServerName(name));
+        if (valid) Assert.Equal(name, LibraryValidation.ValidateNewMcpServerName(name));
+        else Assert.Throws<ArgumentException>(() => LibraryValidation.ValidateNewMcpServerName(name));
+    }
+
+    [Theory]
     [InlineData("code-review")]
     [InlineData("a")]
     [InlineData("skill2")]

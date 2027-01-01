@@ -2,6 +2,8 @@
 set -euo pipefail
 
 export AGENTHUB_STATE_DIR=.claude
+# Claude Code translates unusual server names by itself and lists them as configured.
+AGENTHUB_KEEP_MCP_NAMES=1
 COMMON_ENTRYPOINT=/opt/session-agent/common/entrypoint-common.sh
 if [ -f /opt/agenthub/session-agent/common/entrypoint-common.sh ]; then
   COMMON_ENTRYPOINT=/opt/agenthub/session-agent/common/entrypoint-common.sh

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { notASubcommand, ownArguments } = require('../common/prompt-argument');
 
+const { givenServer } = require('../common/mcp-names');
 const modelEndpoint = require('../common/model-endpoint');
 const { sessionSystemPrompt } = require('../common/platform-capabilities');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -80,7 +81,10 @@ function builtInPolicyList(env) {
 function nativeAllowedTools(env) {
   const builtIns = builtInPolicyList(env);
   const mcpRules = structuredPolicyList(env, 'AGENTHUB_ALLOWED_MCP_TOOLS', 'MCP')
-    .map(rule => {
+    .map(configured => {
+      // A rule may name the server as it is configured. Only names this session has are translated.
+      const [, server, tool] = /^mcp__(.+?)__([^_].*|_[^_].*)$/.exec(configured) || [];
+      const rule = server ? `mcp__${givenServer(server, env)}__${tool}` : configured;
       if (!/^mcp__[A-Za-z0-9_-]+__(?:[A-Za-z0-9_-]+|\*)$/.test(rule)) {
         throw new Error(`Invalid Claude MCP policy entry: ${rule}`);
       }

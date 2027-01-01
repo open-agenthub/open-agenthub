@@ -1,5 +1,7 @@
 'use strict';
 
+const { givenServer } = require('../common/mcp-names');
+
 const MCP_TOOL = /^[A-Za-z0-9_-]+:(?:[A-Za-z0-9_-]+|\*)$/;
 const SAFE_COMMAND = /^[A-Za-z0-9_./:@%+=-]+(?: [A-Za-z0-9_./:@%+=-]+)*$/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
@@ -30,7 +32,8 @@ function allowFromPolicy(policy) {
   }
   for (const entry of parseList(policy.allowedMcpTools, 'MCP')) {
     // The session editor shows full MCP names. Keep Cursor's native server:tool spelling too.
-    const tool = entry.replace(/^mcp__(agenthub_browser|agenthub_sessions|agenthub_files|agenthub_network|skill-library)__/, '$1:');
+    const tool = entry.replace(/^mcp__(agenthub_browser|agenthub_sessions|agenthub_files|agenthub_network|skill-library)__/, '$1:')
+      .replace(/^(.+):([^:]+)$/, (_, server, name) => givenServer(server) + ':' + name);
     if (!MCP_TOOL.test(tool)) throw new Error('Invalid Cursor MCP policy entry: ' + tool);
     allow.push('Mcp(' + tool + ')');
   }

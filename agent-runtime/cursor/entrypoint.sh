@@ -56,8 +56,8 @@ node "$RUNTIME/cursor/hooks-config.js" > "$CURSOR_CONFIG_DIR/hooks.json"
 chmod 600 "$CURSOR_CONFIG_DIR/hooks.json"
 
 # Always omit runtime-owned server names from user MCP so they cannot be spoofed.
-if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
-  node "$RUNTIME/cursor/mcp-config.js" /secrets/mcp/mcp.json agenthub_browser agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
+if [ -n "${AGENTHUB_USER_MCP:-}" ]; then
+  node "$RUNTIME/cursor/mcp-config.js" "$AGENTHUB_USER_MCP" agenthub_browser agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
 else
   # A restored configuration must also be replaced when every server is omitted.

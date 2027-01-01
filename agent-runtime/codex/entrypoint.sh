@@ -31,8 +31,8 @@ if [ "${AGENTHUB_AUTH_MODE:-}" = "customendpoint" ]; then
   node "$RUNTIME/codex/model-provider.js" >> "$CODEX_HOME/config.toml"
 fi
 # Always omit runtime-owned server names from user MCP so they cannot be spoofed.
-if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
-  node "$RUNTIME/codex/mcp-config.js" /secrets/mcp/mcp.json agenthub_browser agenthub_sessions agenthub_files agenthub_network >> "$CODEX_HOME/config.toml"
+if [ -n "${AGENTHUB_USER_MCP:-}" ]; then
+  node "$RUNTIME/codex/mcp-config.js" "$AGENTHUB_USER_MCP" agenthub_browser agenthub_sessions agenthub_files agenthub_network >> "$CODEX_HOME/config.toml"
 fi
 # The built-in servers start with the pod's values, not with what Codex or a project sets
 # (docs/builtin-server-config.md).

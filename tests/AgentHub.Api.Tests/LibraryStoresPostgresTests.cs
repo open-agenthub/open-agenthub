@@ -137,6 +137,20 @@ public class LibraryStoresPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task McpServerStore_ANameFromBeforeTheRuleKeepsWorking()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync();
+        await Assert.ThrowsAsync<ArgumentException>(() => db.McpServers.CreateAsync("alice", RawRequest("c/slash")));
+        var created = await db.McpServers.CreateAsync("alice", RawRequest("docs.example"));
+        await db.ScalarAsync<object?>("UPDATE mcp_servers SET name = 'c/slash' WHERE id = @id", new NpgsqlParameter("id", created.Id));
+
+        Assert.Equal("changed", (await db.McpServers.UpdateAsync("alice", created.Id, RawRequest("c/slash", "changed"))).Description);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            db.McpServers.UpdateAsync("alice", created.Id, RawRequest("c/other")));
+        Assert.Equal("c_slash", (await db.McpServers.UpdateAsync("alice", created.Id, RawRequest("c_slash"))).Name);
+    }
+
+    [PostgreSqlFact]
     public async Task McpServerStore_PersistsKindAndSecretJson()
     {
         await using var db = await PostgresLibraryDatabase.CreateAsync();

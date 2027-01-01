@@ -105,9 +105,11 @@ fields="$(printf '%s' "$payload" | "$NODE_BIN" -e '
     try { payload = JSON.parse(data); } catch {}
     const tool = typeof payload.tool_name === "string" ? payload.tool_name : "";
     const server = payload.tool_input && typeof payload.tool_input.server === "string" ? payload.tool_input.server : "";
-    process.stdout.write(JSON.stringify({ tool, server }));
+    // The hub knows a server by its configured name (common/mcp-names.js).
+    const names = require(process.argv[1]);
+    process.stdout.write(JSON.stringify({ tool: names.configuredTool(tool), server: names.configuredServer(server) }));
   });
-')"
+' "$SCRIPT_DIR/../../common/mcp-names.js")"
 tool="$(printf '%s' "$fields" | "$NODE_BIN" -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>process.stdout.write(JSON.parse(d).tool))')"
 
 case "$tool" in
