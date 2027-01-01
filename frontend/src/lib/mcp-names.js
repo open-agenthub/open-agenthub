@@ -1,5 +1,5 @@
 // The same rule as LibraryValidation.ValidateNewMcpServerName and common/mcp-names.js (docs/mcp-server-names.md).
-const inSession = name => name.replace(/[^A-Za-z0-9_-]/gu, '_')
+const inSession = name => name.replace(/[^A-Za-z0-9-]+/g, '_').replace(/^_|_$/g, '')
 
 /** Why a new name cannot be saved, or ''. A name that is saved already stays valid. */
 export function mcpNameProblem(name, savedName) {

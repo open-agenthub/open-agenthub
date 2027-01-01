@@ -13,8 +13,8 @@ const servers = list => Object.fromEntries(list.map(name => [name, entry(name)])
 const env = map => ({ AGENTHUB_MCP_NAMES: JSON.stringify(map) });
 
 test('a name no agent has to change stays, every other one is translated', () => {
-  const { servers: out, names: map, report } = names.plan(servers(['docs', 'UPPER', 'a-b', 'docs.example', 'c/slash', 'b space', 'ümlaut', '😀']));
-  assert.deepEqual(Object.keys(out), ['docs', 'UPPER', 'a-b', 'b_space', 'c_slash', 'docs_example', '_mlaut', '_']);
+  const { servers: out, names: map, report } = names.plan(servers(['docs', 'UPPER', 'a-b', 'docs.example', 'c/slash', 'b space', 'ümlaut', '😀', 'a..b', 'end.']));
+  assert.deepEqual(Object.keys(out), ['UPPER', 'a-b', 'docs', 'a_b', 'b_space', 'c_slash', 'docs_example', 'end', 'mlaut', 'server']);
   assert.deepEqual(out.docs_example, entry('docs.example'));
   assert.equal(map.docs_example, 'docs.example');
   assert.deepEqual(report, []);
@@ -29,30 +29,53 @@ test('the second server with one name gets a free name, and the report has both'
   assert.match(reportText(report), /- a\.b: called a_b_3 in this session, because "a_b" has its name already/);
 });
 
-test('a translated name never becomes that of a built-in server', () => {
-  const { servers: out } = names.plan(servers(['agenthub.sessions', 'skill.library']));
-  assert.deepEqual(Object.keys(out), ['agenthub_sessions_2', 'skill_library']);
+test('a translated name never becomes that of a built-in server, which keeps its own', () => {
+  const { servers: out, names: map } = names.plan(servers(['agenthub.sessions', 'skill_library', 'skill-library']), 'codex');
+  assert.deepEqual(out['skill-library'], entry('skill-library'));
+  assert.deepEqual(map, { agenthub_sessions_2: 'agenthub.sessions', skill_library_2: 'skill_library' });
 });
 
-test('odd names do not get lost in the objects that carry them', () => {
-  const { servers: out, names: map } = names.plan(JSON.parse('{"..proto..":{"command":"x"},"constructor":{"command":"y"}}'));
-  assert.ok(Object.hasOwn(out, '__proto__') && Object.hasOwn(map, '__proto__') && Object.hasOwn(out, 'constructor'));
-  assert.equal(names.configuredTool('mcp____proto____ping', env(map)), 'mcp__..proto..__ping');
-  assert.equal(names.configuredServer('__proto__', { AGENTHUB_MCP_NAMES: JSON.stringify(map) }), '..proto..');
+test('Claude Code keeps a configured name while its own translation is clear', () => {
+  const { servers: out, names: map } = names.plan(servers(['x.y', 'a.b', 'a_b', 'c..d']), 'claude');
+  assert.deepEqual(Object.keys(out), ['a_b', 'a_b_2', 'c_d', 'x.y']);
+  assert.deepEqual(map, { a_b_2: 'a.b', c_d: 'c..d' });
 });
 
-test('Claude Code keeps a configured name until two servers would be called the same', () => {
-  const { servers: out, names: map } = names.plan(servers(['x.y', 'a.b', 'a_b']), true);
-  assert.deepEqual(Object.keys(out), ['a_b', 'a_b_2', 'x.y']);
-  assert.deepEqual(map, { a_b_2: 'a.b' });
+test('every reported tool leads back to exactly the server that runs it', () => {
+  // A fixed sequence, so a failure can be repeated.
+  let seed = 1112;
+  const random = limit => (seed = (seed * 1103515245 + 12345) % 2147483648) % limit;
+  const text = (parts, length) => Array.from({ length: 1 + random(length) }, () => parts[random(parts.length)]).join('');
+  const PARTS = ['a', 'b', '_', '__', '.', '..', '-', '_2', '_3', '/', 'ü', '😀', ' '];
+  const written = { claude: names.SPELLING.claude, codex: names.SPELLING.codex, opencode: name => name };
+  for (let round = 0; round < 20000; round++) {
+    const list = [...new Set(Array.from({ length: 2 + random(5) }, () => text(PARTS, 5)))];
+    const tools = [...new Set(Array.from({ length: 3 }, () => text(['a', 'b', '_', '__', '-', '2'], 4)))];
+    for (const [agent, spell] of Object.entries(written)) {
+      const planned = names.plan(servers(list), agent);
+      assert.equal(Object.keys(planned.servers).length, list.length, JSON.stringify(list));
+      const own = env(planned.names);
+      const seen = new Map();
+      for (const [called, { args: [configured] }] of Object.entries(planned.servers)) for (const tool of tools) {
+        const reported = `mcp__${spell(called)}__${tool}`;
+        const where = JSON.stringify({ agent, list, reported });
+        assert.ok(!seen.has(reported), `${where} is also a tool of ${seen.get(reported)}`);
+        seen.set(reported, configured);
+        // Renamed: the configured name. Kept: as the agent has always written it.
+        const expected = called === configured ? reported : `mcp__${configured}__${tool}`;
+        assert.equal(names.configuredTool(reported, own, agent), expected, where);
+      }
+    }
+  }
 });
 
 test('the hub hears the configured name', () => {
   const map = env({ a_b_2: 'a.b', 'x-y_z': 'x-y.z', docs_example: 'docs.example' });
   assert.equal(names.configuredTool('mcp__a_b_2__ping', map), 'mcp__a.b__ping');
+  assert.equal(names.configuredTool('mcp__a_b_2___ping', map), 'mcp__a.b___ping');
   assert.equal(names.configuredTool('mcp__a_b__ping', map), 'mcp__a_b__ping');
   assert.equal(names.configuredTool('mcp__a_b_2', map), 'mcp__a_b_2');
-  assert.equal(names.configuredTool('mcp__x_y_z__ping', map, name => name.replaceAll('-', '_')), 'mcp__x-y.z__ping');
+  assert.equal(names.configuredTool('mcp__x_y_z__ping', map, 'codex'), 'mcp__x-y.z__ping');
   assert.equal(names.configuredTool('Bash', map), 'Bash');
   assert.equal(names.configuredServer('docs_example', map), 'docs.example');
   assert.equal(names.configuredTool('mcp__a__b', { AGENTHUB_MCP_NAMES: 'broken' }), 'mcp__a__b');
@@ -83,11 +106,24 @@ test('rules that name a server as configured reach it in the native lists, and n
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const config = path.join(folder, 'mcp.json');
   fs.writeFileSync(config, JSON.stringify({ mcpServers: servers(['x.y', 'a_b', 'a_b_2']) }));
-  const own = { ...env({ a_b_2: 'a.b' }), AGENTHUB_MCP_CONFIG: config };
-  assert.deepEqual(['x.y', 'a.b', 'a_b', 'not.there'].map(name => names.givenServer(name, own)), ['x_y', 'a_b_2', 'a_b', 'not.there']);
-  const cursor = spawnSync(process.execPath, [require.resolve('../../cursor/cli-config')], { encoding: 'utf8',
-    env: { PATH: process.env.PATH, ...own, AGENTHUB_ALLOWED_MCP_TOOLS: '["a.b:ping","a_b:*","mcp__agenthub_files__list_files"]' } });
-  assert.deepEqual(JSON.parse(cursor.stdout).permissions.allow, ['Mcp(a_b_2:ping)', 'Mcp(a_b:*)', 'Mcp(agenthub_files:list_files)']);
+  const own = { ...env({ a_b_3: 'a.b', docs_example: 'docs.example_' }), AGENTHUB_MCP_CONFIG: config };
+  for (const [rule, expected] of [['mcp__x.y__*', 'x_y *'], ['mcp__a.b__ping', 'a_b_3 ping'], ['a.b:ping', 'a_b_3 ping'], ['mcp__a_b__ping', 'a_b ping'],
+    ['mcp__docs.example___ping', 'docs_example ping'], ['mcp__a_b_2___ping', 'a_b_2 _ping']]) {
+    const { server, tool } = names.ruleParts(rule, own);
+    assert.equal(`${server} ${tool}`, expected, rule);
+  }
+  assert.equal(names.ruleParts('mcp__not.there__ping', own), null);
+  // Our name for another server, written by somebody who meant one that is not in the session.
+  assert.equal(names.ruleParts('mcp__a_b_3__ping', own), false);
+  const rules = '["a.b:ping","mcp__x.y__ping","a_b:*","mcp__a_b_3__ping","mcp__agenthub_files__list_files"]';
+  const cursor = spawnSync(process.execPath, [require.resolve('../../cursor/cli-config')], { encoding: 'utf8', env: { PATH: process.env.PATH, ...own, AGENTHUB_ALLOWED_MCP_TOOLS: rules } });
+  assert.deepEqual(JSON.parse(cursor.stdout).permissions.allow, ['Mcp(a_b_3:ping)', 'Mcp(x_y:ping)', 'Mcp(a_b:*)', 'Mcp(agenthub_files:list_files)']);
+  const { args } = require('../../claude/driver').buildCommand({ ...own, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'go',
+    AGENTHUB_ALLOWED_MCP_TOOLS: '["mcp__docs.example___ping","mcp__a_b_3__ping","mcp__x.y__*"]' });
+  const allowed = args.join(' ');
+  assert.match(allowed, /mcp__docs_example__ping/);
+  assert.match(allowed, /mcp__x_y__\*/);
+  assert.doesNotMatch(allowed, /mcp__a_b_3__/);
 });
 
 test('the hooks of Claude Code, Codex and OpenCode name a server as it is configured', async () => {

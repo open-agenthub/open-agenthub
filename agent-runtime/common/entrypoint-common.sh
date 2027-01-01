@@ -107,7 +107,7 @@ if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
   # Before the built-in servers are added and before any agent's converter: one rule for all names
   # (docs/mcp-server-names.md). In the environment and not in a file, which the agent could change
   # while the hooks still go by it.
-  AGENTHUB_MCP_NAMES="$(node "$RUNTIME/common/mcp-names.js" "$MCP_SOURCE" ${AGENTHUB_KEEP_MCP_NAMES:+--keep})"
+  AGENTHUB_MCP_NAMES="$(node "$RUNTIME/common/mcp-names.js" "$MCP_SOURCE" "${AGENTHUB_STATE_DIR#.}")"
   export AGENTHUB_MCP_NAMES
   if [ -f /tmp/agenthub-mcp-names.json ]; then MCP_SOURCE=/tmp/agenthub-mcp-names.json; fi
 fi

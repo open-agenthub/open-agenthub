@@ -237,7 +237,7 @@ async function main() {
   const eventName = payload?.hook_event_name;
   // The hub's rules name a server as it is configured. Codex writes "-" as "_" here.
   const tool = typeof payload?.tool_name === 'string'
-    ? configuredTool(payload.tool_name, process.env, name => name.replaceAll('-', '_')) : undefined;
+    ? configuredTool(payload.tool_name, process.env, 'codex') : undefined;
   const input = payload?.tool_input;
   const decisionEvent = eventName === 'PermissionRequest' ? eventName : 'PreToolUse';
   if (!['PreToolUse', 'PermissionRequest'].includes(eventName)
