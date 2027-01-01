@@ -112,6 +112,16 @@ export function login() {
   return manager?.signinRedirect({ state: { returnTo: location.pathname + location.search } })
 }
 
+// A refused request starts the sign-in by itself, and several are often refused at once. Only the first
+// one leaves the page; the person's own click on "Sign in" always does (login).
+let leaving = false
+export function signInAgain() {
+  if (leaving) return
+  leaving = true
+  // The provider could not be reached: the next refusal may try again.
+  Promise.resolve(login()).catch(e => { leaving = false; console.error('Sign-in could not be started', e) })
+}
+
 function forgetApiKey() {
   apiKey = null
   apiKeyUser = null
@@ -167,6 +177,7 @@ export const auth = {
   get displayName() { return mode === 'oidc' && enabled ? (user?.profile?.name ?? this.user) : this.user },
   get email() { return mode === 'oidc' && enabled ? (user?.profile?.email ?? null) : null },
   login,
+  signInAgain,
   get startOwner() {
     if (mode === 'oidc') return user?.profile?.sub ? JSON.stringify([user.profile.iss, user.profile.sub]) : null
     return this.user === '–' ? null : JSON.stringify([mode, this.user])

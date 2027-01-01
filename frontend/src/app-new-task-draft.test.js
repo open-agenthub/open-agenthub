@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import App from './App.vue'
 
-const mocks = vi.hoisted(() => ({ api: {}, auth: { enabled: true, isAuthenticated: true, user: 'alice', login: vi.fn(), logout: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ api: {}, auth: { enabled: true, isAuthenticated: true, user: 'alice', login: vi.fn(), signInAgain: vi.fn(), logout: vi.fn() } }))
 vi.mock('./api.js', () => ({ api: mocks.api, auth: mocks.auth, config: { gitEnabled: false, version: 'dev', repoUrl: '' } }))
 vi.mock('./auth.js', async original => ({ ...await original(), auth: mocks.auth, config: { gitEnabled: false, version: 'dev', repoUrl: '' } }))
 const session = { id: 's1', title: 'Existing', phase: 'Running', mode: 'Interactive', repos: [] }

@@ -35,6 +35,10 @@ export class SessionsBackendClient {
     return this.#request('GET', '/children', undefined, MAX_COLLECTION_BYTES);
   }
 
+  control(id, operation, request) {
+    return this.#request('POST', `/peer/${encodeURIComponent(id)}/control/${operation}`, request);
+  }
+
   async delete(childId) {
     await this.#request('DELETE', `/peer/${encodeURIComponent(childId)}`);
     return { deleted: true };

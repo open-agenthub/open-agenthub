@@ -33,6 +33,8 @@ const error = ref('')
 // put back what another window had withdrawn since; a change is kept as "this one on" or "this one off" instead,
 // so it can be laid over a newer state too.
 const base = ref(props.project)
+const controls = ref(null)
+const controlsAllowed = computed(() => controls.value ?? base.value.agentControls !== false)
 const secretChoices = ref({})
 const serverChoices = ref({})
 const secretIds = project => project.secretIds || []
@@ -112,7 +114,7 @@ async function reload() {
 }
 
 async function save() {
-  if (!outdated.value && !secretsTouched.value && !serversTouched.value) { emit('close'); return }
+  if (!outdated.value && !secretsTouched.value && !serversTouched.value && controls.value === null) { emit('close'); return }
   busy.value = true
   error.value = ''
   notice.value = ''
@@ -122,6 +124,7 @@ async function save() {
     return
   }
   const changes = {}
+  if (controls.value !== null) changes.agentControls = controls.value
   // Only ids that are still stored: one removed since the project was loaded would be a 400.
   if (secretsTouched.value) Object.assign(changes, { secretIds: secrets.value.map(s => s.id).filter(id => selected.value.includes(id)),
     secretsVersion: base.value.secretsVersion })
@@ -189,6 +192,13 @@ async function recover(e, changes) {
       </label>
       <p class="note applies" data-project-mcp-applies>Applies to sessions of this project at their next start.
         <template v-if="!withdrawing">Running sessions keep their servers.</template><span v-else data-project-mcp-cut-off>{{ MCP_CUT_OFF }}</span></p>
+      <h4>Session controls</h4>
+      <label class="server">
+        <input type="checkbox" data-project-agent-controls :checked="controlsAllowed"
+          @change="controls = $event.target.checked === (base.agentControls !== false) ? null : $event.target.checked" />
+        <span>Allow agents to pause and resume your sessions in this project</span>
+      </label>
+      <p class="note">Applies when you save. If you paused a session, only you can allow it to resume.</p>
       <p v-if="notice" class="notice" role="status" data-project-changed>{{ notice }}</p>
       <p v-if="error" class="err" role="alert" data-project-secrets-error>{{ error }}</p>
       <div class="row">
@@ -205,6 +215,7 @@ async function recover(e, changes) {
 h3 { margin: 0 0 6px; font-size: 18px; }
 h4 { margin: 18px 0 4px; color: var(--strong); font: 600 15px/1.4 var(--ui); }
 .server { display: flex; align-items: center; gap: 10px; min-height: 28px; margin: 4px 0; color: var(--text); font-size: 13px; overflow-wrap: anywhere; cursor: pointer; }
+.server:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .server input { flex: none; width: auto; }
 .problem { display: block; color: var(--warn-text, var(--text)); font-size: 12px; }
 .applies { margin-top: 8px; }

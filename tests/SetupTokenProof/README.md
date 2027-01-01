@@ -1,6 +1,6 @@
-# A Claude setup token as an account (#1103): measurements and design
+# A Claude setup token as an account (#1103)
 
-No product code. Every token here is made up; never use a real one with these scripts.
+Every token here is made up; never use a real one with these scripts.
 
 ## What the pinned CLI does (`cli/`)
 
@@ -39,7 +39,8 @@ node server/server.mjs nomod empty              # also 404, 403, none: what is l
 worktree of its own. `New write <dir>/before.json` prints the account's id, `Old <dir> <id>` changes the secret in the ways the old
 hub does, `New check <dir>` says what is left of the token.
 
-## The design
+## The page
 
-`page.mjs` puts `AccountsPane.vue` into the real settings page while it is served and takes the pictures;
-`sheet.mjs` combines them.
+`page.mjs` opens the real frontend against a stand-in hub at 1440 and 390 px, light and dark: the list, the form, what is shown
+after storing and replacing, a wrong paste, the removal, the pickers and the notices in a session. It checks that the token is
+nowhere in the page, nothing scrolls sideways, and names controls below 24 or 44 px. `sheet.mjs` combines the pictures.

@@ -189,7 +189,7 @@ runtime image, driven against a fake `/v1/responses` endpoint the way
 The turn the skill reminder adds was measured with Claude Code 2.1.358 and the Codex 0.180.0 TUI through the
 real backend to stand-ins of Telegram and Slack (`tests/ReminderTurnProof`).
 
-Not verified: Cursor's stop hook end to end, not run with a real account. Its CLI is unpinned and needs a login; the hook's
+Not verified: Cursor's stop hook end to end, not run with a real account. Its CLI needs a login; the hook's
 Cursor branch is covered by the payload shape in Cursor's hook documentation
 (`conversation_id`, `generation_id`, `status`, `loop_count`, nullable `transcript_path`) and
 by unit tests only.

@@ -3,7 +3,7 @@ import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
 import { readingBars } from '../lib/reading-bars.js'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import TerminalPane from './TerminalPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
 import WorkspaceStream from './workspace/WorkspaceStream.vue'
@@ -51,6 +51,7 @@ import DecisionBanner from './DecisionBanner.vue'
 import SessionAccount from './workspace/SessionAccount.vue'
 import SessionModelSwitch from './workspace/SessionModelSwitch.vue'
 import ProviderSwitch from './workspace/ProviderSwitch.vue'
+import ControlHistory from './workspace/ControlHistory.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import SessionTask from './SessionTask.vue'
 import AutoApproveToggle from './workspace/AutoApproveToggle.vue'
@@ -383,6 +384,7 @@ function openQueue() {
 }
 const workspace = ref(null)
 const sessionMenu = ref(null)
+const actionsOpen = ref(false)
 const providerSwitch = ref(null)
 const statuses = reactive({ agent: 'connecting…', shell: '' })
 // The connection is a dot with its words in the tooltip and the accessible name (#551): as a
@@ -565,6 +567,19 @@ const autoSwitchedLabel = computed(() => {
 // over is what the person wants to know — the hub has already tried (or was told not to).
 const accountAtLimit = computed(() => !props.sharedToken && capabilities.value.canManage && isLive.value
   && props.session?.authMode === 'Subscription' && isAccountExhausted(currentAccount.value))
+// What the session agent reports about its own start (docs/claude-setup-token.md).
+const openSettings = inject('openSettings', null)
+const hasRuntimeNotice = name => !props.sharedToken && capabilities.value.canManage && isLive.value && !!props.session?.runtimeNotices?.includes(name)
+const tokenRefused = computed(() => hasRuntimeNotice('setup-token-refused'))
+// Said once per session in this browser: nothing is broken, so a reload must not bring it back.
+const extensionKey = id => `agenthub:extension-note:${id}`
+const extensionSeen = id => { try { return localStorage.getItem(extensionKey(id)) === '1' } catch { return false } }
+const extensionDismissed = ref('')
+const extensionMissing = computed(() => hasRuntimeNotice('extension-missing') && extensionDismissed.value !== props.session.id && !extensionSeen(props.session.id))
+function dismissExtension() {
+  extensionDismissed.value = props.session.id
+  try { localStorage.setItem(extensionKey(props.session.id), '1') } catch { /* private mode: until the next reload */ }
+}
 const hasAlternative = computed(() => availableAlternatives(accountList.value, currentAccountId.value).length > 0)
 const pendingAccountId = ref('')
 const pendingAccount = computed(() =>
@@ -1062,6 +1077,19 @@ function interruptWorkspaceAgent() {
       </div>
       <div class="perm-actions"><button class="bar-btn" data-account-switched-dismiss @click="autoSwitched = null">Dismiss</button></div>
     </div>
+    <div v-if="tokenRefused" class="perm" data-setup-token-refused>
+      <span class="ask-dot"></span>
+      <div class="perm-text">
+        <strong>Claude no longer accepts the setup token{{ currentAccount ? ` “${currentAccount.label}”` : '' }}.</strong>
+        <span class="perm-summary whole">Replace it in the settings and this session restarts with the new one, or switch the session to another account.</span>
+      </div>
+      <div v-if="openSettings" class="perm-actions"><button class="bar-btn" data-setup-token-settings @click="openSettings('credentials')">Open settings</button></div>
+    </div>
+    <div v-if="extensionMissing" class="perm calm" data-extension-missing>
+      <span class="ask-dot msg-dot"></span>
+      <div class="perm-text"><span class="perm-summary whole">With this account, messages from other sessions arrive when the agent has finished its turn.</span></div>
+      <div class="perm-actions"><button class="bar-btn" data-extension-missing-dismiss @click="dismissExtension">Dismiss</button></div>
+    </div>
     <div v-if="accountAtLimit" class="perm" data-account-at-limit :data-has-alternative="hasAlternative ? 'true' : 'false'">
       <span class="ask-dot"></span>
       <div class="perm-text">
@@ -1343,7 +1371,7 @@ function interruptWorkspaceAgent() {
           <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="show('agent')">Check agent terminal</button>
         </div>
       </SessionMenu>
-      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => open || settingsInfo?.disarm()">
+      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => { actionsOpen = open; if (!open) settingsInfo?.disarm() }">
         <!-- What the old header said about the session next to its title (#648). -->
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
@@ -1353,6 +1381,7 @@ function interruptWorkspaceAgent() {
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
+          <ControlHistory v-if="actionsOpen && managesSession && session.mode !== 'Scheduled'" :key="session.id" :id="session.id" />
           <span v-if="repoLabel" class="menu-meta mono">{{ repoLabel }}</span>
           <span v-if="session.schedule" class="menu-meta cron">▶ {{ session.schedule }} {{ session.timeZone || 'Etc/UTC' }}</span>
           <!-- Two lines and its own Edit link (#728 review): on a phone the task pushed Edit session
@@ -1806,4 +1835,9 @@ function interruptWorkspaceAgent() {
 @container session-view (min-width: 1100px) {
   .bar-status { display: inline; }
 }
+/* News without a problem: not in the colour of a warning. */
+.perm.calm { color: var(--text); background: var(--panel-2); border-bottom-color: var(--border-2); }
+.perm.calm .ask-dot { background: var(--muted-3); }
+/* Advice, not a command to recognise: cut after a few words it says nothing. */
+.perm-summary.whole { white-space: normal; overflow: visible; }
 </style>

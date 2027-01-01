@@ -403,7 +403,10 @@ public sealed class InternalController : AgentResponseController
             string.IsNullOrEmpty(p?.Name) || p.Name.EnumerateRunes().Count() > 64 ||
             p.Name.Any(Unprintable) ||
             p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
-                "header" or "token" or "url" or "other" or "approval"))) return BadRequest();
+                "header" or "token" or "url" or "other" or "approval" or "renamed") ||
+            new[] { p.As, p.Other }.Any(name => p.Reason == "renamed"
+                ? string.IsNullOrEmpty(name) || name.EnumerateRunes().Count() > 64 || name.Any(Unprintable)
+                : name is not null))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)
         {
             if (_runs is null || Run is null) return NoContent();
@@ -1296,6 +1299,16 @@ public sealed class InternalController : AgentResponseController
         var all = await _svc.ListSessionsAsync(rec.Owner, ct);
         var indices = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
         return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
+    }
+
+    [HttpPost("peer/{childId}/control/{operation}")]
+    public async Task<IActionResult> Control(string id, string childId, string operation, ControlRequest request,
+        [FromServices] AgentControls controls, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } caller) return Unauthorized();
+        if (operation is not ("resume" or "pause")) return NotFound();
+        return Ok(await controls.ActAsync(new(caller.Owner, $"Session {caller.Id}", caller), childId,
+            operation == "resume", request, ct));
     }
 
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>

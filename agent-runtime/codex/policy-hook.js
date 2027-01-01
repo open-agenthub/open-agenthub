@@ -2,6 +2,7 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const { configuredServer, configuredTool } = require('../common/mcp-names');
 const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = require('../common/hub-wait');
 
 const MAX_STDIN_BYTES = 256 * 1024;
@@ -122,7 +123,7 @@ function parseDecision(response, allowed) {
 
 async function policyDecision(tool, input) {
   const response = await requestJson('/agent-policy', {
-    method: 'POST', body: { tool, input }
+    method: 'POST', body: { tool, input: { ...input, ...resourceServer(tool, input) } }
   });
   return parseDecision(response, ['allow', 'deny', 'ask']);
 }
@@ -130,7 +131,7 @@ async function policyDecision(tool, input) {
 // The server an MCP resource tool names, for the hub's sharing policy; nothing for other tools.
 function resourceServer(tool, input) {
   return ['read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates'].includes(tool)
-    && typeof input?.server === 'string' ? { server: input.server } : {};
+    && typeof input?.server === 'string' ? { server: configuredServer(input.server) } : {};
 }
 
 function approvalDescriptor(tool) {
@@ -234,7 +235,9 @@ async function main() {
   }
 
   const eventName = payload?.hook_event_name;
-  const tool = payload?.tool_name;
+  // The hub's rules name a server as it is configured. Codex writes "-" as "_" here.
+  const tool = typeof payload?.tool_name === 'string'
+    ? configuredTool(payload.tool_name, process.env, 'codex') : undefined;
   const input = payload?.tool_input;
   const decisionEvent = eventName === 'PermissionRequest' ? eventName : 'PreToolUse';
   if (!['PreToolUse', 'PermissionRequest'].includes(eventName)

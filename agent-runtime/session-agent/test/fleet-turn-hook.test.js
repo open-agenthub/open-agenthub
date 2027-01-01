@@ -154,3 +154,19 @@ test('requirements.toml runs the hook on turn events, after the policy hook on a
   assert.ok(permission.indexOf('policy-hook.js') < permission.indexOf('fleet-turn-hook.js'));
   assert.equal(require('../../codex/driver.js').turnHooks, true);
 });
+
+test('a reminder reports continuation together with the Stop that caused it', async t => {
+  const { run } = await import('../../common/fleet-turn-hook.mjs');
+  const { mark } = await import('../../common/skill-reminder-hook.mjs');
+  const TMPDIR = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'reminder-'));
+  t.after(() => fs.rmSync(TMPDIR, { recursive: true, force: true }));
+  const options = { ...env, TMPDIR };
+  mark({ ...stop, tool_name: 'Write' }, 'work', options);
+  const { calls, fetchImpl } = recorder({ text: 'Follow-up' });
+  const result = await run(stop, options, fetchImpl);
+  assert.deepEqual(calls[0].body, { event: 'stop', continuing: true });
+  assert.match(result.reason, /Follow-up/);
+  assert.match(result.reason, /upload_skill/);
+  await run({ ...stop, stop_hook_active: true }, options, fetchImpl);
+  assert.deepEqual(calls[1].body, { event: 'stop' });
+});

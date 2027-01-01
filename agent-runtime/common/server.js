@@ -872,6 +872,7 @@ function createCommonServer(options = {}) {
     return { state, mark: turnEvents + '|' + stallProgress + '|' + transcriptMark() + '|' + (better ? '' : activityLastOutput) };
   }
   let turnEvents = 0;
+  let completedHookTurn = false;
   let stallProgress = '';
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
@@ -1692,9 +1693,11 @@ function createCommonServer(options = {}) {
           .filter(line => !line.includes(removed)).join('\n');
         secretMask.refresh();
         const reason = exitReason(driver.name, exitCode, signal, shown, text => secretMask.mask(text));
-        failureReason = stallInterruption || reason;
+        failureReason = stallInterruption || (nativeResumeRequired && attemptedResume &&
+          driver.isMissingResume(attemptOutput, exitCode)
+          ? 'The agent could not open its saved conversation. Check the saved state before resuming.' : reason);
         fs.writeFileSync(env.TERMINATION_MESSAGE_PATH || '/dev/termination-log',
-          stallInterruption ? stallInterruption + ' ' + reason : reason);
+          stallInterruption ? stallInterruption + ' ' + reason : failureReason);
       }).catch(() => { /* not in a pod */ }).finally(report);
     });
   }
@@ -1865,6 +1868,7 @@ function createCommonServer(options = {}) {
     }
     // A restored scrollback can already contain an empty prompt before this process draws
     // anything. A fresh CLI with a launch task can also draw one before submitting that task.
+    completedHookTurn = false;
     nextTurn?.agentStarted(driver.startupIdleScreen && (attemptedResume || !env.AGENTHUB_PROMPT)
       ? { screen: driver.startupIdleScreen, output: () => attemptOutput } : null);
     if (contextClear) contextClear.resume();
@@ -2589,6 +2593,7 @@ function createCommonServer(options = {}) {
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
     turnEvents++;
+    completedHookTurn = false;
     if (event === 'prompt' || event === 'stop') signInPrivacy.turn(event);
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
     // An interrupted/failed plugin turn is idle to viewers but is not a safe point for fleet
@@ -2624,8 +2629,10 @@ function createCommonServer(options = {}) {
     if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
+    if (event === 'stop' && body.continuing && !text) await nextTurn.turnEvent('prompt');
     publishActivity();
     sendJson(response, 200, text ? { text } : {});
+    if (event === 'stop' && !body.continuing && !text && nextTurn.state === 'idle') completedHookTurn = true;
     if (event === 'stop' && !text) setTimeoutImpl(deliverNextTurnIfIdle, IDLE_QUIET_MS + 100);
   }
 
@@ -2986,6 +2993,12 @@ function createCommonServer(options = {}) {
       stopped: providerNativeStopped, markerSeen: Boolean(providerTargetRequest && prompt && raw.includes(JSON.stringify(prompt).slice(1, -1))) };
   }
 
+  function terminalAvailable() {
+    return !(runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
+            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
+            !nextTurn);
+  }
+
   async function handleProviderSwitchRequest(request, response) {
     if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
     if (mode !== 'interactive' || chatMode || driver.supportsProviderSwitch !== true)
@@ -3036,9 +3049,7 @@ function createCommonServer(options = {}) {
       if ((providerTargetRequest && !providerTargetReleased) || (providerSourceRequest && providerSourceRequest !== body.requestId))
         return fileError(response, 409, 'switch_already_pending');
       if (!providerSourceRequest) {
-        if (runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
-            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
-            !nextTurn || !await nextTurn.canQuiesce(term, () => scrollback, lastSize)) {
+        if (!terminalAvailable() || !await nextTurn.canQuiesce(term, () => scrollback, lastSize) || !terminalAvailable()) {
           // Record guard state, never draft text or native screen contents, for held operations.
           console.log('[agent] Provider source safe point held: ' + JSON.stringify({
             draining: runtimeDraining, modelSwitching, shells: providerShells.size, ready: agentReady,
@@ -3090,7 +3101,7 @@ function createCommonServer(options = {}) {
     if (requestPath === '/agenthub/attachments') return handleAttachmentRequest(request, response);
     if (requestPath === '/agenthub/provider-switch') return handleProviderSwitchRequest(request, response)
       .catch(() => { if (!response.headersSent) fileError(response, 503, 'provider_switch_unavailable'); });
-    if (requestPath === '/agenthub/runtime-drain') {
+    if (requestPath === '/agenthub/runtime-drain') return (async () => {
       if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
       if (request.method === 'DELETE') {
         if (providerSourceRequest || (providerTargetRequest && !providerTargetReleased)) return fileError(response, 409, 'provider_switch_pending');
@@ -3098,10 +3109,15 @@ function createCommonServer(options = {}) {
         return sendJson(response, 200, { draining: false });
       }
       if (request.method !== 'POST') return fileError(response, 405, 'method_not_allowed');
-      // Only structured chat results prove turn completion; silence in a terminal proves nothing.
+      // A quiet terminal or a startup prompt alone cannot prove a turn finished. Use the same
+      // draft, open-dialog and pending-input checks as a provider change after a Stop hook.
       const confirmed = request.headers['x-agent-confirmed-pause'] === '1';
+      const terminalIdle = !confirmed && !chatMode && request.headers['x-agent-idle-pause'] === '1' &&
+        completedHookTurn && terminalAvailable() && await nextTurn.canQuiesce(term, () => scrollback, lastSize) &&
+        // A fleet message can arrive while the terminal checks its prompt. No await before reservation.
+        terminalAvailable() && completedHookTurn && !pendingApprovals.length && !promptDraft;
       if (exited || restartReason !== null || runtimeDraining || modelSwitching || providerSourceRequest ||
-          (!confirmed && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
+          (!confirmed && !terminalIdle && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
             takingForMod || modQueue.length || deferredMessages.length || persisting)))
         return fileError(response, 409, 'runtime_busy_or_unsupported');
       runtimeDraining = true;
@@ -3116,7 +3132,7 @@ function createCommonServer(options = {}) {
         if (!runtimeDraining) return fileError(response, 409, 'runtime_drain_cancelled');
         sendJson(response, 200, { draining: true });
       }, true);
-    }
+    })().catch(() => { if (!response.headersSent) fileError(response, 409, 'runtime_busy_or_unsupported'); });
     if (runtimeDraining && requestPath.startsWith('/agenthub/credentials'))
       return fileError(response, 409, 'runtime_updating');
     if (requestPath === '/agenthub/credentials') return handleCredentialRequest(request, response);

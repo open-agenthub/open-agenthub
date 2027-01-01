@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
     listSessions: vi.fn(), listProjects: vi.fn(), adminAccess: vi.fn(),
     resumeSession: vi.fn(), pauseSession: vi.fn(), deleteSession: vi.fn()
   },
-  auth: { enabled: false, isAuthenticated: true, user: 'tester', login: vi.fn(), logout: vi.fn() },
+  auth: { enabled: false, isAuthenticated: true, user: 'tester', login: vi.fn(), signInAgain: vi.fn(), logout: vi.fn() },
   config: { gitEnabled: false, version: 'dev', repoUrl: '' }
 }))
 

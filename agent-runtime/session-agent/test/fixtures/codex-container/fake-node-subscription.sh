@@ -15,6 +15,10 @@ fi
 if [ "$1" = "/opt/session-agent/common/builtin-servers.js" ]; then
   exec /usr/local/bin/node "$@"
 fi
+# Gives the configured MCP servers the names they have in the session.
+if [ "$1" = "/opt/session-agent/common/mcp-names.js" ]; then
+  exec /usr/local/bin/node "$@"
+fi
 if [ "$1" = "/opt/session-agent/codex/mcp-config.js" ]; then
   exec /usr/local/bin/node "$@"
 fi

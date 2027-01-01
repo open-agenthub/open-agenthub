@@ -4,7 +4,7 @@
 CURSOR_CLI=/path/to/agent node tests/CursorProjectMcpProof/check.cjs
 ```
 
-Use the CLI from the Cursor image installer. The image does not pin it, so repeat this when a new version behaves differently.
+Use the CLI of the version in the Cursor Dockerfile, and repeat this before a new version goes in.
 
 In a disposable home with all five built-in names, the script makes projects with and without entries of the same names. For
 each it compares what `cursor/project-mcp.js` finds with what `agent mcp list` reports: the file in the start directory, at the
