@@ -28,7 +28,7 @@ public partial class SharedTelegramTests
             await users.RecordLoginAsync(name, $"{name}@example.com", name, true);
         }
         var slack = new SlackWorkspace();
-        foreach (var name in new[] { "one", "two", "reader" }) slack.People[$"{name}@example.com"] = new { id = "U" + name, profile = new { email = $"{name}@example.com" } };
+        foreach (var name in new[] { "one", "two", "reader" }) slack.People[$"{name}@example.com"] = new { id = "U" + name, team_id = "T1", profile = new { email = $"{name}@example.com" } };
         return (db, slack);
     }
 
@@ -80,7 +80,8 @@ public partial class SharedTelegramTests
         { "unknown", "unconfirmed", false }, { "no", "unconfirmed", false }, { "none", "no-address", false },
         { "two confirmed", "shared", false }, { "beside unknown", null, false }, { "off", "off", false },
         { "deactivated", "unknown", false }, { "bot", "unknown", false }, { "not confirmed in Slack", "unknown", false },
-        { "other workspace", "unknown", false }, { "another address", "unknown", false }, { "not in Slack", "unknown", false },
+        { "stranger", "outside", false }, { "other team", "outside", false }, { "other team, not a stranger", "outside", false },
+        { "no team", "outside", false }, { "Grid, member", null, false }, { "Grid, not a member", "outside", false }, { "auth.test refused", "unavailable", false }, { "another address", "unknown", false }, { "not in Slack", "unknown", false },
         { "Slack is down", "unavailable", false },
         { "unknown", null, true }, { "no", "unconfirmed", true }, { "unknown beside unknown", "shared", true }, { "unknown beside confirmed", "shared", true }
     };
@@ -93,7 +94,7 @@ public partial class SharedTelegramTests
         await db.Shares.DeleteDirectAsync("owner", "s", "two");
         var users = new UserDirectory(db.Configuration);
         object Person(string email = One, bool deleted = false, bool is_bot = false, bool is_stranger = false, bool is_email_confirmed = true) =>
-            new { id = "Uone", deleted, is_bot, is_stranger, is_email_confirmed, profile = new { email } };
+            new { id = "Uone", team_id = "T1", deleted, is_bot, is_stranger, is_email_confirmed, profile = new { email } };
         async Task AddressAsync(bool? verified)
         {
             await db.ExecuteAsync("UPDATE app_users SET email_verified = NULL, email_verified_for = NULL WHERE owner = 'one'");
@@ -112,7 +113,13 @@ public partial class SharedTelegramTests
             case "deactivated": slack.People[One] = Person(deleted: true); break;
             case "bot": slack.People[One] = Person(is_bot: true); break;
             case "not confirmed in Slack": slack.People[One] = Person(is_email_confirmed: false); break;
-            case "other workspace": slack.People[One] = Person(is_stranger: true); break;
+            case "stranger": slack.People[One] = Person(is_stranger: true); break;
+            case "other team": slack.People[One] = new { id = "Uone", team_id = "T2", profile = new { email = One } }; break;
+            case "other team, not a stranger": slack.People[One] = new { id = "Uone", team_id = "T2", is_stranger = false, profile = new { email = One } }; break;
+            case "no team": slack.People[One] = new { id = "Uone", profile = new { email = One } }; break;
+            case "Grid, member": slack.People[One] = new { id = "Uone", team_id = "T2", enterprise_user = new { teams = new[] { "T3", "T1" } }, profile = new { email = One } }; break;
+            case "Grid, not a member": slack.People[One] = new { id = "Uone", team_id = "T2", enterprise_user = new { teams = new[] { "T3" } }, profile = new { email = One } }; break;
+            case "auth.test refused": slack.Team = null; break;
             case "another address": slack.People[One] = Person("one@other.example.com"); break;
             case "not in Slack": slack.People.Clear(); break;
             case "Slack is down": slack.Down = true; break;
@@ -270,12 +277,45 @@ public partial class SharedTelegramTests
         Assert.Equal(DecisionRequest.Pending, (await a.Requests.GetAsync(request.Id))!.Status);
     }
 
+    [PostgreSqlTheory]
+    [InlineData("users.lookupByEmail", false)]
+    [InlineData("conversations.open", false)]
+    [InlineData("users.lookupByEmail", true)]
+    public async Task ACopyWaitsWhenSlackRefusesTooManyLookups(string method, bool removed)
+    {
+        var (db, slack) = await SetupSlack();
+        await using var _ = db;
+        await db.Shares.DeleteDirectAsync("owner", "s", "two");
+        var a = With(db, slack);
+        slack.Refuse = method;
+        slack.Refusals = 2;
+        // The first lookup finds the conversation; the one before sending is refused.
+        if (removed) { slack.RefuseAfter = 1; slack.OnRefusal = () => db.Shares.DeleteDirectAsync("owner", "s", "one"); }
+        var started = DateTime.UtcNow;
+        await a.Relay.CompleteAsync((await db.Sessions.GetByIdAsync("s"))!, "Done", Ct);
+        await a.Drain();
+        Assert.Equal(0, slack.Refusals);
+        Assert.InRange(DateTime.UtcNow - started, TimeSpan.FromSeconds(1.9), TimeSpan.FromSeconds(30));
+        Assert.Equal(removed ? 0 : 1, slack.Posts.Count);
+        if (removed) return;
+
+        // An answer does not wait: the sender is asked to try again.
+        slack.Refuse = "users.lookupByEmail";
+        slack.Refusals = 1;
+        await a.HandleSlack(Assert.Single(await a.Store.ReceiptsAsync(null, "DUone", slack.Posts.Single().Ts, Ct)), "Uone", button: "off");
+        Assert.Contains("try again", slack.Notices.Single().Text);
+    }
+
     private sealed class SlackWorkspace : HttpMessageHandler
     {
         public sealed record Call(string Channel, string Text, string? Thread, string Ts, string Body, string[] Actions, string? User);
         public readonly ConcurrentDictionary<string, object> People = new(StringComparer.OrdinalIgnoreCase);
         public readonly ConcurrentQueue<Call> Posts = new(), Edits = new(), Notices = new();
         public bool Down;
+        public string? Team = "T1";
+        public string? Refuse;
+        public int Refusals, RefuseAfter;
+        public Func<Task>? OnRefusal;
         public Func<Task>? AfterPost;
         private int _count;
 
@@ -283,10 +323,20 @@ public partial class SharedTelegramTests
         {
             var method = request.RequestUri!.Segments.Last();
             static HttpResponseMessage Json(object value) => new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(value)) };
+            if (method == Refuse && Refusals > 0 && RefuseAfter-- <= 0)
+            {
+                Refusals--;
+                if (OnRefusal is { } happens) { OnRefusal = null; await happens(); }
+                return new(HttpStatusCode.TooManyRequests)
+                {
+                    Headers = { RetryAfter = new(TimeSpan.FromSeconds(1)) }, Content = new StringContent("""{"ok":false,"error":"ratelimited"}""")
+                };
+            }
             if (method == "users.lookupByEmail")
                 return Down ? Json(new { ok = false, error = "ratelimited" })
                     : People.TryGetValue(Uri.UnescapeDataString(request.RequestUri.Query["?email=".Length..]), out var user) ? Json(new { ok = true, user })
                     : Json(new { ok = false, error = "users_not_found" });
+            if (method == "auth.test") return Team is null ? Json(new { ok = false, error = "invalid_auth" }) : Json(new { ok = true, team_id = Team });
             var body = await request.Content!.ReadAsStringAsync(ct);
             using var doc = JsonDocument.Parse(body);
             string? Value(string name) => doc.RootElement.TryGetProperty(name, out var v) ? v.GetString() : null;

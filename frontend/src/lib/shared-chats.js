@@ -10,6 +10,7 @@ const REASONS = {
   unconfirmed: 'your email address is not confirmed by your sign-in provider.',
   shared: 'another account has the same email address.',
   unknown: 'Slack does not know your email address.',
+  outside: 'Slack does not confirm that you belong to this workspace.',
   unavailable: 'Slack did not answer. Reload the page to check again.'
 }
 

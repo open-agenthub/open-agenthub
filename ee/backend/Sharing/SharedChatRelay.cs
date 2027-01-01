@@ -78,9 +78,14 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
     }
 
     /// <summary>Asked before every part, retry, edit and answer: access, share, switch, and the person's own chat.</summary>
-    private async Task<bool> CurrentAsync(SharedTarget target, CancellationToken ct, string? sender = null) =>
-        ChatOf(target) is { } chat && await store.FindAsync(target, ct) is { } now &&
-        await chat.ReachesAsync(now with { Chat = target.Chat }, sender, ct);
+    private async Task<bool> CurrentAsync(SharedTarget target, CancellationToken ct, string? sender = null)
+    {
+        if (ChatOf(target) is not { } chat || await store.FindAsync(target, ct) is not { } now) return false;
+        var reaches = chat.ReachesAsync(now with { Chat = target.Chat }, sender, ct);
+        var atOnce = reaches.IsCompleted;
+        // The chat may have been asked, and that can take long. The share may have ended meanwhile.
+        return await reaches && (atOnce || await store.FindAsync(target, ct) is not null);
+    }
 
     public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct) =>
         Queue(session.Id, token => DeliverAsync(session, _ => message, null, token));

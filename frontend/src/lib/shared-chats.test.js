@@ -8,6 +8,7 @@ it('names where messages arrive and every reason a person cannot see otherwise',
   expect(sharedChatLines([{ chat: 'telegram', problem: 'unlinked' }, { chat: 'slack', problem: null }])).toEqual(['Messages arrive in Slack.'])
   expect(sharedChatLines([{ chat: 'telegram', problem: null }, { chat: 'slack', problem: 'unconfirmed' }])).toEqual([
     'Messages arrive in Telegram.', 'Slack: no messages, because your email address is not confirmed by your sign-in provider.'])
+  expect(sharedChatLines([{ chat: 'slack', problem: 'outside' }])).toEqual(['Slack: no messages, because Slack does not confirm that you belong to this workspace.'])
   expect(sharedChatLines([{ chat: 'telegram', problem: 'off' }, { chat: 'slack', problem: 'shared' }])).toEqual([
     'Telegram: no messages, because it is off in Settings → Notifications.', 'Slack: no messages, because another account has the same email address.'])
 })

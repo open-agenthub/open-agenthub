@@ -55,6 +55,7 @@ const outside = http.createServer(async (req, res) => {
     if (method === 'apps.connections.open') return json(res, { ok: true, url: 'ws://127.0.0.1:9495/socket' })
     if (method === 'users.lookupByEmail') { const user = people[url.searchParams.get('email')]; return json(res, user ? { ok: true, user } : { ok: false, error: 'users_not_found' }) }
     if (method === 'users.info') { const user = Object.values(people).find(p => p.id === url.searchParams.get('user')); return json(res, user ? { ok: true, user } : { ok: false, error: 'user_not_found' }) }
+    if (method === 'auth.test') return json(res, { ok: true, team_id: 'T1' })
     if (method === 'conversations.open') return json(res, { ok: true, channel: { id: 'D' + body.users } })
     if (slow && body.channel === slow) await wait(4000)
     const ts = body.ts ?? `1700000000.${String(++counter).padStart(6, '0')}`
@@ -145,7 +146,7 @@ let old = await start(olderDll, 8495)
 await call(old, 'admin', 'POST', '/api/admin/license', { token: licence })
 await old.stop(); old = await start(olderDll, 8495)
 for (const name of ['alice', 'bob', 'carol', 'dave', 'vera', 'erin']) {
-  await call(old, name, 'GET', '/api/projects'); people[at(name)] = { id: 'U' + name.toUpperCase(), profile: { email: at(name) } }
+  await call(old, name, 'GET', '/api/projects'); people[at(name)] = { id: 'U' + name.toUpperCase(), team_id: 'T1', profile: { email: at(name) } }
 }
 sql(`INSERT INTO sessions (id, owner, title, mode, claude_session_id, agent_session_id, callback_token) VALUES ('s1','alice','Fix the shop','Interactive','c1','c1','${callback}');
 UPDATE app_users SET telegram_chat_id='22' WHERE owner='carol'; UPDATE app_users SET slack_channel='CPUBLIC' WHERE owner='bob'`)

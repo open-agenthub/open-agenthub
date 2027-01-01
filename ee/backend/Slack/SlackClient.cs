@@ -187,12 +187,26 @@ public sealed class SlackClient : ISlackUserEmails
         catch (Exception ex) { _log.LogWarning(ex, "Slack DM resolution by e-mail failed"); return null; }
     }
 
-    /// <summary>The bot's direct conversation with a person, or null.</summary>
-    public async Task<string?> OpenImAsync(string userId, CancellationToken ct)
+    // Slack counts these calls for the whole workspace, and an event of a session with many people makes one for each.
+    private async Task<HttpResponseMessage> AskAsync(Func<HttpClient, Task<HttpResponseMessage>> ask, bool wait, CancellationToken ct)
+    {
+        while (true)
+        {
+            var resp = await ask(Client(_opts.BotToken));
+            if (!wait || resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests) return resp;
+            var after = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
+            resp.Dispose();
+            await Task.Delay(after < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : after, ct);
+        }
+    }
+
+    /// <summary>The bot's direct conversation with a person, or null. With <paramref name="wait"/> a refusal for too
+    /// many calls is repeated when Slack says so, until <paramref name="ct"/> ends.</summary>
+    public async Task<string?> OpenImAsync(string userId, CancellationToken ct, bool wait = false)
     {
         try
         {
-            using var resp = await Client(_opts.BotToken).PostAsJsonAsync("https://slack.com/api/conversations.open", new { users = userId }, ct);
+            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/conversations.open", new { users = userId }, ct), wait, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             return doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()
                 ? doc.RootElement.GetProperty("channel").GetProperty("id").GetString() : null;
@@ -200,15 +214,31 @@ public sealed class SlackClient : ISlackUserEmails
         catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Slack conversations.open error"); return null; }
     }
 
+    private string? _team;
+
+    // The workspace the bot is installed in. It belongs to the token, so one answer is enough.
+    private async Task<string?> OwnTeamAsync(bool wait, CancellationToken ct)
+    {
+        if (_team is { } known) return known;
+        using var resp = await AskAsync(c => c.PostAsync("https://slack.com/api/auth.test", null, ct), wait, ct);
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        var root = doc.RootElement;
+        if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean() && root.TryGetProperty("team_id", out var id) && id.GetString() is { Length: > 0 } team)
+            return _team = team;
+        _log.LogWarning("Slack auth.test did not name the workspace: {Err}", root.TryGetProperty("error", out var e) ? e.GetString() : "no team_id");
+        return null;
+    }
+
     /// <summary>
     /// The active person with exactly this address. Slack may answer with somebody it does not vouch for: a bot, a
     /// deactivated account, an address not confirmed there, or a member of a foreign workspace.
+    /// <paramref name="wait"/> as for <see cref="OpenImAsync"/>.
     /// </summary>
-    public async Task<SlackPerson> FindPersonAsync(string email, CancellationToken ct)
+    public async Task<SlackPerson> FindPersonAsync(string email, bool wait, CancellationToken ct)
     {
         try
         {
-            using var resp = await Client(_opts.BotToken).GetAsync($"https://slack.com/api/users.lookupByEmail?email={Uri.EscapeDataString(email)}", ct);
+            using var resp = await AskAsync(c => c.GetAsync($"https://slack.com/api/users.lookupByEmail?email={Uri.EscapeDataString(email)}", ct), wait, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
@@ -223,8 +253,15 @@ public sealed class SlackClient : ISlackUserEmails
                 flag.ValueKind == (value ? JsonValueKind.True : JsonValueKind.False);
             var same = user.TryGetProperty("profile", out var profile) && profile.TryGetProperty("email", out var found) &&
                 string.Equals(found.GetString(), email, StringComparison.OrdinalIgnoreCase);
-            return new(same && !Is("deleted", true) && !Is("is_bot", true) && !Is("is_stranger", true) && !Is("is_email_confirmed", false)
-                ? user.GetProperty("id").GetString() : null);
+            if (!same || Is("deleted", true) || Is("is_bot", true) || Is("is_email_confirmed", false)) return new(null);
+            // Without is_stranger somebody can still be from another workspace, through a shared channel. So the
+            // membership has to be stated, and missing fields count as "no".
+            if (await OwnTeamAsync(wait, ct) is not { } team) return new(null, Failed: true);
+            var member = user.TryGetProperty("team_id", out var of) && of.GetString() == team ||
+                user.TryGetProperty("enterprise_user", out var org) && org.ValueKind == JsonValueKind.Object &&
+                org.TryGetProperty("teams", out var teams) && teams.ValueKind == JsonValueKind.Array &&
+                teams.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && t.GetString() == team);
+            return member && !Is("is_stranger", true) ? new(user.GetProperty("id").GetString()) : new(null, Outside: true);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -270,5 +307,6 @@ public sealed class SlackClient : ISlackUserEmails
     }
 }
 
-/// <summary>Id is null when Slack has no such person, or, with Failed, did not answer.</summary>
-public sealed record SlackPerson(string? Id, bool Failed = false);
+/// <summary>Id is null when Slack has no such person, did not answer (Failed), or does not state that they belong to
+/// the bot's workspace (Outside).</summary>
+public sealed record SlackPerson(string? Id, bool Failed = false, bool Outside = false);

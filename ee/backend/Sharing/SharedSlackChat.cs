@@ -35,10 +35,10 @@ public sealed class SharedSlackChat(SlackOptions options, SlackClient slack, Use
     // The conversation between the bot and a person never changes.
     private readonly ConcurrentDictionary<string, string> _conversations = new(StringComparer.Ordinal);
 
-    private async Task<SlackPerson> PersonAsync(string address, bool again, CancellationToken ct)
+    private async Task<SlackPerson> PersonAsync(string address, bool again, bool wait, CancellationToken ct)
     {
         if (!again && _people.TryGetValue(address, out var known) && known.Until > DateTime.UtcNow) return known.Person;
-        var person = await slack.FindPersonAsync(address, ct);
+        var person = await slack.FindPersonAsync(address, wait, ct);
         if (_people.Count > 10_000) _people.Clear();
         if (person.Id is not null) _people[address] = (person, DateTime.UtcNow + Remember);
         else _people.TryRemove(address, out _);
@@ -48,12 +48,14 @@ public sealed class SharedSlackChat(SlackOptions options, SlackClient slack, Use
     private async Task<string?> ConversationAsync(string? address, string? sender, CancellationToken ct)
     {
         if (address is null) return null;
-        var person = await PersonAsync(address, sender is not null, ct);
+        // A copy can wait for Slack. Whoever answers is waiting, and so are the events behind theirs.
+        var wait = sender is null;
+        var person = await PersonAsync(address, !wait, wait, ct);
         // Not the same as "no such person": whoever replied is asked to try again.
         if (person.Failed) throw new HttpRequestException("Slack did not say who has the address");
         if (person.Id is not { } id || sender is not null && sender != id) return null;
         if (_conversations.TryGetValue(id, out var known)) return known;
-        if (await slack.OpenImAsync(id, ct) is not { } conversation) return null;
+        if (await slack.OpenImAsync(id, ct, wait) is not { } conversation) return null;
         if (_conversations.Count > 10_000) _conversations.Clear();
         return _conversations[id] = conversation;
     }
@@ -94,7 +96,8 @@ public sealed class SharedSlackChat(SlackOptions options, SlackClient slack, Use
         if (await users.GetAsync(person, ct) is not { } user) return "no-address";
         if (!user.SlackEnabled) return "off";
         if (await users.GetOwnAddressProblemAsync(user, SharedChatStore.EmailsManaged(configuration), ct) is { } problem) return problem;
-        return await PersonAsync(user.Email!, false, ct) is { Id: null } missing ? missing.Failed ? "unavailable" : "unknown" : null;
+        return await PersonAsync(user.Email!, false, false, ct) is { Id: null } missing
+            ? missing.Failed ? "unavailable" : missing.Outside ? "outside" : "unknown" : null;
     }
 
     /// <summary>A button of a copy.</summary>

@@ -56,8 +56,13 @@ A Collaborator's copy in Slack is about somebody else's session, so "unknown" is
 
 - the provider confirms the address for this account, and no other account has it confirmed. Accounts where the
   provider says nothing do not count beside it, as above;
-- Slack finds an active person with exactly this address: not a bot, not deactivated, not from a foreign
-  workspace, and not an address that Slack itself reports as not confirmed.
+- Slack finds an active person with exactly this address: not a bot, not deactivated, and not an address that
+  Slack itself reports as not confirmed;
+- Slack states that this person belongs to the bot's own workspace: `team_id` is that of the bot (`auth.test`), or
+  `enterprise_user.teams` contains it. A missing field counts as "no". Rejected: `is_stranger` alone. Slack leaves it
+  out, or sends `false`, for somebody of another workspace who shares a channel. This follows Slack's documentation
+  and was not tried with a real Enterprise Grid. An installation for a whole organisation whose token names no single
+  workspace gets no copies.
 
 Otherwise nothing is sent, and Home names the reason. Rejected: send and leave a note. Nobody reads a note about a
 message that arrived.
@@ -68,6 +73,7 @@ default because only the operator can know. It changes nothing for the places ab
 
 The address, the share, the switch and the access are read from the database before every part, every edit and every
 answer, and once more in the statement that accepts the answer. Only the lookup of the person in Slack is remembered,
-for 30 seconds while sending, because Slack allows about 50 a minute. So a removed share ends the messages with the
+for 30 seconds while sending, because Slack allows about 50 a minute. When Slack refuses a lookup for that reason,
+the copy waits as long as Slack says, up to the two minutes a delivery has, and the share is read again after it. So a removed share ends the messages with the
 next part, and somebody who leaves Slack can be written to for up to 30 seconds more, in a conversation they can no
 longer open. An answer always asks Slack again.
