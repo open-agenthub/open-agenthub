@@ -114,6 +114,12 @@ export class Download {
     return pending.promise;
   }
 
+  forgetClick(frameId) {
+    if (this.clicked !== frameId || this.claimed) return;
+    this.clicked = undefined;
+    this.children.clear();
+  }
+
   async observePortal(sessionId) {
     await this.send('Page.enable', {}, sessionId);
     // Chromium can put an embedded portal in a separate process. Attach only
@@ -162,16 +168,17 @@ export class Download {
     } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
       // A frame ID survives navigation. Only the document that received the
       // click can pass it on to another frame. An attachment never commits.
-      if (this.clicked === params.frame.id && !this.claimed) {
-        this.clicked = undefined;
-        this.children.clear();
-      }
+      this.forgetClick(params.frame.id);
       this.children.delete(params.frame.id);
       this.frames.delete(params.frame.id);
       // An unrelated frame may already be gone by the time its event arrives.
       await this.observeFrame(sessionId, params.frame.id).catch(() => {});
     } else if (method === 'Page.frameDetached') {
-      this.children.delete(params.frameId);
+      // A process swap can keep the same frame through an attachment response.
+      if (params.reason !== 'swap') {
+        this.forgetClick(params.frameId);
+        this.children.delete(params.frameId);
+      }
       if (this.frames.get(params.frameId)?.sessionId === sessionId) this.frames.delete(params.frameId);
     } else if (method === 'Target.detachedFromTarget' && this.portals.delete(params.sessionId)) {
       this.targets.delete(params.sessionId);

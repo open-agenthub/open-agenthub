@@ -387,6 +387,24 @@ test('a viewer chooses an export in a portal hosted on a different site', {
   const page = browser.contexts()[0].pages()[0];
   await page.goto('http://127.0.0.1:' + server.address().port);
   const portal = page.frameLocator('iframe').first();
+  await t.test('a removed portal leaves no pending click', async () => {
+    const download = new Download({ directory: tmpdir(), startMs: 2000 });
+    download.viewer = true;
+    const done = Promise.withResolvers();
+    try {
+      await download.arm(endpoint, page, () => done.resolve('saved'), error => done.resolve(error.message));
+      await portal.getByText('Menu').click();
+      await page.evaluate(() => document.querySelector('iframe').remove());
+      await page.waitForTimeout(150);
+      await page.evaluate(() => {
+        const replacement = document.createElement('iframe');
+        replacement.src = '/export';
+        document.body.append(replacement);
+      });
+      assert.equal(await done.promise, 'download_not_started');
+    } finally { await download.close(); }
+    await page.reload();
+  });
   const other = await page.context().newPage();
   await other.goto(page.url());
   const targets = await (await fetch(endpoint + '/json/list')).json();
