@@ -433,6 +433,9 @@ internal sealed class PostgresLibraryDatabase : IAsyncDisposable
     public UserGroupStore Groups { get; }
     public UserDirectory Users { get; }
     public FakeArtifactStore Artifacts { get; }
+    /// <summary>For further stores on the same schema.</summary>
+    public IConfiguration Configuration => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = _connectionString }).Build();
 
     private PostgresLibraryDatabase(
         string baseConnectionString,

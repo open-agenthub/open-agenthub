@@ -163,6 +163,20 @@ public sealed class LibraryShareStore : ILibraryShareStore
         return ids;
     }
 
+    public async Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(
+        string itemType, CancellationToken ct = default)
+    {
+        LibraryItemTypes.Validate(itemType);
+        await using var cmd = _db.CreateCommand(
+            "SELECT item_id FROM library_shares WHERE item_type = @type AND subject_type = 'all'");
+        cmd.Parameters.AddWithValue("type", itemType);
+        var ids = new List<string>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            ids.Add(reader.GetString(0));
+        return ids;
+    }
+
     public async Task<bool> GetUserSkillPublishingAsync(CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(

@@ -23,15 +23,17 @@ public sealed class SkillsController : ControllerBase
     private readonly ILibraryShareStore _shares;
     private readonly SkillSearchService _search;
     private readonly IProjectStore _projects;
+    private readonly SkillBrowser? _browser;
 
     public SkillsController(ISkillStore store, ILibraryAccess access, ILibraryShareStore shares,
-        SkillSearchService search, IProjectStore projects)
+        SkillSearchService search, IProjectStore projects, SkillBrowser? browser = null)
     {
         _store = store;
         _access = access;
         _shares = shares;
         _search = search;
         _projects = projects;
+        _browser = browser;
     }
 
     private string Owner =>
@@ -84,12 +86,15 @@ public sealed class SkillsController : ControllerBase
     [HttpGet("{id}/versions")]
     public async Task<IActionResult> Versions(string id, CancellationToken ct)
     {
-        var record = await _access.GetSkillAsync(Owner, id, ct);
+        var owner = Owner;
+        var record = await _access.GetSkillAsync(owner, id, ct);
         if (record is null) return NotFound();
         var versions = await _store.ListVersionsAsync(id, ct);
+        var savers = _browser is null ? null
+            : await _browser.SaversAsync(owner, versions.Select(v => (record.Owner, v.CreatedBy)), ct);
         return Ok(versions
-            .Select(v => new SkillVersionInfo(
-                v.Version, v.Name, v.Description, v.CreatedBy, v.Comment, v.CreatedAt))
+            .Select(v => new SkillVersionInfo(v.Version, v.Name, v.Description, v.CreatedBy, v.Comment, v.CreatedAt,
+                savers?[(record.Owner, v.CreatedBy)]))
             .ToList());
     }
 

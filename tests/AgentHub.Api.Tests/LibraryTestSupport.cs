@@ -112,6 +112,9 @@ internal sealed class FakeLibraryShareReader : ILibraryShareReader
     public Task<IReadOnlyCollection<string>> ListAccessibleItemIdsAsync(
         string itemType, string owner, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyCollection<string>>(Ids);
+
+    public Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyCollection<string>>([]);
 }
 
 internal sealed class InMemoryMcpServerStore : IMcpServerStore
@@ -332,6 +335,14 @@ internal sealed class InMemorySkillStore : ISkillStore
         Task.FromResult<IReadOnlyList<SkillVersionRecord>>(
             _versions.GetValueOrDefault(id, []).OrderByDescending(v => v.Version).ToList());
 
+    public Task<IReadOnlyList<SkillHeadSave>> ListHeadSavesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SkillHeadSave>>(ids.Select(id => (Id: id, Head: _versions[id][^1]))
+            .Select(h => new SkillHeadSave(h.Id, h.Head.CreatedBy, h.Head.Comment, _files[(h.Id, h.Head.Version)].Count)).ToList());
+
+    public Task<IReadOnlyList<SkillSave>> ListSavesAsync(string savedBy, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SkillSave>>(_versions.SelectMany(v => v.Value.Where(s => s.CreatedBy == savedBy)
+            .Select(s => new SkillSave(v.Key, s.Version))).ToList());
+
     public Task<string?> GetVersionContentAsync(string id, int version, CancellationToken ct = default) =>
         Task.FromResult(_contents.GetValueOrDefault((id, version)));
 
@@ -463,6 +474,9 @@ internal sealed class InMemoryLibraryShareStore : ILibraryShareStore
         }
         return Task.FromResult<IReadOnlyCollection<string>>(ids);
     }
+
+    public Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyCollection<string>>(_shares.Where(s => s.Key.Item1 == itemType && s.Value.Item1).Select(s => s.Key.Item2).ToList());
 
     public Task<bool> GetUserSkillPublishingAsync(CancellationToken ct = default) =>
         Task.FromResult(UserSkillPublishing);

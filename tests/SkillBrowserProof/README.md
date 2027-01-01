@@ -17,3 +17,15 @@ node sheet.mjs <pictures> <sheets> name:columns:height=b-open-1440-light,b-open-
 
 `pictures.mjs` also checks each picture: targets of 24 px (1440) and 44 px (390), no sideways scrolling, no page
 error, and that markup inside a skill stays text.
+
+## The routes behind the page
+
+`http.mjs` starts the real backend without a cluster, saves skills through the API, then adds 3000 more in the database
+and prints how long each answer takes. Give it an empty database.
+
+```bash
+PSQL="psql -h 127.0.0.1 -p 54329 -U postgres -d skills" node http.mjs <AgentHub.Api.dll> "Host=127.0.0.1;Port=54329;Username=postgres;Database=skills" <work folder>
+```
+
+Every request is the user of the insecure development mode, so this does not prove what other people see. The two-user
+rules are in `SkillBrowserPostgresTests`.

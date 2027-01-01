@@ -22,6 +22,9 @@ public interface ILibraryShareReader
 {
     Task<IReadOnlyCollection<string>> ListAccessibleItemIdsAsync(
         string itemType, string owner, CancellationToken ct = default);
+
+    /// <summary>Items shared with everyone, not only with this person or a group.</summary>
+    Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default);
 }
 
 /// <summary>No-op share reader used when EE sharing is not wired.</summary>
@@ -29,5 +32,8 @@ public sealed class EmptyLibraryShareReader : ILibraryShareReader
 {
     public Task<IReadOnlyCollection<string>> ListAccessibleItemIdsAsync(
         string itemType, string owner, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyCollection<string>>([]);
+
+    public Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyCollection<string>>([]);
 }

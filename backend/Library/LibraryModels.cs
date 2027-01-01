@@ -137,7 +137,9 @@ public sealed record SkillVersionInfo(
     string Description,
     string CreatedBy,
     string Comment,
-    DateTime CreatedAt);
+    DateTime CreatedAt,
+    // CreatedBy as the reader may see it; the stored value names sessions by id only.
+    SkillSaver? SavedBy = null);
 
 /// <summary>One search result; the score mixes full-text rank and — when an
 /// embedding provider is configured — vector similarity.</summary>
