@@ -25,6 +25,10 @@ public interface ILibraryShareReader
 
     /// <summary>Items shared with everyone, not only with this person or a group.</summary>
     Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default);
+
+    /// <summary>The version of a skill that was current when it was shared with this user, by name, through
+    /// a group or with everyone; the oldest when several apply. Null when no start is known.</summary>
+    Task<int?> SkillSharedSinceVersionAsync(string skillId, string owner, CancellationToken ct = default);
 }
 
 /// <summary>No-op share reader used when EE sharing is not wired.</summary>
@@ -36,4 +40,7 @@ public sealed class EmptyLibraryShareReader : ILibraryShareReader
 
     public Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyCollection<string>>([]);
+
+    public Task<int?> SkillSharedSinceVersionAsync(string skillId, string owner, CancellationToken ct = default) =>
+        Task.FromResult<int?>(null);
 }

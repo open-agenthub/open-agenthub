@@ -83,12 +83,13 @@ public class SkillBrowserPostgresTests
         await using var rig = await Rig.CreateAsync();
         await rig.SessionAsync("s1", "alice", "Two invoices");
         var id = await rig.SaveAsync("alice", "checkout");
+        await rig.ShareAsync(id, users: ["bob"]);
         foreach (var by in new[] { "session:s1", "session:deleted", "carol" })
             await rig.Db.Skills.UpdateAsync("alice", id, new("checkout", "d", "# " + by, SavedBy: by));
-        await rig.ShareAsync(id, users: ["bob"]);
 
         Assert.Equal([new("person"), new("session"), new("session", "Two invoices", "s1"), new("you")], await rig.VersionSaversAsync("alice", id));
         var bob = await rig.VersionSaversAsync("bob", id);
+        Assert.Equal(4, bob.Count);
         Assert.Equal(new SkillSaver("person"), bob[0]);
         Assert.All(bob.Where(s => s.Kind == "session"), s => Assert.Equal(new SkillSaver("session"), s));
         Assert.All(bob.Where(s => s.Name is not null), s => Assert.Equal("alice", s.Name));

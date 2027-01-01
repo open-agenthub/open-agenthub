@@ -18,6 +18,13 @@ public interface ILibraryAccess
     Task<SkillRecord?> GetSkillAsync(string owner, string id, CancellationToken ct = default);
 
     /// <summary>
+    /// The oldest version of an accessible skill this user may read: 1 for the owner, and for people it is
+    /// shared with the version that was current when the sharing began. Everything that lists or returns a
+    /// version other than the newest has to ask this (docs/skill-version-sharing.md).
+    /// </summary>
+    Task<int> OldestReadableVersionAsync(string owner, SkillRecord skill, CancellationToken ct = default);
+
+    /// <summary>
     /// Resolves saved MCP servers for a session. With <paramref name="strict"/> the
     /// call throws when an id is unknown or inaccessible (create/update validation);
     /// otherwise inaccessible ids are silently dropped (spawn time, e.g. after a
@@ -126,6 +133,14 @@ public sealed class LibraryAccessService : ILibraryAccess
         var sharedIds = await SharedIdsAsync(LibraryItemTypes.Skill, owner, ct);
         return sharedIds.Contains(id) ? record : null;
     }
+
+    // Without a known start only the newest version is left: too little is a question to the owner, too
+    // much cannot be taken back.
+    public async Task<int> OldestReadableVersionAsync(
+        string owner, SkillRecord skill, CancellationToken ct = default) =>
+        skill.Owner == owner
+            ? 1
+            : await _shares.SkillSharedSinceVersionAsync(skill.Id, owner, ct) ?? skill.Version;
 
     public async Task<IReadOnlyList<McpServerRecord>> ResolveMcpServersAsync(
         string owner, IReadOnlyCollection<string> ids, bool strict, CancellationToken ct = default)
