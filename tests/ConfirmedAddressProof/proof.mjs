@@ -96,10 +96,16 @@ await run(dll, async () => {
 })
 if (olderDll) await run(olderDll, async () => {
   await call('silent', { email: at('silent') }, 'GET', '/api/projects'); await call('late', { email: at('late') }, 'GET', '/api/projects')
+  await call('text-yes', { email: at('moved'), email_verified: true }, 'GET', '/api/projects'); await call('capital-no', { email: at('moved-too') }, 'GET', '/api/projects')
   same('an older hub on the changed table', (await call('admin', {}, 'GET', '/api/admin/overview')).json.users.some(u => u.owner === 'late'), true)
 })
 // A hub stores an address at most every five minutes, so the next token needs a restart.
 await run(dll, async () => {
+  if (olderDll) {
+    const left = await states()
+    same('addresses changed by the older hub', [left['text-yes'], left['capital-no']], [null, null])
+    await signIn('text-yes', { email: at('moved') }); same('and after a sign-in without the claim', (await states())['text-yes'], null)
+  }
   await signIn('no', { email: at('no') }); await signIn('text-no', {}); await signIn('yes', { email: at('new') }); await signIn('silent', { email: at('silent'), email_verified: true })
   const now = await states()
   same('same address, claim missing', now.no, false); same('token without an address', now['text-no'], false)

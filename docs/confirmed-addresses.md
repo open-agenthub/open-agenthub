@@ -17,6 +17,8 @@ Boolean and string are both read, because providers send either.
 - A new address starts with what its own token says.
 - The same address without the claim keeps its state. A token of another client at the same provider may
   lack the claim, and must not turn "not confirmed" into "unknown".
+- The address the state belongs to is stored beside it, and a state for another address counts as unknown.
+  During a rolling update an older hub changes the address without knowing about the state.
 - A token without an address changes nothing. Tokens of the MCP sign-in never carry one, so clearing the
   address there would remove it for everybody who uses MCP. The cost: an address the provider no longer
   sends stays until a token brings another one.

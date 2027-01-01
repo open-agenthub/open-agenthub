@@ -4,6 +4,7 @@ using AgentHub.Api.Auth;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Ee.Slack;
 using AgentHub.Api.Persistence;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -60,6 +61,73 @@ public class ConfirmedAddressTests
         await users.RecordLoginAsync("person", "new@example.com", null);
         Assert.Null(await State());
         Assert.Null(Assert.Single(await users.ListAsync()).EmailVerified);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStateDoesNotMoveToAnAddressAnOlderHubWrote(bool state)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var users = new UserDirectory(database.Configuration);
+        async Task<bool?> State() => (await users.GetAsync("person"))!.EmailVerified;
+        await users.RecordLoginAsync("person", Address, null, state);
+        await OlderHubAsync(database, "person", "second@example.com");
+
+        // Before any new sign-in, on every way to read it.
+        Assert.Null(await State());
+        Assert.Null(Assert.Single(await users.ListAsync()).EmailVerified);
+        Assert.Null(Assert.Single(await users.SearchAsync("person", 10)).EmailVerified);
+        Assert.Null(Assert.Single(await users.FindShareRecipientsAsync("owner", "second@example.com", true)).EmailVerified);
+        Assert.Equal("person", (await users.GetUniqueByEmailAsync("second@example.com"))!.Owner);
+
+        await users.RecordLoginAsync("person", null, null);
+        Assert.Null(await State());
+        await users.RecordLoginAsync("person", "second@example.com", null);
+        Assert.Null(await State());
+
+        // The same state again, now said about the new address.
+        await users.RecordLoginAsync("person", "Second@example.com", null, state);
+        Assert.Equal(state, await State());
+        await OlderHubAsync(database, "person", "third@example.com");
+        await users.RecordLoginAsync("person", "third@example.com", null, !state);
+        Assert.Equal(!state, await State());
+
+        // An older hub that repeats the address leaves its state alone.
+        await OlderHubAsync(database, "person", "third@example.com");
+        Assert.Equal(!state, await State());
+    }
+
+    [PostgreSqlFact]
+    public async Task AStaleConfirmationDoesNotWin()
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        var users = new UserDirectory(database.Configuration);
+        await users.RecordLoginAsync("moved", "before@example.com", null, true);
+        await OlderHubAsync(database, "moved", Address);
+        await users.RecordLoginAsync("silent", Address, null);
+        Assert.Null(await users.GetUniqueByEmailAsync(Address));
+        Assert.Equal(2, (await users.FindShareRecipientsAsync("owner", Address, true)).Count);
+        await users.RecordLoginAsync("confirmed", Address, null, true);
+        Assert.Equal("confirmed", (await users.GetUniqueByEmailAsync(Address))!.Owner);
+    }
+
+    /// <summary>The statement of 1.48.0, word for word: it does not know the state.</summary>
+    private static async Task OlderHubAsync(PostgresSharingDatabase database, string owner, string email)
+    {
+        await using var source = Npgsql.NpgsqlDataSource.Create(database.Configuration.GetConnectionString("Postgres")!);
+        await using var command = source.CreateCommand("""
+            INSERT INTO app_users (owner, email, display_name)
+            VALUES (@o, @e, @d)
+            ON CONFLICT (owner) DO UPDATE SET
+                email = COALESCE(EXCLUDED.email, app_users.email),
+                display_name = COALESCE(EXCLUDED.display_name, app_users.display_name),
+                updated_at = now();
+            """);
+        command.Parameters.AddWithValue("o", owner);
+        command.Parameters.AddWithValue("e", email);
+        command.Parameters.AddWithValue("d", DBNull.Value);
+        await command.ExecuteNonQueryAsync();
     }
 
     [PostgreSqlFact]

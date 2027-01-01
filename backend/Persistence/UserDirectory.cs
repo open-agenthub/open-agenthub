@@ -59,9 +59,17 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS usage_limit_usd DOUBLE PRECISION;
             -- What the sign-in provider says about the address; NULL = it says nothing.
             ALTER TABLE app_users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN;
+            -- The address, in lower case, that email_verified is about. See VerifiedSql.
+            ALTER TABLE app_users ADD COLUMN IF NOT EXISTS email_verified_for TEXT;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(UserDirectory), ddl, ct);
     }
+
+    /// <summary>
+    /// The state of the address in the row; never read email_verified alone. During a rolling update an
+    /// older hub changes email without touching the state, which would then count for the new address.
+    /// </summary>
+    private const string VerifiedSql = "(CASE WHEN email_verified_for = lower(email) THEN email_verified END)";
 
     public async Task<IReadOnlyList<AppUser>> FindShareRecipientsAsync(string caller, string query,
         bool suggestions, CancellationToken ct = default)
@@ -70,9 +78,9 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         await using var cmd = _db.CreateCommand($"""
             SELECT {AppUserColumns} FROM app_users
             WHERE owner <> @caller AND (
-                owner = @query OR (lower(email) = lower(@query) AND email_verified IS NOT FALSE
-                    AND (email_verified OR NOT EXISTS (SELECT 1 FROM app_users c
-                        WHERE lower(c.email) = lower(@query) AND c.email_verified)))
+                owner = @query OR (lower(email) = lower(@query) AND {VerifiedSql} IS NOT FALSE
+                    AND ({VerifiedSql} OR NOT EXISTS (SELECT 1 FROM app_users
+                        WHERE lower(email) = lower(@query) AND {VerifiedSql})))
                 OR (@suggestions AND (lower(left(owner, length(@query))) = lower(@query)
                     OR lower(left(display_name, length(@query))) = lower(@query))))
             ORDER BY CASE WHEN owner = @query THEN 0 ELSE 1 END, owner
@@ -97,8 +105,8 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     /// </summary>
     public async Task<IReadOnlyList<AdminUser>> SearchAsync(string query, int limit, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("""
-            SELECT owner, email, display_name, licensed, first_seen, updated_at, email_verified FROM app_users
+        await using var cmd = _db.CreateCommand($"""
+            SELECT owner, email, display_name, licensed, first_seen, updated_at, {VerifiedSql} FROM app_users
             WHERE @q = '' OR strpos(lower(owner), @q) > 0
                OR strpos(lower(coalesce(display_name, '')), @q) > 0
                OR strpos(lower(coalesce(email, '')), @q) > 0
@@ -121,7 +129,7 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     public async Task<IReadOnlyList<AdminUser>> ListAsync(CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "SELECT owner, email, display_name, licensed, first_seen, updated_at, email_verified FROM app_users ORDER BY updated_at DESC");
+            $"SELECT owner, email, display_name, licensed, first_seen, updated_at, {VerifiedSql} FROM app_users ORDER BY updated_at DESC");
         await using var r = await cmd.ExecuteReaderAsync(ct);
         var list = new List<AdminUser>();
         while (await r.ReadAsync(ct))
@@ -191,15 +199,16 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
         bool? emailVerified = null, CancellationToken ct = default)
     {
         const string sql = """
-            INSERT INTO app_users (owner, email, display_name, email_verified)
-            VALUES (@o, @e, @d, @v)
+            INSERT INTO app_users (owner, email, display_name, email_verified, email_verified_for)
+            VALUES (@o, @e, @d, @v, lower(@e::text))
             ON CONFLICT (owner) DO UPDATE SET
                 email = COALESCE(EXCLUDED.email, app_users.email),
                 email_verified = CASE
                     WHEN EXCLUDED.email IS NULL THEN app_users.email_verified
-                    WHEN EXCLUDED.email_verified IS NULL AND lower(EXCLUDED.email) = lower(app_users.email)
+                    WHEN EXCLUDED.email_verified IS NULL AND EXCLUDED.email_verified_for = app_users.email_verified_for
                         THEN app_users.email_verified
                     ELSE EXCLUDED.email_verified END,
+                email_verified_for = COALESCE(EXCLUDED.email_verified_for, app_users.email_verified_for),
                 display_name = COALESCE(EXCLUDED.display_name, app_users.display_name),
                 updated_at = now();
             """;
@@ -216,7 +225,7 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     // Shared column list + row mapping for all single-user lookups.
     private const string AppUserColumns =
         "owner, email, display_name, slack_enabled, slack_channel, " +
-        "telegram_chat_id, telegram_forum, telegram_enabled, signal_number, signal_verified, signal_enabled, email_verified";
+        "telegram_chat_id, telegram_forum, telegram_enabled, signal_number, signal_verified, signal_enabled, " + VerifiedSql;
 
     private static AppUser ReadAppUser(NpgsqlDataReader r) => new(
         r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
@@ -256,8 +265,8 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     public async Task<AppUser?> GetUniqueByEmailAsync(string email, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            $"SELECT {AppUserColumns} FROM app_users WHERE lower(email) = lower(@e) AND email_verified IS NOT FALSE " +
-            "ORDER BY (email_verified IS TRUE) DESC LIMIT 2");
+            $"SELECT {AppUserColumns} FROM app_users WHERE lower(email) = lower(@e) AND {VerifiedSql} IS NOT FALSE " +
+            $"ORDER BY ({VerifiedSql} IS TRUE) DESC LIMIT 2");
         cmd.Parameters.AddWithValue("e", email);
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
