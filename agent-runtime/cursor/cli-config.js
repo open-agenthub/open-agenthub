@@ -52,6 +52,8 @@ function writeCliConfig(policy = {}) {
   // version, permissions.allow/deny, approvalMode (top-level), sandbox.mode.
   return JSON.stringify({
     version: 1,
+    // No updates, also for an `agent` that somebody types in the shell: the CLI installs them into the home folder.
+    channel: 'static',
     editor: { vimMode: false },
     approvalMode: 'allowlist',
     permissions: { allow, deny: [] },

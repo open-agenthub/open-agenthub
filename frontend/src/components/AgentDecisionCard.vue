@@ -4,6 +4,7 @@ import {
   accountLimitLabel, accountOptionLabel, accountsFor, agentOptions, authOptions, credentialReadiness, customEndpointProtocol,
   defaultAccountId, isAccountExhausted, needsOpenClawApiKeySource, openClawApiKeySourceOptions, supportsCustomEndpoint
 } from '../lib/agent.js'
+import { isRefusedToken } from '../lib/setup-token.js'
 import { supportsModelChoice } from '../lib/model-catalog.js'
 import ModelPicker from './ModelPicker.vue'
 
@@ -105,6 +106,7 @@ function chooseAgent(agent) {
       <select data-account-select :value="credentialId" aria-label="Provider account"
         @change="$emit('account-chosen'); $emit('update:credentialId', $event.target.value)">
         <option v-for="account in providerAccounts" :key="account.id" :value="account.id" :data-account-option="account.id"
+          :disabled="isRefusedToken(account) && account.id !== credentialId"
           :data-account-exhausted="isAccountExhausted(account) ? 'true' : null">
           {{ accountOptionLabel(account) }}{{ account.isDefault ? ' (default)' : '' }}{{ isAccountExhausted(account) ? ` (${accountLimitLabel(account)})` : '' }}
         </option>

@@ -6,12 +6,12 @@ A session cannot update its own agent CLI. `AgentPodSpecFactory` gives every non
 session `ReadOnlyRootFilesystem = true` and runs it as uid 1000, while the CLIs live in
 `/usr/local/lib/node_modules`. A self-update would have to write there, so it fails by
 construction — not for want of a permission that could be granted, but because the
-read-only root filesystem is the point.
+read-only root filesystem is the point. Cursor is the exception: its updater installs into `~/.local`, which a session can write to (see below).
 
 Self-update prompts are unsafe in a managed PTY: the Workspace can hide the terminal picker,
 then the Enter that submits a message confirms an update and ends the agent process. Disable
 the CLI's updater rather than relying on the read-only filesystem to make installation fail.
-The nightly image rollout remains the update mechanism; explicit user-run update commands
+A new image remains the update mechanism; explicit user-run update commands
 are outside this automatic-startup policy.
 
 ## Disabling in-session updates
@@ -22,7 +22,7 @@ Verified against the shipped packages on 2026-10-17:
 |---|---|---|
 | Codex | 0.160.0; smoke re-run on 0.165.0 (2026-10-29) | `check_for_update_on_startup = false` in read-only `/etc/codex/requirements.toml` |
 | Claude Code | 2.1.287 | Entry point exports `DISABLE_AUTOUPDATER=1` |
-| Cursor | 2026.10.16-e3cb207 (installer's current unpinned build) | Driver passes `--disable-auto-update` before the prompt in interactive, resumed and unattended commands |
+| Cursor | 2026.12.29-c9d2c23 | `channel: "static"` in the CLI's configuration, for every start; the driver also passes `--disable-auto-update` |
 | OpenClaw | 2026.7.1-2 | Entry point exports `OPENCLAW_NO_AUTO_UPDATE=1`; after restore, `update-policy.js` writes `update.checkOnStart=false` and `update.auto.enabled=false` |
 | OpenCode | 1.18.35 | Existing `OPENCODE_DISABLE_AUTOUPDATE=1` and managed `autoupdate:false` retained |
 
@@ -59,13 +59,12 @@ The fixture kills its owned process groups and removes its home and certificates
 after common startup so restored preferences cannot enable background installation.
 This does not prohibit an explicitly requested `claude update`.
 
-**Cursor:** the downloaded bundle declares the hidden `--disable-auto-update` option and
-passes it to the startup code that otherwise schedules a background update after two
-seconds. A config key was rejected because the inspected code gates this on the parsed
-option. The real CLI accepts the option and prints its version; driver tests cover option
-ordering and the login wrapper. Since the installer is unpinned, each image smoke must
-continue checking flag compatibility. This covers AgentHub's launched CLI, not a separate
-`agent` command somebody starts manually from the shell.
+**Cursor:** two seconds after its interface starts, the CLI asks for its newest version and installs it into
+`~/.local/share/cursor-agent`, with links in `~/.local/bin`. So the read-only root does not stop it. Measured with 2026.10.22 and a stand-in
+service: an `agent` typed by hand installed 2026.12.29, about 500 MB, into the home folder. The agent itself was not affected, because the
+driver passes the hidden option `--disable-auto-update`. `channel: "static"` in `cli-config.json`, which the entrypoint writes at every start, turns the
+updater off for both, and `agent update` then says that it skips the check. `tests/CursorUpdateProof` repeats this. *Rejected: only the option*, because
+it does not reach a CLI that somebody starts in the shell.
 
 **OpenClaw:** the shipped `dist/update-startup-*.js` has independent hint and auto-install
 gates: `update.checkOnStart` and `update.auto.enabled` plus `OPENCLAW_NO_AUTO_UPDATE`.
@@ -98,17 +97,29 @@ RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
 The `ENV` makes the shipped version visible from inside a running session, which is what
 an update notification in the UI would compare against.
 
-**Cursor is the exception — it has no pin.** `https://cursor.com/install` offers no
-version selector and always installs the newest build, so the image cannot choose a
-version. It used to assert an expected one, which turned "not reproducible" into "build
-broken" on every Cursor release and blocked the entire image set twice. The image now
-records what it got in `/usr/local/share/cursor-agent/INSTALLED_VERSION`, and
-`cursor/entrypoint.sh` exports it as `CURSOR_AGENT_VERSION` so a running session can still
-report its version. Cursor is current by construction; nothing needs bumping.
+**Cursor** is not an npm package. Its installer script always takes the newest build, but the address it downloads from holds the version, so the
+Dockerfile fetches that package itself and checks it against a checksum for each architecture.
+
+- *The checksums stand in the Dockerfile* because Cursor publishes them for recent builds only. They are taken from Cursor's own server, so they
+  show that a build is still the one we tested, not that it was good on the first day.
+- *Old builds stay available so far:* on 2027-01-01 all four older builds named in this repository, back to 2026-07-23, could be downloaded for both
+  architectures. Cursor promises nothing. If one disappears, the image build stops with an HTTP error, and published images keep working. The way out is a
+  newer version. *Rejected for now: a mirror of our own*, which would have to be kept and licensed.
+- *Not known:* whether Cursor's service refuses an old CLI at some point.
+
+Before raising `CURSOR_AGENT_VERSION`, take the three lines from `agent-runtime/cursor/latest.sh` and run with the new CLI:
+
+1. `tests/CursorUpdateProof`: it does not update itself.
+2. `tests/CursorToolsProof`: our built-in MCP servers are found and ready.
+3. `tests/CursorProjectMcpProof`: a project's MCP file is read as `cursor/project-mcp.js` expects.
+4. With an account, if somebody has one at hand: sign in, one answer, resume, and the list of models. Say in the pull request if that was not done.
+
+**OpenClaw, OpenCode and Cursor are held back:** the nightly job looks for newer versions of them but does not apply them. It keeps one open issue,
+"Newer agent CLI versions to check by hand", with what is newer, and closes it when everything is in use. *Rejected: only a line in the pull request
+of the other agents*, as before. On most nights there is none, and the line was lost without a word.
 
 **OpenClaw is deliberately held back.** `sync-auth-profiles.js` reads the agent's
 auth-profile store directly, and its layout is documented per version in the Dockerfile.
-The nightly job reports a new OpenClaw release but does not rewrite the pin.
 
 ### OpenClaw dependency pins (#727)
 

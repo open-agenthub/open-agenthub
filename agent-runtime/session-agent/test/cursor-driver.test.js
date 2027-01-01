@@ -228,13 +228,12 @@ test('Cursor image installs agent CLI and preserves custom-image injection paths
   assert.match(dockerfile, /COPY cursor\s+\/opt\/session-agent\/cursor/);
   assert.match(dockerfile, /COPY cursor\/entrypoint\.sh\s+\/usr\/local\/bin\/entrypoint\.sh/);
   assert.match(dockerfile, /\/opt\/session-agent\/cursor\/login\.sh/);
-  assert.ok(dockerfile.includes('curl https://cursor.com/install -fsS | bash'));
-  // The installer only ever serves latest, so the image records the version it got
-  // instead of asserting an expected one — a pin assertion here broke the build on
-  // every Cursor release. The entrypoint re-exports the recorded value.
-  assert.match(dockerfile, /echo "\$AGENT_VER" > \/usr\/local\/share\/cursor-agent\/INSTALLED_VERSION/);
-  assert.match(dockerfile, /agent --version 2>&1 \| grep -Fq "\$AGENT_VER"/);
-  assert.doesNotMatch(dockerfile, /ARG CURSOR_AGENT_VERSION=/);
+  // A fixed build with its checksum for each architecture, never the newest one of the day.
+  assert.doesNotMatch(dockerfile, /cursor\.com\/install[^\n]*\| *bash/);
+  assert.match(dockerfile, /^ARG CURSOR_AGENT_VERSION=\d{4}\.\d{2}\.\d{2}-[0-9a-f]+$/m);
+  for (const arch of ['AMD64', 'ARM64']) assert.match(dockerfile, new RegExp(`^ARG CURSOR_AGENT_SHA256_${arch}=[0-9a-f]{64}$`, 'm'));
+  assert.match(dockerfile, /sha256sum -c -/);
+  assert.match(dockerfile, /agent --version 2>&1 \| grep -Fxq "\$CURSOR_AGENT_VERSION"/);
   assert.match(dockerfile, /test -x \/usr\/local\/bin\/node/);
   assert.match(dockerfile, /test -x \/usr\/local\/bin\/agent/);
   assert.doesNotMatch(dockerfile, /@anthropic-ai|@openai\/codex|COPY claude|COPY codex/);
