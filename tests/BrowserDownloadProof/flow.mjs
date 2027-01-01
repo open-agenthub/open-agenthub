@@ -3,7 +3,7 @@ import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { createServer } from 'node:http'
-import { mkdtemp, cp, symlink, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, cp, symlink, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { BrowserSupervisor } from '../../browser-runtime/supervisor.mjs'
@@ -29,7 +29,8 @@ try {
   const portal = createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('content-type', 'text/html')
-      res.write(`<a download="invoice.pdf" href="data:application/pdf,%25PDF-1.6%0AData%0A%25%25EOF">Data</a>
+      res.write(`<button onclick="picker.click()">Choose</button><input id="picker" hidden multiple type="file">
+        <a download="invoice.pdf" href="data:application/pdf,%25PDF-1.6%0AData%0A%25%25EOF">Data</a>
         <a download="invoice.pdf" id="object">Blob</a>
         <script>document.getElementById('object').href=URL.createObjectURL(
           new Blob(['%PDF-1.6\\nBlob\\n%%EOF'],{type:'application/pdf'}))</script>`)
@@ -65,7 +66,7 @@ try {
   cleanup.push(() => client.close())
   await client.connect(new StdioClientTransport({command: process.execPath, args:[join(root, 'browser/server.mjs')],
     env: { AGENTHUB_CALLBACK_URL: api + '/internal/sessions/demo', AGENTHUB_CALLBACK_TOKEN:'fixture-agent',
-      AGENTHUB_FILE_ROOT: join(root,'files-root'), AGENTHUB_SESSION_ID: 'demo' }
+      AGENTHUB_WORKDIR: root, AGENTHUB_FILE_ROOT: join(root,'files-root'), AGENTHUB_SESSION_ID: 'demo' }
   }))
   const call = async (name, args = {}) => {
     const reply = await client.callTool({ name, arguments: args })
@@ -73,6 +74,7 @@ try {
     assert.ok(!reply.isError, name + ' ' + value.error)
     return value
   }
+  let invoice
   const paths = new Set()
   for (const [label, method] of [['Invoice','GET'], ['Build','POST'], ['Blob','Blob'], ['Data','Data']]) {
     await call('browser_navigate', {url:'http://127.0.0.1:' + portal.address().port})
@@ -87,6 +89,7 @@ try {
     assert.equal(result.state, 'complete', JSON.stringify(result))
     assert.equal(result.name, 'invoice.pdf')
     assert.equal(await readFile(result.localPath, 'utf8'), '%PDF-1.6\n' + method + '\n%%EOF')
+    invoice = result.fileId
     paths.add(result.localPath)
     console.log(method, 'saved in', Date.now() - start, 'ms')
   }
@@ -114,6 +117,35 @@ try {
   console.log('The configured 1024-byte limit refused 1025 bytes')
   assert.equal(paths.size, 4)
   assert.equal((await call('browser_download_status')).downloads.length, 7)
+  const workspace = join(root, 'sample-private.csv')
+  const headers = { 'X-Fixture-User': 'alice', 'Content-Type': 'application/json' }
+  const cards = api + '/api/browser-uploads'
+  const portalPage = supervisor.context.pages().find(tab => tab.url().startsWith('http://127.0.0.1:'))
+  const choose = (await call('browser_snapshot')).elements.find(item => item.name === 'Choose')
+  for (const expected of ['declined', 'changed', 'uploaded']) {
+    await writeFile(workspace, 'one,two')
+    const result = call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }, { path: workspace }] })
+    let card
+    for (let attempt = 0; attempt < 50 && !card; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      const list = await (await fetch(cards + '?sessionId=demo', { headers })).json()
+      card = list.find(row => row.state === 'pending')
+    }
+    assert.ok(card)
+    assert.equal(card.label, 'Choose')
+    assert.deepEqual(card.items.map(item => item.name), ['invoice.pdf', '[masked].csv'])
+    const decide = who => fetch(cards + '/' + card.id, { method: 'POST',
+      headers: { ...headers, 'X-Fixture-User': who }, body: JSON.stringify({ allow: expected !== 'declined' }) })
+    assert.equal((await decide('bob')).status, 409)
+    if (expected === 'changed') await writeFile(workspace, 'two,one')
+    assert.equal((await decide('alice')).status, 204)
+    assert.equal((await decide('alice')).status, 409)
+    assert.equal((await result).state, expected)
+    const received = await portalPage.locator('#picker').evaluate(field =>
+      Promise.all(Array.from(field.files, file => file.text())))
+    assert.deepEqual(received, expected === 'uploaded' ? ['%PDF-1.6\nData\n%%EOF', 'one,two'] : [])
+    console.log(expected, received.length, 'files selected')
+  }
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

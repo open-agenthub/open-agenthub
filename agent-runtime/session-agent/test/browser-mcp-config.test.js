@@ -49,7 +49,7 @@ test('runtime wiring owns the browser server for both Claude and Codex', () => {
   assert.match(codexDocker, /COPY browser \/opt\/session-agent\/browser/);
   for (const name of [
     'browser_start', 'browser_status', 'browser_stop', 'browser_navigate',
-    'browser_snapshot', 'browser_click', 'browser_download_status', 'browser_type', 'browser_screenshot', 'browser_tabs'
+    'browser_snapshot', 'browser_click', 'browser_download_status', 'browser_upload', 'browser_type', 'browser_screenshot', 'browser_tabs'
   ]) assert.match(server, new RegExp(`register\\('${name}'`));
 });
 

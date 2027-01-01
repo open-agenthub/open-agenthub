@@ -126,6 +126,20 @@ register('browser_download_status', {
     await new Promise(resolve => setTimeout(resolve, 400));
   }
 });
+register('browser_upload', {
+  description: 'Ask the session owner to send one selection to a file input, button or label in the latest snapshot. '
+    + 'Use a Files ID or an absolute workspace path for each file. Up to 10 files and 50 MiB total, or lower Files limits. '
+    + 'HTTPS only except loopback. The page can forward the files immediately. Never retry an uncertain upload.',
+  inputSchema: z.object({
+    ref: z.string().regex(/^e\d+-\d+$/).max(64),
+    files: z.array(z.object({ fileId: z.string().min(1).max(128).optional(),
+      path: z.string().min(1).max(4096).optional() })).min(1).max(10)
+  })
+}, async ({ ref, files }) => {
+  const { uploadSelection } = await import('./upload-source.mjs');
+  return uploadSelection(backend, browser.clientId, ref, files);
+});
+
 register('browser_type', {
   description: 'Replace text in an element from the latest snapshot. Give either text, or secret: the name of a '
     + 'browser secret of this session, which AgentHub then types itself, only on websites its owner allows. '

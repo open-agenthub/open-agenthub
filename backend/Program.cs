@@ -62,6 +62,7 @@ builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionMessageStore, Age
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserLeaseStore, AgentHub.Api.Browser.PostgresBrowserLeaseStore>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.BrowserDownloads>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.BrowserUploadStore>();
+builder.Services.AddTransient<AgentHub.Api.Browser.BrowserUploads>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserSessionLock, AgentHub.Api.Browser.PostgresBrowserSessionLock>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IAgentPodIdentityResolver, AgentHub.Api.Browser.KubernetesAgentPodIdentityResolver>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserRequestAuthorizer, AgentHub.Api.Browser.BrowserRequestAuthorizer>();
