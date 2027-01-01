@@ -30,3 +30,23 @@ valid at the finalization lock boundary; a subsequent Stop can still stop that b
 The regression proof uses the real lease store and advisory lock against a running database,
 with a delayed cluster API, multiple service instances, 24 sessions and a lock pool of two.
 It also holds an old readiness response across Stop and replacement creation.
+
+## Sharing a browser lock connection (#919)
+
+On two hubs sharing PostgreSQL, nine Pending pods held no browser locks. Delaying nine pod
+creation requests on one hub for 22 seconds occupied all nine lock connections there. Pause,
+resume and the provider login lock timed out after 15 seconds. The other hub stayed responsive.
+
+Browser operations now share one dedicated connection per replica. They retain the same
+PostgreSQL keys as earlier hubs and the file registry. A separate connection keeps browser
+operations independent of session lifecycle locks and their owner handover gate. A blocking
+lock request on that connection would prevent unrelated holders from releasing their locks.
+Instead a waiter tries again every 50 ms for up to 30 seconds. A stop reserves the next turn
+for that session while waiting. Other callers release the turn after each attempt. There is
+no FIFO guarantee among them.
+
+A lost connection releases all its locks together. An in-flight creation can still finish.
+Another replica can adopt the Pending lease. The cluster permits only one pod with the fixed
+session name, and a conflict is accepted only for the expected lease. A failed creation checks
+the lock and lease again before deleting by name. Readiness still checks the generation on
+finalization. The connection budget is in [Postgres connections](postgres-connections.md).

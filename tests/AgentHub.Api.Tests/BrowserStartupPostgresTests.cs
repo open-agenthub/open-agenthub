@@ -10,6 +10,101 @@ namespace AgentHub.Api.Tests;
 public sealed partial class KubernetesBrowserServiceTests
 {
     [PostgreSqlFact]
+    public async Task SlowCreates_ShareOneConnectionAndLeaveThePoolFree()
+    {
+        await using var db = await BrowserDatabase.CreateAsync();
+        var cluster = new DelayedBrowserCluster { HoldCreate = true, Ready = true };
+        var service = db.Service(cluster);
+        var starts = Enumerable.Range(0, 10).Select(i =>
+            service.EnsureAsync(new(Session($"s-{i}")), IPAddress.Loopback)).ToArray();
+        try
+        {
+            await UntilAsync(() => cluster.Creating == starts.Length);
+            await using var pool1 = await AgentHub.Api.Persistence.PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
+            await using var pool2 = await AgentHub.Api.Persistence.PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
+            await using var count = new NpgsqlCommand("""
+                SELECT count(DISTINCT pid) FROM pg_locks WHERE locktype='advisory' AND granted
+                AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND objsubid=1
+                AND ((classid::bigint << 32) | objid::bigint) IN (SELECT hashtextextended(id,0) FROM sessions)
+                """, pool1);
+            Assert.Equal(1L, await count.ExecuteScalarAsync());
+        }
+        finally { cluster.AllowCreate.TrySetResult(); await ObserveAsync(starts); }
+        await Task.WhenAll(starts);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LostConnectionDuringCreate_AnotherReplicaCanAdoptOrReplace(bool replace)
+    {
+        await using var db = await BrowserDatabase.CreateAsync();
+        var cluster = new DelayedBrowserCluster { HoldCreate = true, Ready = true };
+        var app = "create_" + Guid.NewGuid().ToString("N");
+        var named = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.Configuration["ConnectionStrings:Postgres"])
+                { ApplicationName = app }.ConnectionString
+        }).Build();
+        var a = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(named), configuration: db.Configuration);
+        var first = a.EnsureAsync(new(Session()), IPAddress.Loopback);
+        await UntilAsync(() => cluster.Creating == 1);
+        await db.ExecAsync($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=current_database() AND application_name='{app}'");
+        var b = db.Service(cluster);
+        if (replace)
+        {
+            // The late CREATE gets a name conflict once the next lease has its own pod.
+            await b.StopAsync(Session().Id);
+            cluster.HoldCreate = false;
+            await b.EnsureAsync(new(Session()), IPAddress.Loopback);
+            cluster.AllowCreate.TrySetException(new InvalidOperationException("Pod already exists"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => first);
+            Assert.Single(cluster.Pods);
+            Assert.Equal(1, cluster.Deletes);
+            return;
+        }
+        var second = b.EnsureAsync(new(Session()), IPAddress.Loopback);
+        try { await cluster.ReadEntered.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+        finally { cluster.AllowCreate.TrySetResult(); }
+        await Task.WhenAll(first, second);
+        Assert.Equal(1, cluster.Creating);
+        Assert.Single(cluster.Pods);
+    }
+
+    [PostgreSqlFact]
+    public async Task StopWaitsForLegacyHolder_AheadOfLaterStartsAndCancelledWaiters()
+    {
+        await using var db = await BrowserDatabase.CreateAsync();
+        await using var old = new NpgsqlConnection(db.Configuration["ConnectionStrings:Postgres"]);
+        await old.OpenAsync();
+        var id = Guid.NewGuid().ToString("N");
+        await using var take = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", old);
+        take.Parameters.AddWithValue(id);
+        await using var transaction = await old.BeginTransactionAsync();
+        await take.ExecuteNonQueryAsync();
+        var a = new PostgresBrowserSessionLock(db.Configuration);
+        var b = new PostgresBrowserSessionLock(db.Configuration);
+        var stop = a.AcquireForStopAsync(id, default);
+        await using var probe = new NpgsqlCommand("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))", old);
+        probe.Parameters.AddWithValue("browser-turn:" + id);
+        // Probe outside the holder's transaction so a successful probe immediately lets the stop through.
+        await using var watcher = new NpgsqlConnection(db.Configuration["ConnectionStrings:Postgres"]);
+        await watcher.OpenAsync();
+        probe.Connection = watcher;
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (await probe.ExecuteScalarAsync(limit.Token) is true) await Task.Delay(10, limit.Token);
+        Assert.False(stop.IsCompleted);
+        using var cancel = new CancellationTokenSource();
+        var cancelled = b.AcquireAsync(id, cancel.Token);
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        var start = b.AcquireAsync(id, limit.Token);
+        await transaction.CommitAsync();
+        await using (await stop.WaitAsync(limit.Token)) Assert.False(start.IsCompleted);
+        await using var next = await start;
+    }
+
+    [PostgreSqlFact]
     public async Task ReadinessWait_DoesNotOccupyLockPool_AcrossReplicasAndSessions()
     {
         await using var db = await BrowserDatabase.CreateAsync();
@@ -128,19 +223,22 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         public ConcurrentDictionary<string, string> Pods { get; } = new();
         public volatile bool Ready;
-        public bool HoldRead, HoldDelete;
+        public bool HoldRead, HoldDelete, HoldCreate;
+        public int Creating;
+        public readonly TaskCompletionSource AllowCreate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Creates, Reads, Deletes;
         public readonly TaskCompletionSource ReadEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource DeleteEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource AllowRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource AllowDelete = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public Task CreateAsync(BrowserPodResources resources, CancellationToken ct = default)
+        public async Task CreateAsync(BrowserPodResources resources, CancellationToken ct = default)
         {
+            Interlocked.Increment(ref Creating);
+            if (HoldCreate) await AllowCreate.Task.WaitAsync(ct);
             var labels = resources.Pod.Metadata.Labels;
             Assert.True(Pods.TryAdd(labels["agenthub.dev/session"], labels[BrowserPodSpecFactory.LeaseLabel]));
             Created.Enqueue(resources);
             Interlocked.Increment(ref Creates);
-            return Task.CompletedTask;
         }
         public async Task<BrowserPodSnapshot?> GetAsync(string ns, string id, CancellationToken ct = default)
         {

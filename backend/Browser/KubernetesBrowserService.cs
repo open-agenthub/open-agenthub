@@ -124,12 +124,12 @@ public sealed class KubernetesBrowserService : IBrowserService
                     }
                     catch (OperationCanceledException)
                     {
-                        await CleanupCancelledAsync(lease);
+                        if (await CanCleanCreateAsync(lease)) await CleanupCancelledAsync(lease);
                         throw;
                     }
                     catch
                     {
-                        await FailAndCleanAsync(lease, "startup_timeout", CancellationToken.None);
+                        if (await CanCleanCreateAsync(lease)) await FailAndCleanAsync(lease, "startup_timeout", CancellationToken.None);
                         throw;
                     }
                 }
@@ -289,7 +289,7 @@ public sealed class KubernetesBrowserService : IBrowserService
     private async Task<IAsyncDisposable> LockForStartAsync(string sessionId, CancellationToken ct)
     {
         try { return await _sessionLock.AcquireAsync(sessionId, ct); }
-        catch (Npgsql.NpgsqlException error) when (error.InnerException is TimeoutException)
+        catch (DatabaseBusyException error) when (error.InnerException is OperationCanceledException)
         {
             throw new BrowserStartException(BrowserStartException.PreviousStopping, "The previous browser is still stopping. Try again in a minute.");
         }
@@ -308,7 +308,7 @@ public sealed class KubernetesBrowserService : IBrowserService
         await gate.WaitAsync(ct);
         try
         {
-            await using var distributedLock = await _sessionLock.AcquireAsync(sessionId, ct);
+            await using var distributedLock = await _sessionLock.AcquireForStopAsync(sessionId, ct);
             var lease = await _leases.GetBySessionAsync(sessionId, ct);
             if (only is not null && lease?.LeaseId != only) return;
             if (lease is not null) await _leases.SetStoppingAsync(lease.LeaseId, ct);
@@ -351,6 +351,12 @@ public sealed class KubernetesBrowserService : IBrowserService
     public Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default) =>
         _artifacts.DeleteAsync(IArtifactStore.BrowserCookiesKey(
             SanitizeOwner(session.Owner), session.Id), ct);
+
+    // A CREATE may outlive its lock connection. Cleanup deletes by session name, so a late
+    // failure must not remove the replacement even when we got the same lock back.
+    private async Task<bool> CanCleanCreateAsync(BrowserLease lease) =>
+        await _sessionLock.ConfirmAsync(lease.SessionId) &&
+        (await _leases.GetBySessionAsync(lease.SessionId, CancellationToken.None))?.LeaseId == lease.LeaseId;
 
     private async Task CleanupCancelledAsync(BrowserLease lease)
     {
