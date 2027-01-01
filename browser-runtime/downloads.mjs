@@ -35,6 +35,9 @@ export class Download {
   targets = new Map();
   downloadPopups = new Set();
   frames = new Map();
+  children = new Map();
+  closingUntil = 0;
+  portals = new Map();
   discarded = 0;
   ready = Promise.withResolvers();
 
@@ -112,15 +115,38 @@ export class Download {
     return pending.promise;
   }
 
+  forgetClick(frameId, removed = false) {
+    if (this.clicked !== frameId || this.claimed) return;
+    this.clicked = undefined;
+    // A closing dialog can remove itself just before the parent starts the
+    // export. Keep already started navigations, regardless of response time.
+    this.closingUntil = removed ? performance.now() + 250 : 0;
+    if (!removed) this.children.clear();
+  }
+
+  async observePortal(sessionId) {
+    await this.send('Page.enable', {}, sessionId);
+    // Chromium can put an embedded portal in a separate process. Attach only
+    // under the selected page, where the parent session establishes ownership.
+    await this.send('Target.setAutoAttach', { autoAttach: true, flatten: true,
+      waitForDebuggerOnStart: false, filter: [{ type: 'iframe' }] }, sessionId);
+    const { frameTree } = await this.send('Page.getFrameTree', {}, sessionId);
+    const observe = async tree => {
+      await Promise.all([this.observeFrame(sessionId, tree.frame.id),
+        ...(tree.childFrames ?? []).map(frame => observe(frame).catch(() => {}))]);
+    };
+    await observe(frameTree);
+  }
+
   async observeFrame(sessionId, frameId) {
     // Listen in the frame that receives the trusted click, including embedded portals.
     const { executionContextId } = await this.send('Page.createIsolatedWorld',
       { frameId, worldName: 'agenthub-download' }, sessionId);
-    this.frames.set(frameId, executionContextId);
+    this.frames.set(frameId, { sessionId, executionContextId });
     await this.send('Runtime.addBinding', { name: this.binding, executionContextId }, sessionId);
     const { exceptionDetails } = await this.send('Runtime.evaluate', {
       contextId: executionContextId,
-      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(''); }, { capture: true, signal: AbortSignal.timeout(60000) })`
+      expression: `addEventListener('click', event => { if (event.isTrusted) ${this.binding}(location.origin); }, { capture: true, signal: AbortSignal.timeout(60000) })`
     }, sessionId);
     if (exceptionDetails) throw new Error('interrupted');
   }
@@ -132,36 +158,66 @@ export class Download {
       if (error) p.reject(new Error('browser_download_failed'));
       else p.resolve(result);
     } else if (this.closed || this.finished) return;
-    else if (method === 'Runtime.bindingCalled' && params.name === this.binding &&
-        this.targets.get(sessionId) === this.source && [...this.frames.values()].includes(params.executionContextId)) {
-      if (this.clicked && !this.viewer && !this.claimed) return this.abort('download_not_started');
-      this.clicked = true;
-    } else if (method === 'Page.frameNavigated' && params.frame.parentId && this.binding) {
+    else if (method === 'Runtime.bindingCalled' && params.name === this.binding) {
+      const match = [...this.frames].find(([, frame]) => frame.sessionId === sessionId &&
+        frame.executionContextId === params.executionContextId);
+      if (!match || this.claimed) return;
+      if (this.clicked && !this.viewer) return this.abort('download_not_started');
+      this.clicked = match[0];
+      this.closingUntil = 0;
+      this.clickSite = /^https?:/.test(params.payload) ? new URL(params.payload).origin : this.site;
+      this.children.clear();
+    } else if (method === 'Page.frameStartedNavigating' && !this.claimed) {
+      // A replacement in the same target starts a new loader. Redirects of
+      // the original navigation can still deliver its file after the dialog closes.
+      const { frameId, loaderId } = params;
+      if (this.clicked || performance.now() < this.closingUntil) this.children.set(frameId, loaderId);
+      else if (!loaderId || this.children.get(frameId) !== loaderId) this.children.delete(frameId);
+    } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
+      // A frame ID survives navigation. Only the document that received the
+      // click can pass it on to another frame. An attachment never commits.
+      this.forgetClick(params.frame.id);
+      this.children.delete(params.frame.id);
+      this.frames.delete(params.frame.id);
       // An unrelated frame may already be gone by the time its event arrives.
       await this.observeFrame(sessionId, params.frame.id).catch(() => {});
     } else if (method === 'Page.frameDetached') {
-      this.frames.delete(params.frameId);
+      // A process swap can keep the same frame through an attachment response.
+      if (params.reason !== 'swap') {
+        this.forgetClick(params.frameId, true);
+        this.children.delete(params.frameId);
+      }
+      if (this.frames.get(params.frameId)?.sessionId === sessionId) this.frames.delete(params.frameId);
+    } else if (method === 'Target.detachedFromTarget' && this.portals.delete(params.sessionId)) {
+      this.targets.delete(params.sessionId);
+      for (const [id, frame] of this.frames)
+        if (frame.sessionId === params.sessionId) this.frames.delete(id);
     } else if (method === 'Page.frameNavigated' && params.frame.id === this.source && !this.claimed) {
       this.abort('download_not_started');
     } else if (method === 'Target.attachedToTarget') {
       const { targetInfo, sessionId: child, waitingForDebugger } = params;
       const source = targetInfo.targetId === this.source;
       try {
-        if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source)) {
+        if (targetInfo.type === 'iframe' && this.targets.has(sessionId)) {
+          this.targets.set(child, targetInfo.targetId);
+          const ready = this.send('Fetch.enable', { patterns: [{ resourceType: 'Document', requestStage: 'Response' }] }, child)
+            .then(() => this.observePortal(child)).catch(() => {});
+          this.portals.set(child, ready);
+          await ready;
+        } else if (source || (this.clicked && waitingForDebugger && targetInfo.openerId === this.source &&
+            (targetInfo.openerFrameId ?? this.source) === this.clicked)) {
           this.targets.set(child, targetInfo.targetId);
           const patterns = [{ resourceType: 'Document', requestStage: 'Response' }];
           // A popup can still be waiting for its first response when the user cancels.
-          if (!source) patterns.push({ resourceType: 'Document', requestStage: 'Request' });
+          if (!source) {
+            this.children.set(targetInfo.targetId, null);
+            patterns.push({ resourceType: 'Document', requestStage: 'Request' });
+          }
           await this.send('Fetch.enable', { patterns }, child);
           if (source) {
-            await this.send('Page.enable', {}, child);
             this.binding = 'click_' + randomUUID().replaceAll('-', '');
-            const { frameTree } = await this.send('Page.getFrameTree', {}, child);
-            const observe = async tree => {
-              await Promise.all([this.observeFrame(child, tree.frame.id),
-                ...(tree.childFrames ?? []).map(frame => observe(frame).catch(() => {}))]);
-            };
-            await observe(frameTree);
+            await this.observePortal(child);
+            await Promise.all(this.portals.values());
             this.ready.resolve();
           }
         }
@@ -170,8 +226,12 @@ export class Download {
       }
     } else if (method === 'Fetch.requestPaused') {
       const { requestId, frameId } = params;
-      const file = this.clicked && this.targets.has(sessionId) && documentFile(params, this.mask);
-      if (frameId !== this.source && frameId === this.targets.get(sessionId) && /^https?:/.test(params.request.url)) {
+      const allowed = !!this.clicked && this.clicked === frameId || this.children.has(frameId);
+      const file = allowed && this.targets.has(sessionId) && documentFile(params, this.mask);
+      if (!file && params.responseStatusCode >= 200 && params.responseStatusCode < 300 &&
+          (this.portals.has(sessionId) || frameId !== this.targets.get(sessionId)))
+        this.children.delete(frameId);
+      if (!this.portals.has(sessionId) && frameId !== this.source && frameId === this.targets.get(sessionId) && /^https?:/.test(params.request.url)) {
         if (file || !params.responseStatusCode) this.downloadPopups.add(frameId);
         else this.downloadPopups.delete(frameId);
       }
@@ -188,19 +248,19 @@ export class Download {
       await this.send('Fetch.continueResponse', { requestId, responseCode: params.responseStatusCode, responseHeaders }, sessionId);
     } else if (method === 'Browser.downloadWillBegin') {
       const { frameId, guid, suggestedFilename, url } = params;
-      const site = /^https?:/.test(url) ? new URL(url).origin : this.site;
+      const site = /^https?:/.test(url) ? new URL(url).origin : this.clickSite;
       const expected = this.expected;
       const file = expected?.file ?? { name: filename(suggestedFilename, 'download', text => this.mask(text, site)), site };
-      if (!this.clicked || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
+      if ((!this.clicked && !this.children.has(frameId)) || !/^[a-f0-9-]{36}$/i.test(guid) || (expected
         ? expected.frameId !== frameId || expected.url !== url || this.guid
-        : (!this.frames.has(frameId) && ![...this.targets.values()].includes(frameId)) || !this.claim(file))) {
+        : (this.clicked !== frameId && !this.children.has(frameId)) || !this.claim(file))) {
         if (expected && this.guid) this.discarded++;
         return this.send('Browser.cancelDownload', { guid });
       }
       this.guid = guid;
-      if (/^(blob|data):/.test(url)) return this.abort('page_generated_file');
       this.file = file;
     } else if (method === 'Browser.downloadProgress' && params.guid === this.guid && this.guid) {
+      if (params.state !== 'inProgress') this.ended = true;
       if (params.totalBytes > this.limit || params.receivedBytes > this.limit) return this.abort('too_large');
       if (params.receivedBytes && !this.started) {
         this.started = true;
@@ -269,10 +329,29 @@ export class Download {
     this.closed = true;
     clearTimeout(this.timer);
     const stop = setTimeout(() => this.ws?.close(), 1000);
-    if (this.guid && !this.finished) await this.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
+    let cancelled;
+    if (this.guid && !this.ended) {
+      // Chromium can still be opening its staging directory when it reports the size.
+      const end = Promise.withResolvers();
+      const progress = event => {
+        if (event.guid === this.guid && event.state !== 'inProgress') end.resolve();
+      };
+      this.policy.on('Browser.downloadProgress', progress);
+      const timeout = setTimeout(end.resolve, 1000);
+      void this.policy.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
+      cancelled = end.promise.then(() => {
+        clearTimeout(timeout);
+        this.policy.off('Browser.downloadProgress', progress);
+      });
+    }
     for (const [method, listener] of this.listeners ?? []) this.policy.off(method, listener);
     await this.policy?.send('Browser.setDownloadBehavior', { behavior: 'deny', eventsEnabled: true }).catch(() => {});
     await this.closeEmptyPopups();
+    if (cancelled) {
+      await cancelled;
+      // The file worker can still create an empty parent after cancellation.
+      await new Promise(resolve => setTimeout(resolve, 300));
+    }
     if (this.ownPolicy) await this.policy.detach().catch(() => {});
     clearTimeout(stop);
     this.ws?.close();
@@ -334,7 +413,11 @@ export class BrowserDownloads {
     const capture = new Download({ directory: this.directory });
     capture.viewer = !click;
     capture.policy = this.policy;
-    capture.mask = (text, site) => this.host.pageText.filename(capture.site, this.host.pageText.filename(site, text));
+    capture.mask = (text, site) => {
+      for (const origin of new Set([site, capture.clickSite, capture.site]))
+        text = this.host.pageText.filename(origin, text);
+      return text;
+    };
     const controller = new AbortController();
     const active = this.active = { capture, id, viewer: !click };
     const cleanup = async () => {
