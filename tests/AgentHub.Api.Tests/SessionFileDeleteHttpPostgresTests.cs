@@ -172,6 +172,38 @@ public sealed class SessionFileDeleteHttpPostgresTests
         Assert.True((await release.Content.ReadFromJsonAsync<StartFiles>())!.Confirmed);
     }
 
+    [PostgreSqlFact]
+    public async Task StartFilesReleaseOnlyTheLateUploadsOwnReservation()
+    {
+        await using var rig = await Rig.StartAsync();
+        var state = StartFiles.New([new("one.txt", "text/plain", 5)], DateTime.UtcNow);
+        await using var db = new Npgsql.NpgsqlConnection(rig.Database.Configuration.GetConnectionString("Postgres"));
+        await db.OpenAsync();
+        await using var cmd = new Npgsql.NpgsqlCommand("UPDATE sessions SET start_files=$1::jsonb WHERE id='s1'", db);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(state));
+        await cmd.ExecuteNonQueryAsync();
+
+        const string url = "/api/sessions/s1/start-files/0";
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Artifacts.BeforePut = () => held.TrySetResult() ? resume.Task : Task.CompletedTask;
+        var first = rig.Send("alice", HttpMethod.Put, url, new StringContent("first"));
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            var store = new StartFileStore(rig.Database.Configuration);
+            await store.ChangeAsync("alice", "s1", (s, now) => s.WithFile(0,
+                s.Files[0] with { UploadUntil = now.AddSeconds(-1) }), default);
+            using var second = await rig.Send("alice", HttpMethod.Put, url, new StringContent("again"));
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        }
+        finally { resume.TrySetResult(); }
+        using var late = await first;
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+        Assert.Single(await rig.ListAsync("alice"));
+        Assert.Equal("again", System.Text.Encoding.UTF8.GetString(Assert.Single(rig.Artifacts.Objects).Value.Bytes));
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -344,11 +376,13 @@ public sealed class SessionFileDeleteHttpPostgresTests
         public System.Collections.Concurrent.ConcurrentDictionary<string, (byte[] Bytes, string? Type)> Objects { get; } = new();
         public bool IsConfigured => true;
         public bool CanServeBrowsersDirectly => false;
+        public Func<Task>? BeforePut { get; set; }
         public async Task<bool> TryPutStreamAsync(string key, Stream content, string? contentType,
             long? contentLength = null, CancellationToken ct = default)
         {
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
+            if (BeforePut is not null) await BeforePut();
             Objects[key] = (buffer.ToArray(), contentType);
             return true;
         }

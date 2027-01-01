@@ -149,7 +149,9 @@ The owner sends each file to its numbered place. The upload uses the Files
 service for quota, type and content checks, storage and completion. A short
 row lock chooses one upload per place across replicas. The lock is released
 before streaming. Progress renews the reservation, so an interrupted upload
-can be retried after a minute. A completed place is visible on the next read.
+can be retried after a minute. A late uploader that loses its place deletes
+only its own file. If the commit outcome is unknown the file is retained,
+since deleting it could remove the winning upload. A completed place is visible on the next read.
 A repeated start looks up the same session and the same places.
 
 Once all files arrive, the runtime materializes them before presenting the
@@ -158,6 +160,15 @@ missing. Their names are included in the prompt as missing. A replaced pod
 may need a new copy of a local file. A failed read leaves the provider
 waiting. The runtime confirms the revision against its launch ID and session
 token. The same launch may repeat a confirmation if the answer was lost.
+Until that launch reports delivery, the deadline still applies. If a repeat
+read finds a file missing, the owner can supply it again or explicitly skip
+it. A temporary maintenance pause suspends polling until the pod is released.
+
+The sweep never treats an absent work report alone as proof that a live
+pod is waiting. The owner might be signing in, or reports might be delayed.
+After the hard limit, a runtime still polling returns its unused release
+for the same revision and launch. The sweep can then collect that pod.
+A missing pod needs no further acknowledgement.
 
 A start waits 30 minutes from creation. An upload in progress can finish
 after that deadline. The hard limit including delivery is 60 minutes.

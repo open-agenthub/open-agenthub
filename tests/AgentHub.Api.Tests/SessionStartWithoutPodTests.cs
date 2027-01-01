@@ -192,6 +192,25 @@ public class SessionStartWithoutPodTests
         Assert.Equal(session.WaitingForFiles, resumed.WaitingForFiles);
     }
 
+    [PostgreSqlFact]
+    public async Task StartFilesRefuseRestartOnlyModelChangesUnderTheLifecycleLock()
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner", Asked() with
+        {
+            Agent = AgentKind.Claude, Mode = SessionMode.Interactive, UiMode = SessionUiMode.Chat,
+            InitialFiles = [new("chart.png", "image/png", 9)]
+        }, Guid.NewGuid());
+        using var http = new HttpClient();
+        var models = new SessionModelSwitch(TestPods.Live(http), scene.Service, scene.Database.Sessions,
+            scene.Database.Configuration, lifecycle: scene.Locks);
+        var stale = new SessionRecord { Id = session.Id, Owner = "owner", CallbackToken = "unused" };
+        var before = (await scene.RowAsync(session.Id)).ModelName;
+        var error = await Assert.ThrowsAsync<ModelSwitchRefusedException>(() => models.SwitchAsync(stale, "sonnet", default));
+        Assert.Equal("waiting_for_files", error.Code);
+        Assert.Equal(before, (await scene.RowAsync(session.Id)).ModelName);
+    }
+
     private sealed class ClearedPod : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -252,6 +271,46 @@ public class SessionStartWithoutPodTests
             var partial = await db.ChangeAsync("owner", id, (s, now) => s.Confirm(missing.Revision, now), default);
             Assert.Null(Assert.Single(partial!.Files).Id);
         }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("sign-in")]
+    [InlineData("hub-restarted")]
+    [InlineData("still-waiting")]
+    [InlineData("pod-gone")]
+    public async Task StartFilesProtectLiveReleasesWhenWorkReportsAreMissing(string scenario)
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        var store = scene.Database.Sessions;
+        var db = new StartFileStore(scene.Database.Configuration);
+        var token = (await scene.RowAsync()).CallbackToken;
+        var state = StartFiles.New([new("one.txt", "text/plain", 5)], DateTime.UtcNow.AddHours(-2)) with
+        {
+            Files = [new(new("one.txt", "text/plain", 5), "ready")], Confirmed = true, Released = "launch"
+        };
+        await using var connection = new NpgsqlConnection(scene.Database.Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        await using var seed = new NpgsqlCommand("UPDATE sessions SET start_files=$1::jsonb WHERE id='sid'", connection);
+        seed.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(state));
+        await seed.ExecuteNonQueryAsync();
+        await store.BeginModelLaunchAsync("sid", token, "launch");
+        scene.Rig.LivePod = scenario != "pod-gone";
+        await scene.Service.ExpireFileStartsAsync(db, default);
+        if (scenario == "pod-gone")
+        {
+            Assert.True((await scene.RowAsync()).StartFiles!.Collected);
+            return;
+        }
+        Assert.False((await scene.RowAsync()).StartFiles!.Expired);
+        Assert.Empty(scene.Rig.Deleted);
+        if (scenario == "hub-restarted")
+            await store.SetAgentWorkingAsync("sid", token, launch: "launch", firstTurn: true);
+        if (scenario == "still-waiting")
+            Assert.NotNull(await db.ChangeAsync("owner", "sid", (s, now) => s.GiveUp(state.Revision, "launch", now),
+                default, token, "launch"));
+        await scene.Service.ExpireFileStartsAsync(db, default);
+        Assert.Equal(scenario == "still-waiting", (await scene.RowAsync()).StartFiles!.Expired);
+        Assert.Equal(scenario == "still-waiting", scene.Rig.Deleted.Contains("pod/session-sid"));
     }
 
     private sealed class LoseOnce : ISessionExpiryLock, IAsyncDisposable

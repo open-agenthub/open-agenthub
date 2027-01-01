@@ -202,7 +202,7 @@ public sealed class SlackSocketModeService : BackgroundService
             return;
         }
 
-        if (info?.WaitingForFiles is not null)
+        if (info.WaitingForFiles is not null)
         {
             if (sender is not null && await CurrentAsync(ct))
                 await _slack.PostEphemeralAsync(thread.Channel, sender, "Reply not sent. Wait for the task files to finish uploading, then send it again.", threadTs, ct);

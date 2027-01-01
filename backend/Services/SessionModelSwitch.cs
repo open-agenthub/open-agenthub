@@ -92,6 +92,8 @@ public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService s
         await using var held = lifecycle is null ? null : await lifecycle.TryAcquireAsync(session.Id, ct);
         if (lifecycle is not null && held is null) throw new ModelSwitchRefusedException(409, "session_maintenance_pending");
         if (lifecycle is not null) session = await store.GetByIdAsync(session.Id, ct) ?? throw new ModelSwitchRefusedException(409, "session_not_found");
+        if (session.StartFiles is { Released: null })
+            throw new ModelSwitchRefusedException(409, "waiting_for_files", "Wait for the task files before changing the model.");
         if (session.ProviderSwitchPending) throw new ModelSwitchRefusedException(409, "provider_switch_pending");
         model = model?.Trim();
         if (string.IsNullOrEmpty(model) || !AgentConfiguration.IsValidModelName(model))

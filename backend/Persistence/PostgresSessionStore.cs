@@ -1079,7 +1079,7 @@ public sealed class PostgresSessionStore : ISessionStore
         // Invalidate a late acknowledgement from the retired pod before another launch can read the set.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET model_launch = NULL,
-                start_files = CASE WHEN ($4 AND start_files->>'Started' = 'true') OR start_files->>'Released' IS NULL THEN start_files
+                start_files = CASE WHEN ($4 AND start_files->>'StartedLaunch' = start_files->>'Released') OR start_files->>'Released' IS NULL THEN start_files
                     ELSE start_files || jsonb_build_object('Released', NULL, 'Revision', $3::uuid,
                         'Deadline', clock_timestamp() + interval '30 minutes') END
             WHERE owner = $1 AND id = $2 AND start_files IS NOT NULL
@@ -1144,8 +1144,9 @@ public sealed class PostgresSessionStore : ISessionStore
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET agent_working_at=now(),
                 start_files=CASE WHEN @first AND model_launch=@launch AND start_files->>'Released'=@launch
-                    AND start_files->>'Started' IS DISTINCT FROM 'true'
-                    THEN start_files || '{"Started":true}'::jsonb ELSE start_files END,
+                    AND start_files->>'Expired' IS DISTINCT FROM 'true'
+                    AND start_files->>'StartedLaunch' IS DISTINCT FROM @launch
+                    THEN start_files || jsonb_build_object('Started', true, 'StartedLaunch', @launch) ELSE start_files END,
                 memory_sample=CASE WHEN model_launch=@launch THEN COALESCE(@sample, memory_sample) ELSE memory_sample END,
                 memory_sample_at=CASE WHEN @sample IS NOT NULL AND model_launch=@launch THEN now() ELSE memory_sample_at END
             WHERE id=@id AND callback_token=@token

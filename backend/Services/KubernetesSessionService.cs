@@ -1795,7 +1795,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var source = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         await ValidateProjectAsync(owner, request.ProjectId, ct);
-        if (source.StartFiles is { Started: false })
+        if (source.StartFiles is { Started: false } or { Released: null })
             throw new InvalidOperationException("Finish uploading the task files before copying this session.");
         var copy = SessionDuplication.CopyableRequest(source, request);
         var allowMigratedClaudeAuto = copy.Agent == AgentKind.Claude && copy.AuthMode == AgentAuthMode.Auto;
@@ -2113,8 +2113,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             {
                 await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
                 if (_runtimeUpdateLock is not null && held is null) continue;
-                // Commit the refusal before touching the pod. Another hub can finish deletion after a restart.
-                var expired = await starts.ChangeAsync(owner, id, (s, now) => s.Due(now) && !s.Collected
+                // A missing report can also mean sign-in or a hub outage. Only the waiting
+                // runtime itself can give up a release while its pod still exists.
+                var present = await TryReadPodAsync($"session-{id}", ct) is not null;
+                var expired = await starts.ChangeAsync(owner, id, (s, now) =>
+                    (!present || s.Released is null) && s.Due(now) && !s.Collected
                     ? s with { Expired = true } : null, ct);
                 if (expired is null) continue;
                 await EnsureLockKeptAsync(id, ct);
@@ -2601,7 +2604,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         // A cleared or unavailable transcript says nothing about whether the task already ran.
-        if (rec.StartFiles is { } files && (!files.Started || archive is null || files.Released is null))
+        if (rec.StartFiles is { } files && (archive is null || files.Released is null || files.StartedLaunch != files.Released))
         {
             await _store.ReopenStartFilesAsync(owner, id, ct, archive is not null);
             rec = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
