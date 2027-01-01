@@ -79,7 +79,7 @@ test('the agent\'s commands do not get the variables that only this file brings'
   assert.match(seen, /^HTTPS_PROXY=http:\/\/proxy/m);
   assert.doesNotMatch(seen, /^(ANTHROPIC|CLAUDE)_|^http_proxy|^NODE_/m);
   // What somebody sets for a command on purpose stays.
-  assert.match(run(`. '${envFile}'; env`, { ...settings.env, ANTHROPIC_BASE_URL: 'https://llm.example.com' }), /llm\.example\.com/);
+  assert.match(run(`. '${envFile}'; env`, { ...settings.env, ANTHROPIC_BASE_URL: 'https://llm.example.com' }), /^ANTHROPIC_BASE_URL=https:\/\/llm\.example\.com$/m);
 });
 
 test('every start writes a new file and removes the one before', () => {
