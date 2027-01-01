@@ -289,6 +289,8 @@ builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFiles>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFollowUps>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatFollowUps>());
 builder.Services.AddHostedService<AgentHub.Api.Chat.ChatCompletionWorker>();
+builder.Services.AddSingleton<AgentHub.Api.Chat.ChatDeliveries>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatDeliveries>());
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatBindingStore>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.IChatSessionCleanup>(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatBindingStore>());
 builder.Services.AddSingleton<AgentHub.Api.Chat.WorkingIndicator>();
@@ -376,6 +378,9 @@ builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionInterruptionStore
 builder.Services.AddSingleton(sp => SessionInterruptionOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<ISessionRecoveryRuntime>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<AgentHub.Api.Persistence.StartProblemStore>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.AgentControlStore>();
+builder.Services.AddSingleton<AgentControlPolicy>();
+builder.Services.AddSingleton<AgentControls>();
 builder.Services.AddSingleton<StartProblemMonitor>();
 builder.Services.AddHostedService<SessionInterruptionRecoveryService>();
 builder.Services.AddSingleton<TranscriptHistoryTrim>();

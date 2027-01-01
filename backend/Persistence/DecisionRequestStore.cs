@@ -45,6 +45,8 @@ public sealed record DecisionRequest
     public bool Prepared { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public string? RequestKey { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ResumeBinding { get; init; }
     public bool IndexOnly { get; init; }
     /// <summary>The session's title when the request was prepared.</summary>
     public string? SessionTitle { get; init; }
@@ -141,6 +143,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS relay_prompts JSONB NOT NULL DEFAULT '[]';
             -- FALSE for every row an older version writes, also while both versions run.
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS request_key TEXT;
+            ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS resume_binding text;
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS index_only BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS prepared BOOLEAN NOT NULL DEFAULT FALSE;
             ALTER TABLE decision_requests ADD COLUMN IF NOT EXISTS session_title TEXT;
@@ -155,8 +158,8 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
         // The session's owner now: the caller read it earlier, and a handover may have moved the session since.
         await using var cmd = _db.CreateCommand("""
             INSERT INTO decision_requests (id, session_id, owner, question, options_json, allow_text, context, urgency,
-                deadline_at, status, created_at, prepared, session_title, request_key, index_only)
-            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @question, @options, @text, @context, @urgency, @deadline, @status, @created, @prepared, @title, @key, @indices)
+                deadline_at, status, created_at, prepared, session_title, request_key, index_only, resume_binding)
+            VALUES (@id, @session, COALESCE((SELECT s.owner FROM sessions s WHERE s.id = @session FOR SHARE), @owner), @question, @options, @text, @context, @urgency, @deadline, @status, @created, @prepared, @title, @key, @indices, @binding)
             """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("session", r.SessionId);
@@ -172,6 +175,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
         cmd.Parameters.AddWithValue("prepared", r.Prepared);
         cmd.Parameters.AddWithValue("key", (object?)r.RequestKey ?? DBNull.Value);
         cmd.Parameters.AddWithValue("indices", r.IndexOnly);
+        cmd.Parameters.AddWithValue("binding", NpgsqlTypes.NpgsqlDbType.Text, (object?)r.ResumeBinding ?? DBNull.Value);
         cmd.Parameters.AddWithValue("title", (object?)r.SessionTitle ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
     }
@@ -209,6 +213,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
             UPDATE decision_requests SET status = @status, answer = @answer, answer_shown = @shown, answer_option = @option,
                 answered_by = @by, answered_via = @via, resolved_at = now()
             WHERE id = @id AND status = 'pending'
+              AND (resume_binding IS NULL OR @status <> 'answered' OR owner = @by)
             {(x.Receipt is null ? "" : Ee.Sharing.SharedChatStore.AnswerCondition)}
             RETURNING {Columns}
             """);
@@ -285,7 +290,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
     }
 
     private const string Columns = "id, session_id, owner, question, options_json, allow_text, context, urgency, deadline_at, "
-        + "status, answer, answer_option, answered_by, answered_via, created_at, resolved_at, relay_prompts::text, prepared, session_title, answer_shown, request_key, index_only";
+        + "status, answer, answer_option, answered_by, answered_via, created_at, resolved_at, relay_prompts::text, prepared, session_title, answer_shown, request_key, index_only, resume_binding";
     private const string Select = $"SELECT {Columns} FROM decision_requests";
 
     private static async Task<IReadOnlyList<DecisionRequest>> ReadAsync(NpgsqlCommand cmd, CancellationToken ct)
@@ -316,7 +321,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
                 SessionTitle = r.IsDBNull(18) ? null : r.GetString(18),
                 AnswerShown = r.IsDBNull(19) ? null : r.GetString(19),
                 RequestKey = r.IsDBNull(20) ? null : r.GetString(20),
-                IndexOnly = r.GetBoolean(21)
+                IndexOnly = r.GetBoolean(21), ResumeBinding = r.IsDBNull(22) ? null : r.GetString(22)
             });
         return list;
     }

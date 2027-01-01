@@ -9,8 +9,9 @@ const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 test('agenthub MCP registers lifecycle and fleet tools', () => {
   const server = fs.readFileSync(path.join(root, 'server.mjs'), 'utf8');
   assert.match(server, /name:\s*'agenthub'/);
+  assert.doesNotMatch(server, /agentControls|updateProject/);
   for (const name of [
-    'session_create', 'session_get', 'session_list', 'session_wait', 'session_delete',
+    'session_create', 'session_get', 'session_list', 'session_wait', 'session_delete', 'session_pause', 'session_resume',
     'session_convert', 'agents_list', 'agent_send', 'credentials_list', 'account_status', 'account_switch'
   ]) {
     assert.match(server, new RegExp(`register\\('${name}'`));

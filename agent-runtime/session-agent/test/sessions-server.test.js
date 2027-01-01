@@ -11,8 +11,9 @@ test('agenthub_sessions registers lifecycle and fleet tools', () => {
     'utf8'
   );
   assert.match(server, /name:\s*'agenthub_sessions'/);
+  assert.doesNotMatch(server, /agentControls|updateProject/);
   for (const name of [
-    'session_create', 'session_get', 'session_list', 'session_wait', 'session_delete',
+    'session_create', 'session_get', 'session_list', 'session_wait', 'session_delete', 'session_pause', 'session_resume',
     'session_convert', 'agents_list', 'agent_send', 'agent_inbox', 'account_status', 'account_switch'
   ]) {
     assert.match(server, new RegExp(`register\\('${name}'`));

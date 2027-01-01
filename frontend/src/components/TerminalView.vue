@@ -51,6 +51,7 @@ import DecisionBanner from './DecisionBanner.vue'
 import SessionAccount from './workspace/SessionAccount.vue'
 import SessionModelSwitch from './workspace/SessionModelSwitch.vue'
 import ProviderSwitch from './workspace/ProviderSwitch.vue'
+import ControlHistory from './workspace/ControlHistory.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import SessionTask from './SessionTask.vue'
 import AutoApproveToggle from './workspace/AutoApproveToggle.vue'
@@ -383,6 +384,7 @@ function openQueue() {
 }
 const workspace = ref(null)
 const sessionMenu = ref(null)
+const actionsOpen = ref(false)
 const providerSwitch = ref(null)
 const statuses = reactive({ agent: 'connecting…', shell: '' })
 // The connection is a dot with its words in the tooltip and the accessible name (#551): as a
@@ -1369,7 +1371,7 @@ function interruptWorkspaceAgent() {
           <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="show('agent')">Check agent terminal</button>
         </div>
       </SessionMenu>
-      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => open || settingsInfo?.disarm()">
+      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => { actionsOpen = open; if (!open) settingsInfo?.disarm() }">
         <!-- What the old header said about the session next to its title (#648). -->
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
@@ -1379,6 +1381,7 @@ function interruptWorkspaceAgent() {
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
+          <ControlHistory v-if="actionsOpen && managesSession && session.mode !== 'Scheduled'" :key="session.id" :id="session.id" />
           <span v-if="repoLabel" class="menu-meta mono">{{ repoLabel }}</span>
           <span v-if="session.schedule" class="menu-meta cron">▶ {{ session.schedule }} {{ session.timeZone || 'Etc/UTC' }}</span>
           <!-- Two lines and its own Edit link (#728 review): on a phone the task pushed Edit session

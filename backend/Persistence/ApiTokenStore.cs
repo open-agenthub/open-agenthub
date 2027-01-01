@@ -127,13 +127,13 @@ public sealed class ApiTokenStore
         const string sql = """
             UPDATE api_tokens SET last_used_at = now()
             WHERE token_hash = @hash
-            RETURNING owner, allowed_credentials;
+            RETURNING owner, allowed_credentials, name;
             """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("hash", Hash(token));
         await using var r = await cmd.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct)) return null;
-        return new RemoteCaller(r.GetString(0), ApiTokenScope.FromJson(r.IsDBNull(1) ? null : r.GetString(1)));
+        return new RemoteCaller(r.GetString(0), ApiTokenScope.FromJson(r.IsDBNull(1) ? null : r.GetString(1)), r.GetString(2));
     }
 
     /// <summary>Resolves a plaintext token to its owner (or null if unknown) and stamps last_used_at.</summary>
