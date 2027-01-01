@@ -83,6 +83,14 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public readonly System.Collections.Concurrent.ConcurrentQueue<string> Started = new();
     /// <summary>CronJobs that were created, by name. "session-sid" has one from the beginning, which is not among them.</summary>
     public readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> CreatedSchedules = new();
+    /// <summary>The selector of every request for a list of CronJobs.</summary>
+    public readonly System.Collections.Concurrent.ConcurrentQueue<string> ScheduleLists = new();
+    /// <summary>Runs before such a list is answered; true for one from the cache.</summary>
+    public Action<bool>? BeforeScheduleList;
+    /// <summary>The answer to a list that is not from the cache.</summary>
+    public int? DirectListStatus;
+    /// <summary>The cache has not seen any CronJob yet.</summary>
+    public bool StaleListIsEmpty;
     private int _version = 1;
     // Apart from the CronJob's, and well above the version SeedCopies gives.
     private int _secretVersion = 1000;
@@ -165,10 +173,20 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     {
         const string cronPath = "/apis/batch/v1/namespaces/{ns}/cronjobs/{name}";
         app.MapGet(cronPath, (string name) => ReadStatus is { } status ? Results.Json(new V1Status { Code = status }, statusCode: status)
-            : name != "session-sid" ? CreatedSchedules.TryGetValue(name, out var made) ? Results.Text(made, "application/json") : Results.NotFound()
-            : _cronDeleted ? Results.NotFound() : Results.Text(_cron.ToJsonString(), "application/json"));
-        app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", () => Results.Text(
-            new JsonObject { ["apiVersion"] = "batch/v1", ["kind"] = "CronJobList", ["items"] = _cronDeleted ? new JsonArray() : new JsonArray(_cron.DeepClone()) }.ToJsonString(), "application/json"));
+            : name != "session-sid" || _cronDeleted ? CreatedSchedules.TryGetValue(name, out var made) ? Results.Text(made, "application/json") : Results.NotFound()
+            : Results.Text(_cron.ToJsonString(), "application/json"));
+        app.MapGet("/apis/batch/v1/namespaces/{ns}/cronjobs", (string? labelSelector, string? resourceVersion) =>
+        {
+            ScheduleLists.Enqueue(labelSelector ?? "");
+            if (BeforeScheduleList is { } before) before(resourceVersion == "0");
+            if (resourceVersion != "0" && DirectListStatus is { } status) return Results.Json(new V1Status { Code = status }, statusCode: status);
+            List<JsonNode> items = _cronDeleted || StaleListIsEmpty && resourceVersion == "0" ? [] : [_cron.DeepClone()];
+            if (!(StaleListIsEmpty && resourceVersion == "0")) items.AddRange(CreatedSchedules.Values.Select(made => JsonNode.Parse(made)!));
+            // The rig's own one has no owner label unless a test gives it one, and was always listed.
+            var found = items.Where(item => item == items[0] && !_cronDeleted && labelSelector?.Contains(" in (") != true
+                || Matches(item["metadata"]!["labels"]!.AsObject().ToDictionary(l => l.Key, l => l.Value!.GetValue<string>()), labelSelector));
+            return Results.Text(new JsonObject { ["apiVersion"] = "batch/v1", ["kind"] = "CronJobList", ["items"] = new JsonArray(found.ToArray()) }.ToJsonString(), "application/json");
+        });
         app.MapMethods(cronPath, ["PATCH"], async (HttpRequest request) =>
         {
             using var reader = new StreamReader(request.Body);
@@ -246,7 +264,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     }
 
     private static bool Matches(IDictionary<string, string>? labels, string? selector) =>
-        string.IsNullOrEmpty(selector) || selector.Split(",").Select(term => term.Split("=")).All(kv => labels?.TryGetValue(kv[0], out var value) == true && value == kv[1]);
+        string.IsNullOrEmpty(selector) || System.Text.RegularExpressions.Regex.Split(selector, @",(?![^(]*\))").All(term => term.Split(" in (") is [var key, var ids]
+            ? labels?.TryGetValue(key, out var one) == true && ids.TrimEnd(')').Split(",").Contains(one)
+            : labels?.TryGetValue(term.Split("=")[0], out var value) == true && value == term.Split("=")[1]);
 
     private List<V1Secret> SecretList() { lock (_secrets) return _secrets.Values.ToList(); }
 

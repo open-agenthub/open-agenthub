@@ -203,6 +203,10 @@ public interface ISessionService
         CreateSessionAsync(owner, req, ct);
     /// <summary>The session of a creation request, or null when none is stored for it.</summary>
     Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) => Task.FromResult<SessionInfo?>(null);
+    /// <summary>Of these sessions, the routines whose schedule the cluster does not have, or did not answer about.</summary>
+    Task<IReadOnlyDictionary<string, ScheduleCheck>> CheckSchedulesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyDictionary<string, ScheduleCheck>>(new Dictionary<string, ScheduleCheck>());
+    Task<SessionInfo> CreateScheduleAgainAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>The same, and gives a routine whose schedule was never confirmed its schedule.</summary>
     Task<SessionInfo?> CompleteCreatedAsync(string owner, Guid key, CancellationToken ct = default) => FindCreatedAsync(owner, key, ct);
     Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default);

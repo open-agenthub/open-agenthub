@@ -1529,13 +1529,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ScheduleAgainAsync(string owner, SessionRecord rec, CreateSessionRequest? req, CancellationToken ct)
     {
-        // Only the repeated request still has the API sources it brought. Once the cluster was asked they are stored.
-        if (req is null && (_startMarker is null || await _startMarker.OutcomeAsync(rec.Id, ct) == SessionStartOutcome.Known)) throw Unsettled();
+        // Only the repeated request still has the API sources it brought.
+        if (req is null && (_startMarker is null || (await _startMarker.RoutinesAsync([rec.Id], ct)).GetValueOrDefault(rec.Id)?.SourcesPending != false)) throw Unsettled();
         using var unattended = new CancellationTokenSource(UnattendedStart);
         await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
         try
         {
-            if (req is not null) await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
+            if (req is not null)
+            {
+                await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
+                await _store.SourcesStoredAsync(rec.Id, unattended.Token);
+            }
             await SpawnAsync(owner, rec, RequestFromRecord(rec), resume: false, unattended.Token);
         }
         catch (Exception e)
@@ -1704,6 +1708,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
+            if (once is { Sources: true }) await _store.SourcesStoredAsync(id, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
         // The session stays and can be resumed, so it keeps its sources.
@@ -3266,7 +3271,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     };
 
-    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null)
+    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null, bool refuseWithoutLogin = false)
     {
         // Resolved fresh on every (re)start so catalog entries stay live:
         // an updated shared server lands in the pod on the next resume, and
@@ -3304,6 +3309,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             context,
             async (diagnostic, resourceCt) =>
             {
+                // For a routine that exists: failed, it could not be given its schedule any more.
+                if (refuseWithoutLogin) throw new InvalidOperationException(SessionStartupFailure.Redact(diagnostic));
                 rec.Status = "Failed";
                 rec.FailureReason = SessionStartupFailure.Redact(diagnostic);
                 await StoreChangeAsync(rec, resourceCt, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason));
@@ -3626,6 +3633,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     unfinishedMoves.Add(cron.Metadata.Labels[SessionLabel]);
             }
         }
+        var missingSchedules = await ConfirmMissingAsync(records.Where(r => r.Mode == SessionMode.Scheduled && r.Status == "Scheduled"
+            && !scheduledTemplates.ContainsKey(r.Id)).Select(r => r.Id).ToList(), ct);
         var browserSummaries = await _browsers.GetSummariesAsync(
             records.Select(record => record.Id).ToArray(), ct);
         var withEphemeralMcp = await _ephemeralApiMcps.ListSessionsWithEntriesAsync(
@@ -3652,7 +3661,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             byId.TryGetValue(r.Id, out var pod);
             await ObserveFailureAsync(r, pod, ct);
             var phase = EffectivePhase(r, pod);
-            result.Add(ToInfo(r, phase, pod?.Status?.PodIP, browserSummaries[r.Id],
+            result.Add(WithSchedule(ToInfo(r, phase, pod?.Status?.PodIP, browserSummaries[r.Id],
                 withEphemeralMcp.Contains(r.Id)) with { Interruption = InterruptionInfo(interruptions.GetValueOrDefault(r.Id), phase),
                 EffectiveSecrets = SecretProvenance(r, storedSecrets,
                     r.ProjectId is not null && projectSecrets.TryGetValue(r.ProjectId, out var selection) ? selection ?? [] : [])
@@ -3668,7 +3677,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 SecretsWithdrawn = SecretsWithdrawn(r.Mode == SessionMode.Scheduled ? null : pod,
                     r.Mode == SessionMode.Scheduled ? scheduledTemplates.GetValueOrDefault(r.Id) : null, envCopies.ContainsKey(r.Id)),
                 OutdatedImage = RuntimeImageOutdated(r,
-                    pod ?? (scheduledTemplates.TryGetValue(r.Id, out var template) ? new V1Pod { Spec = template } : null)) });
+                    pod ?? (scheduledTemplates.TryGetValue(r.Id, out var template) ? new V1Pod { Spec = template } : null)) },
+                missingSchedules.GetValueOrDefault(r.Id), scheduledTemplates.ContainsKey(r.Id)));
         }
         return result;
     }
@@ -3689,6 +3699,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var secretsOutdated = false;
         var livePod = pod;
         V1PodSpec? template = null;
+        ScheduleCheck? schedule = null;
         var envCopy = await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(id), ct);
         if (pod is null && rec.Mode == SessionMode.Scheduled)
         {
@@ -3702,12 +3713,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
             catch (k8s.Autorest.HttpOperationException ex) when (ex.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                // A storage failure can retain the row after its schedule was removed.
+                // A storage failure can retain the row after its schedule was removed; such a row says "Failed".
+                schedule = (await ConfirmMissingAsync([id], ct)).GetValueOrDefault(id);
             }
         }
         var project = rec.ProjectId is null ? null : await _projects.GetAsync(owner, rec.ProjectId, ct);
         var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf([rec], project is null ? [] : [project]), ct);
-        return info with { OutdatedImage = RuntimeImageOutdated(rec, pod),
+        return WithSchedule(info, schedule, template is not null) with { OutdatedImage = RuntimeImageOutdated(rec, pod),
             ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
             ScheduleMoveUnfinished = moveUnfinished, ScheduleSecretsOutdated = secretsOutdated,
             SecretsWithdrawn = SecretsWithdrawn(livePod, template, envCopy is not null),
