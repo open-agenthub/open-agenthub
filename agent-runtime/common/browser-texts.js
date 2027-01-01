@@ -11,7 +11,8 @@
 const unattended = (env = process.env) => (env.AGENTHUB_MODE || '').toLowerCase() === 'scheduled';
 
 const USE = 'browser_navigate opens a URL and starts the browser if needed; browser_snapshot returns the '
-  + 'page text with element references for browser_click and browser_type; browser_screenshot shows the page.';
+  + 'page text with element references for browser_click and browser_type; browser_screenshot shows the page. '
+  + 'For a file use browser_click with download set to true, then browser_download_status with the transferId.';
 
 const ALONE = 'It starts signed out in every run, and nobody can help. Do not solve a captcha, guess a code '
   + 'or repeat a refused password. If a sign-in, a code or a captcha stops the work, begin your last message '

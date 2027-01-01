@@ -56,18 +56,23 @@ export class BrowserBackendClient {
   status() { return this.#request('GET'); }
   async stop() { await this.#request('DELETE'); return { phase: 'Stopped' }; }
 
-  dialog(body = {}) { return this.#request('POST', body); }
+  dialog(body = {}) { return this.#request('POST', body, '/dialog'); }
   typeSecret(name) { return this.#request('POST', { name }, '/secret-v3'); }
 
-  page(body) { return this.#request('POST', body, '/page'); }
+  page(body) {
+    return this.#request('POST', body, body.action === 'downloadClick' ? '/downloads' : '/page');
+  }
+  downloads(id) {
+    return this.#request('GET', undefined, id ? '/downloads?transferId=' + encodeURIComponent(id) : '/downloads');
+  }
 
-  async #request(method, payload, path = '/dialog') {
-    const response = await this.fetchImpl(payload ? this.url + path : this.url, {
+  async #request(method, payload, path = '') {
+    const response = await this.fetchImpl(this.url + path, {
       method,
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,
         ...(payload && { 'Content-Type': 'application/json' }) },
       body: payload && JSON.stringify(payload),
-      signal: AbortSignal.timeout(path === '/page' || path === '/secret-v3' ? 55000 : payload ? 8000 : 300_000)
+      signal: AbortSignal.timeout(path === '/page' || path === '/secret-v3' || path === '/downloads' ? 55000 : payload ? 8000 : 300_000)
     });
     const bytes = await readBounded(response, path === '/page' ? 32 * 1024 * 1024 : MAX_RESPONSE_BYTES);
     if (!response.ok) throw refusal(bytes) ?? new Error(`browser_backend_http_${response.status}`);

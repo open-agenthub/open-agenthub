@@ -1,4 +1,5 @@
 <script setup>
+import DownloadLines from './DownloadLines.vue'
 import PendingActions from './PendingActions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onShownAgain } from '../../lib/shown-again.js'
@@ -280,6 +281,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
             <MessageActions :text="item.text" :can-quote="canQuote" @quote="$emit('quote', $event)" />
           </article>
         </template>
+        <DownloadLines />
         <p v-for="entry in decided" :key="entry.key" class="conversation-note decided" data-decided-approval
           :data-decision="entry.decision">{{ entry.text }}<time v-if="entry.at" class="message-time"
             :datetime="isoMessageTime(entry.at)" :title="fullMessageTime(entry.at)">{{ shortMessageTime(entry.at) }}</time></p>

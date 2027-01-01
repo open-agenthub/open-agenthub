@@ -8,7 +8,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { api } from '../api.js'
 import { auth } from '../auth.js'
-import { BROWSER_LIMIT, BROWSER_PROMISE, MAX_SECRET_BYTES, deliveryError, entryFate, requestConflict, secretPlace, secretValueBytes, siteWarning } from '../lib/secrets.js'
+import BrowserGrantNotice from './BrowserGrantNotice.vue'
+import { MAX_SECRET_BYTES, deliveryError, entryFate, requestConflict, secretPlace, secretValueBytes, siteWarning } from '../lib/secrets.js'
 import { sessionCapabilities } from '../lib/access.js'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SecretValueField from './SecretValueField.vue'
@@ -297,7 +298,10 @@ watch(() => props.session.id, () => {
       </template>
       <label v-if="request.site && owns && !replaces[request.id]" class="any"><input v-model="anyFields[request.id]" type="checkbox" :disabled="!!busy" data-secret-request-any-field />
         <span>Also type it into normal text fields, for example a user name. Pages show what is in them.</span></label>
-      <p v-if="request.site" :id="`${uid}-${request.id}-hint`" class="hint">Goes to {{ owns ? 'your secrets' : `${request.owner}’s secrets` }}, not into the conversation. The agent gets only its name{{ owns ? '' : `, and ${request.owner} sees that you entered it` }}. {{ BROWSER_PROMISE }} {{ BROWSER_LIMIT }}</p>
+      <template v-if="request.site">
+        <p :id="`${uid}-${request.id}-hint`" class="hint">Goes to {{ owns ? 'your secrets' : `${request.owner}’s secrets` }}, not into the conversation. The agent gets only its name{{ owns ? '' : `, and ${request.owner} sees that you entered it` }}.</p>
+        <BrowserGrantNotice />
+      </template>
       <p v-else :id="`${uid}-${request.id}-hint`" class="hint">Goes to {{ owns ? 'your secrets' : `${request.owner}’s secrets` }} and to this session as <code>{{ secretPlace(request) }}</code>, not into the conversation. The agent can read it{{ owns ? '' : `, and ${request.owner} sees that you entered it` }}.</p>
       <!-- Stays at the lower edge while the rest scrolls: a file field and a phone's keyboard leave
            no room for both. -->
@@ -346,6 +350,8 @@ watch(() => props.session.id, () => {
 
 <style scoped>
 .secret-requests { flex: none; box-sizing: border-box; width: 100%; max-width: 904px; max-height: 60%; margin: 0 auto; padding: 6px 32px 0; overflow-y: auto; scroll-padding-bottom: 72px; }
+/* Keep the consent notes above the sticky actions when the phone has room. */
+.secret-requests:has([data-secret-request-site]):not(.tall) { max-height: 80%; }
 .secret-requests.none { display: contents; }
 .news { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
 .request { display: flex; flex-direction: column; gap: 8px; margin: 0 0 6px; padding: 14px 16px; border-radius: 16px; background: var(--ask); color: var(--strong); font-size: 14px; }

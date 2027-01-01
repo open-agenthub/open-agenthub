@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { BrowserSession } from '../agent-runtime/browser/session.mjs';
 
-function run(session, { action, url, ref, text, submit, format, fullPage, tab, index }) {
+function run(session, { action, url, ref, transferId, text, submit, format, fullPage, tab, index }) {
   const validUrl = value => typeof value === 'string' && value.length <= 4096;
   const validRef = typeof ref === 'string' && ref.length <= 64 && /^e\d+-\d+$/.test(ref);
   switch (action) {
     case 'snapshot': return session.snapshot();
     case 'navigate': if (validUrl(url)) return session.navigate(url); break;
+    case 'downloadClick': if (validRef) return session.downloadClick(ref, transferId); break;
     case 'click': if (validRef) return session.click(ref); break;
     case 'focusField': if (validRef) return session.focusField(ref); break;
     case 'submitField': if (validRef) return session.submitField(ref); break;
@@ -28,7 +29,7 @@ function run(session, { action, url, ref, text, submit, format, fullPage, tab, i
   throw new Error('browser_operation_failed');
 }
 
-const errors = new Set(['browser_field_unclear', 'browser_text_not_entered', 'browser_text_unconfirmed', 'stale_browser_reference',
+const errors = new Set(['download_busy', 'browser_field_unclear', 'browser_text_not_entered', 'browser_text_unconfirmed', 'stale_browser_reference',
   'invalid_browser_url', 'invalid_tab_index', 'browser_context_unavailable']);
 
 // Each tool process has its own selected tab and revision numbers. Bound abandoned
@@ -51,8 +52,8 @@ export class PageTools {
     }
   }
 
-  constructor(cdpEndpoint, readPage) {
-    this.backend = { readPage, start: async () => ({ cdpEndpoint }) };
+  constructor(cdpEndpoint, readPage, downloads) {
+    this.backend = { readPage, downloads, start: async () => ({ cdpEndpoint }) };
   }
 
   close() {

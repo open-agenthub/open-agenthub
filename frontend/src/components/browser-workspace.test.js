@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import FilesPane from './FilesPane.vue'
 import BrowserPane from './BrowserPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
-import { browserUrl, sharedBrowserUrl } from '../api.js'
+import DownloadLines from './workspace/DownloadLines.vue'
+import { api, browserUrl, sharedBrowserUrl } from '../api.js'
 
 vi.mock('../api.js', async importOriginal => {
   const actual = await importOriginal()
@@ -12,6 +14,8 @@ vi.mock('../api.js', async importOriginal => {
     browserDialog: vi.fn().mockResolvedValue({ pending: null }),
     api: {
       ...actual.api,
+      browserDownloads: vi.fn().mockResolvedValue([]),
+      armBrowserDownload: vi.fn(),
       sessionFileCapabilities: vi.fn().mockResolvedValue({ limits: { presentationPollMilliseconds: 60_000 } }),
       listSessionFiles: vi.fn().mockResolvedValue([]),
       getFilePresentation: vi.fn().mockResolvedValue(null)
@@ -126,4 +130,117 @@ describe('browser workspace', () => {
       wrapper.unmount()
     })
   })
+})
+
+it('arms one download, cancels and opens a completed file from the chat', async () => {
+  const rows = [{ transferId: 'earlier', state: 'complete', name: 'invoice.pdf', fileId: 'one',
+    site: 'https://example.com', size: 1024, discarded: 1 }]
+  api.browserDownloads.mockImplementation(async () => [...rows])
+  api.armBrowserDownload.mockImplementation(async (_, id) => {
+    if (id) rows.shift()
+    else rows.unshift({ transferId: 'next', viewer: true, state: 'armed' })
+    return { value: id ? { cancelled: true } : { transferId: 'next' } }
+  })
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  novnc.instances.at(-1).listeners.connect()
+  await flushPromises()
+  const button = wrapper.get('[data-save-download]')
+  expect(button.attributes('aria-pressed')).toBe('false')
+  await button.trigger('click')
+  await flushPromises()
+  expect(button.attributes('aria-pressed')).toBe('true')
+  await button.trigger('click')
+  await flushPromises()
+  expect(api.armBrowserDownload).toHaveBeenLastCalledWith('s1', 'next')
+  expect(button.attributes('aria-pressed')).toBe('false')
+  expect(wrapper.get('[data-download]').text()).toContain('invoice.pdf')
+  expect(wrapper.get('[data-download]').text()).toContain('1 discarded')
+  await wrapper.get('[data-download] button').trigger('click')
+  expect(wrapper.getComponent(FilesPane).props('selectedId')).toBe('one')
+  expect(wrapper.get('[data-session-split]').attributes('data-pane')).toBe('files')
+  wrapper.unmount()
+  api.browserDownloads.mockResolvedValue([])
+})
+
+it.each([[false, null], [true, 'shared']])('leaves download controls out for viewers and links', async (canWrite, sharedToken) => {
+  const wrapper = mount(SessionWorkspace, { props: {
+    session: { id: 's1', browser: { phase: 'Running' } }, canWrite, sharedToken
+  } })
+  await flushPromises()
+  novnc.instances.at(-1).listeners.connect()
+  await flushPromises()
+  expect(wrapper.find('[data-save-download]').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('identifies earlier failures and displays the effective file limit', async () => {
+  api.browserDownloads.mockResolvedValueOnce([
+    { transferId: 'limit', state: 'failed', reason: 'too_large', name: 'invoice.zip', limitBytes: 12345 },
+    { transferId: 'generated', state: 'failed', reason: 'page_generated_file' }
+  ])
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Stopped' } } },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  expect(wrapper.get('summary').text()).toBe('1 earlier download, not saved')
+  expect(wrapper.text()).toContain('invoice.zip was not saved')
+  expect(wrapper.text()).toContain('12345 B limit for Files')
+  expect(wrapper.text()).toContain('This page creates the file itself.')
+  expect(wrapper.findAll('[data-download] svg.failed')).toHaveLength(2)
+  expect(wrapper.find('[data-download] button').exists()).toBe(false)
+  wrapper.unmount()
+})
+
+it('keeps the active download notice with the return button', async () => {
+  api.armBrowserDownload.mockResolvedValueOnce({ error: 'download_busy' })
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true }
+  })
+  wrapper.getComponent(BrowserPane).vm.$emit('popout-change', true)
+  await flushPromises()
+  await wrapper.get('.browser-return [data-save-download]').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.browser-return').text()).toContain('Another download is in progress.')
+  wrapper.unmount()
+})
+
+it.each(['unmount', 'return'])('only refreshes the current view after an arm response (%s)', async mode => {
+  const request = Promise.withResolvers()
+  api.armBrowserDownload.mockReturnValueOnce(request.promise)
+  const session = id => ({ id, browser: { phase: 'Running' } })
+  const wrapper = mount(SessionWorkspace, { props: { session: session('one'), canWrite: true } })
+  await flushPromises()
+  novnc.instances.at(-1).listeners.connect()
+  await flushPromises()
+  await wrapper.get('[data-save-download]').trigger('click')
+  if (mode === 'unmount') wrapper.unmount()
+  else {
+    await wrapper.setProps({ session: session('two') })
+    await wrapper.setProps({ session: session('one') })
+  }
+  await flushPromises()
+  const reads = api.browserDownloads.mock.calls.length
+  request.resolve({ value: { transferId: 'earlier' } })
+  await flushPromises()
+  expect(api.browserDownloads.mock.calls).toHaveLength(reads)
+  if (mode !== 'unmount') wrapper.unmount()
+})
+
+it('explains how to arm after a navigation without claiming a timeout', async () => {
+  api.browserDownloads.mockResolvedValueOnce([
+    { transferId: 'page', state: 'failed', reason: 'download_not_started' }
+  ])
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Stopped' } } },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  expect(wrapper.text()).toContain('Open the page with the file, then press Save next download again.')
+  expect(wrapper.text()).not.toContain('60 seconds')
+  wrapper.unmount()
 })

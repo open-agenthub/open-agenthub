@@ -164,6 +164,7 @@ site, counts from the next request on. The session's messages are masked with th
 
 ## What this does not protect from
 
+- A site can put a value into a [download](browser-downloads.md) the agent can read. Text masking cannot protect file bytes.
 - A page can still show what was typed. If a page shows the value as readable text, a screenshot can contain it: the
   supervisor masks text, and only the field itself is covered in pictures. The web app says so.
 - An allowed site can echo input and let the agent compare what is shown. Use

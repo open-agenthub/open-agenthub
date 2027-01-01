@@ -1,4 +1,5 @@
 <script setup>
+import DownloadLines from './DownloadLines.vue'
 import ComposerIconButton from './ComposerIconButton.vue'
 import ComposerSendButton from './ComposerSendButton.vue'
 import ComposerStopButton from './ComposerStopButton.vue'
@@ -382,6 +383,7 @@ onBeforeUnmount(() => {
           <div v-else-if="item.kind === 'exit'" class="note">{{ item.text }}</div>
           <div v-else class="note">{{ item.text }}</div>
         </template>
+        <DownloadLines />
         <div v-if="drafts.length" class="bubble assistant" data-chat-draft>
           <template v-for="draft in drafts" :key="draft.index">
             <details v-if="draft.type === 'thinking'" class="fold thinking" open>
