@@ -63,9 +63,9 @@ public sealed class SessionCreationControllerTests
     public async Task ARefusedRepetition_SaysWhy(int status, string code)
     {
         _refused = new(status, code, "Why.");
-        foreach (var result in new[] { (await Controller().Create(new(), default, Key.ToString())).Result, (await Controller().Created(Key, default)).Result, (await Controller().Complete(Key, default)).Result })
+        ActionResult?[] results = [(await Controller().Create(new(), default, Key.ToString())).Result, (await Controller().Created(Key, default)).Result, (await Controller().Complete(Key, default)).Result];
+        foreach (var answer in results.Select(result => Assert.IsType<ObjectResult>(result)))
         {
-            var answer = Assert.IsType<ObjectResult>(result);
             Assert.Equal(status, answer.StatusCode);
             Assert.Equal($$"""{"code":"{{code}}","error":"Why."}""", JsonSerializer.Serialize(answer.Value));
         }

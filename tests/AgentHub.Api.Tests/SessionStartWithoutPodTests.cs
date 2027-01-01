@@ -197,7 +197,8 @@ public class SessionStartWithoutPodTests
         Assert.Equal("Pending", (await scene.Service.FindCreatedAsync("owner", key))!.Phase);
         release.SetResult();
         var info = await start;
-        Assert.Equal(("Pending", (string?)null), (info.Phase, (await scene.RowAsync(info.Id)).FailureReason));
+        Assert.Equal("Pending", info.Phase);
+        Assert.Null((await scene.RowAsync(info.Id)).FailureReason);
         Assert.Equal(["pod"], scene.Rig.Started);
     }
 
@@ -290,7 +291,8 @@ public class SessionStartWithoutPodTests
         var key = Guid.NewGuid();
         if (confirmed != "at once")
         {
-            (scene.Rig.CreateStatus, scene.Rig.LoseCreateAnswer, scene.Rig.ReadStatus) = confirmed == "found late" ? ((int?)null, true, (int?)503) : (500, false, null);
+            if (confirmed == "found late") (scene.Rig.LoseCreateAnswer, scene.Rig.ReadStatus) = (true, 503);
+            else scene.Rig.CreateStatus = 500;
             await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Routine(), key));
             (scene.Rig.CreateStatus, scene.Rig.LoseCreateAnswer, scene.Rig.ReadStatus) = (null, false, null);
         }
@@ -424,7 +426,10 @@ public class SessionStartWithoutPodTests
             if (lookup) await scene.Service.FindCreatedAsync("owner", key);
             else await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
         }
-        catch (SessionCreationRefusedException) { }
+        catch (SessionCreationRefusedException)
+        {
+            // "Not known" is an allowed answer here; only what is left of the routine counts.
+        }
         Assert.Equal(routine.Id, Assert.Single(await RoutinesAsync(scene)).Id);
     }
 
@@ -497,7 +502,11 @@ public class SessionStartWithoutPodTests
         await gate.Seen.Task.WaitAsync(TimeSpan.FromSeconds(5));
         var first = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
         gate.Go.SetResult();
-        try { await delayed; } catch(SessionCreationRefusedException) {}
+        try { await delayed; }
+        catch (SessionCreationRefusedException)
+        {
+            // The late hub may say that it does not know. What counts is that it changes nothing.
+        }
         var next = await scene.Service.CreateSessionOnceAsync("owner", Routine(), key);
         Assert.True(first.Id == next.Id, $"rows={(await RoutinesAsync(scene)).Count}, schedules={scene.Rig.CreatedSchedules.Count}");
     }
