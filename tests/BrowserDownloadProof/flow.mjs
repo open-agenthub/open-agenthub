@@ -122,7 +122,7 @@ try {
   const cards = api + '/api/browser-uploads'
   const portalPage = supervisor.context.pages().find(tab => tab.url().startsWith('http://127.0.0.1:'))
   const choose = (await call('browser_snapshot')).elements.find(item => item.name === 'Choose')
-  for (const expected of ['declined', 'changed', 'uploaded']) {
+  for (const expected of ['declined', 'changed', 'uploaded', 'page_changed']) {
     await writeFile(workspace, 'one,two')
     const result = call('browser_upload', { ref: choose.ref, files: [{ fileId: invoice }, { path: workspace }] })
     let card
@@ -138,6 +138,7 @@ try {
       headers: { ...headers, 'X-Fixture-User': who }, body: JSON.stringify({ allow: expected !== 'declined' }) })
     assert.equal((await decide('bob')).status, 409)
     if (expected === 'changed') await writeFile(workspace, 'two,one')
+    if (expected === 'page_changed') await portalPage.reload()
     assert.equal((await decide('alice')).status, 204)
     assert.equal((await decide('alice')).status, 409)
     assert.equal((await result).state, expected)
