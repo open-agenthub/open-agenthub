@@ -135,6 +135,32 @@ public sealed class SessionExpiryWorkingPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task TheAnswerAboutRepositorySettingsBelongsToOneLaunch()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        var controller = scene.Controller("token-s");
+        async Task<RepositorySettingsReport?> Stored() => (await scene.Db.Sessions.GetByIdAsync("s"))!.RepositorySettingsReport;
+        RepositorySettingsReport Left(params string[] files) => new(files, [], []);
+        var launch = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", launch);
+        controller.Request.Headers["X-Agent-Launch"] = launch;
+        Assert.Null(await Stored());
+        Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportRepositorySettings("s", Left(), default));
+        foreach (var bad in new[] { Left(""), Left(new string('x', 201)), Left("a\u202eb"), Left("a\nb"), Left([.. Enumerable.Repeat("x", 51)]), new(null!, [], []) })
+            Assert.IsType<BadRequestResult>(await controller.ReportRepositorySettings("s", bad, default));
+        // Nothing to leave out is an answer too.
+        await controller.ReportRepositorySettings("s", Left(), default);
+        Assert.Empty((await Stored())!.LeftOut);
+        await controller.ReportRepositorySettings("s", new([".mcp.json"], [".codex/config.toml"], [".claude/x"]), default);
+        var stored = (await Stored())!;
+        Assert.Equal([".mcp.json", ".codex/config.toml", ".claude/x"], [.. stored.LeftOut, .. stored.Present, .. stored.Own]);
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", Guid.NewGuid().ToString("N"));
+        await controller.ReportRepositorySettings("s", Left("late"), default);
+        Assert.Null(await Stored());
+    }
+
+    [PostgreSqlFact]
     public async Task AModelReportIsDisplayOnlyAndBelongsToOneLaunch()
     {
         await using var scene = await Scene.StartAsync();

@@ -832,11 +832,17 @@ public sealed record SessionInterruptionInfo(string State, int Attempts, DateTim
 
 public record RuntimeMcpProblem(string Name, string Reason);
 
+/// <summary>What the runtime did with the repository's agent settings at this start: files it left out, files that stay
+/// because of local changes, and files that are not from the repository. Empty lists mean there was nothing.</summary>
+public record RepositorySettingsReport(string[] LeftOut, string[] Present, string[] Own);
+
 public record SessionInfo
 {
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];
+    /// <summary>Null until the runtime of this start has answered. One that does not know the setting never does.</summary>
+    public RepositorySettingsReport? RepositorySettingsReport { get; init; }
     public SessionInterruptionInfo? Interruption { get; init; }
     public long ExecutionGeneration { get; init; }
     public bool ProviderSwitchPending { get; init; }

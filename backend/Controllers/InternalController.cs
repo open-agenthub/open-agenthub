@@ -368,8 +368,7 @@ public sealed class InternalController : ControllerBase
         if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
         if (body.Servers is not { Length: > 0 and <= 50 } || body.Servers.Any(p =>
             string.IsNullOrEmpty(p?.Name) || p.Name.EnumerateRunes().Count() > 64 ||
-            p.Name.Any(c => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f' or
-                >= '\u2028' and <= '\u202e' or >= '\u2066' and <= '\u2069') ||
+            p.Name.Any(Unprintable) ||
             p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
                 "header" or "token" or "url" or "other" or "approval"))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)
@@ -383,6 +382,30 @@ public sealed class InternalController : ControllerBase
         await _store.SetRuntimeMcpProblemsAsync(id, session.CallbackToken, _run.Recorded, launch, body.Servers, ct);
         return NoContent();
     }
+
+    /// <summary>Whether and how the runtime left the repository's agent settings out (docs/project-agent-settings.md).
+    /// Names of files only. An empty report says that there was nothing to leave out.</summary>
+    [HttpPost("repository-settings-report")]
+    [RequestSizeLimit(65536)]
+    public async Task<IActionResult> ReportRepositorySettings(string id, [FromBody] RepositorySettingsReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (new[] { body.LeftOut, body.Present, body.Own }.Any(files => files is not { Length: <= 50 } || files.Any(file =>
+            string.IsNullOrEmpty(file) || file.EnumerateRunes().Count() > 200 || file.Any(Unprintable)))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRepositorySettingsReportAsync(id, session.CallbackToken, _run.Recorded, launch, body, ct);
+        return NoContent();
+    }
+
+    private static bool Unprintable(char c) => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f' or
+        >= '\u2028' and <= '\u202e' or >= '\u2066' and <= '\u2069';
 
     [HttpPost("reported-model")]
     [RequestSizeLimit(1024)]

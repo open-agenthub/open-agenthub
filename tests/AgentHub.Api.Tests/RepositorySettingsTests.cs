@@ -59,6 +59,20 @@ public class RepositorySettingsTests
     }
 
     [Fact]
+    public void AScheduleWithAnImageOfItsOwn_KeepsIt_AndGetsTheCurrentRuntime()
+    {
+        V1PodSpec Spec(params V1Container[] init) => new() { Containers = [new() { Name = "agent", Image = "example.com/own:1" }], InitContainers = init };
+        var operations = ScheduledTemplateUpdate.CopiedRuntimeOperations(Spec(
+            new() { Name = "prepare-tmp", Image = "example.com/claude:old" }, new() { Name = "git-clone", Image = "example.com/git:1" },
+            new() { Name = "copy-runtime", Image = "example.com/claude:old" }), "example.com/claude:new").Select(o => KubernetesJson.Serialize(o)).ToList();
+        Assert.Equal(2, operations.Count);
+        Assert.All(operations, o => Assert.Contains("example.com/claude:new", o));
+        Assert.Contains(operations, o => o.Contains("/initContainers/0/image")); Assert.Contains(operations, o => o.Contains("/initContainers/2/image"));
+        Assert.Empty(ScheduledTemplateUpdate.CopiedRuntimeOperations(Spec(new V1Container { Name = "copy-runtime", Image = "example.com/claude:new" }), "example.com/claude:new"));
+        Assert.Empty(ScheduledTemplateUpdate.CopiedRuntimeOperations(new V1PodSpec { Containers = [] }, "x"));
+    }
+
+    [Fact]
     public async Task AnEditWithoutTheField_ChangesNeitherTheValueNorTheTemplate()
     {
         await using var rig = await ScheduleClusterRig.Start();

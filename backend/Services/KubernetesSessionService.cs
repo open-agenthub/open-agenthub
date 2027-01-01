@@ -3013,8 +3013,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
             // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
             // It also does not know how to leave a repository's settings out, and would start with them.
-            if ((browser == true || repositorySettings == false) && string.IsNullOrWhiteSpace(record.Image))
-                operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
+            var runtime = AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
+            if (string.IsNullOrWhiteSpace(record.Image))
+            {
+                if (browser == true || repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, runtime));
+            }
+            // An image of its own stays. The runtime that the pod copies into it is the hub's.
+            else if (repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),
@@ -4410,7 +4415,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
         ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
-        RuntimeMcpProblems = r.RuntimeMcpProblems,
+        RuntimeMcpProblems = r.RuntimeMcpProblems, RepositorySettingsReport = r.RepositorySettingsReport,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),

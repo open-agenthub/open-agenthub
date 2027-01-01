@@ -40,6 +40,15 @@ The state before is kept in `.git/agenthub-sparse-checkout.json`.
 The agent is told which files are missing. Otherwise it takes them for deleted, and `git add` refuses a file outside the
 selection with a message about "sparse-checkout".
 
+## The answer of the runtime
+
+A session that is to run without the settings reports at its start what it did: the files left out, files that stay, or that there
+was nothing. No answer means that the runtime does not know the setting, and that the repository's settings may be in use. The
+hub cannot see that before the start. A custom image is not such a case: every new pod copies the hub's runtime into it.
+
+A routine keeps the runtime that its schedule was written with. Leaving the settings out therefore also moves it to the current
+one. A custom image stays, and only the runtime that is copied into it changes.
+
 ## Limits
 
 - It is not isolation. The agent reads and runs the repository's code and can undo this with one command.

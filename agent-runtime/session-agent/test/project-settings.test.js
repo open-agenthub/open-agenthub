@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { apply, bringBack, leaveOut, projectSettingsText } = require('../../common/project-settings');
+const { apply, bringBack, leaveOut, projectSettingsText, startReport } = require('../../common/project-settings');
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
@@ -273,4 +273,17 @@ test('a stash with a change in a hidden file loses nothing', t => {
   assert.deepEqual(leaveOut(clone), { leftOut: ['sub/.codex/config.toml'], present: ['.codex/config.toml'] });
   bringBack(clone);
   assert.match(git(clone, 'status', '--porcelain'), /^ M \.codex\/config\.toml$/m);
+});
+
+test('the hub always gets an answer when the settings are to be left out', t => {
+  const { clone } = repositories(t);
+  const env = { AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: '0', AGENTHUB_PROJECT_SETTINGS_REPORT: path.join(clone, '../report.json') };
+  apply(env);
+  assert.deepEqual(startReport(env), { leftOut: ['.codex/config.toml', 'sub/.codex/config.toml'], present: [], own: [] });
+  fs.rmSync(env.AGENTHUB_PROJECT_SETTINGS_REPORT);
+  assert.deepEqual(startReport(env), { leftOut: [], present: [], own: [] });
+  fs.writeFileSync(env.AGENTHUB_PROJECT_SETTINGS_REPORT, JSON.stringify({ leftOut: [...Array(60).keys()].map(String), own: ['x'.repeat(300), 'a\nb', 7] }));
+  const report = startReport(env);
+  assert.deepEqual([report.leftOut.length, report.own[0].length, report.own[1]], [50, 200, 'a b']);
+  for (const value of ['1', undefined]) assert.equal(startReport({ ...env, AGENTHUB_PROJECT_SETTINGS: value }), null);
 });
