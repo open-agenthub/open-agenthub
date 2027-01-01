@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { mount, flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ adminOverview: vi.fn(), startLicenseCheckout: vi.fn(), claimLicense: vi.fn() }))
+const mocks = vi.hoisted(() => ({ adminOverview: vi.fn(), activateLicense: vi.fn(), startLicenseCheckout: vi.fn(), claimLicense: vi.fn() }))
 vi.mock('../api.js', () => ({ api: mocks, auth: {} }))
 import AdminView from './AdminView.vue'
 
@@ -43,7 +43,7 @@ describe('licence report health', () => {
 
 describe('admin overview recovery', () => {
   const view = section => mount(AdminView, {
-    props: { embedded: true, section }, global: { stubs: { UserRolesCard: true } }
+    attachTo: document.body, props: { embedded: true, section }, global: { stubs: { UserRolesCard: true } }
   })
 
   it.each(['seats', 'billing', 'license'])('lets %s recover from a failed first load', async section => {
@@ -52,9 +52,11 @@ describe('admin overview recovery', () => {
     await flushPromises()
     expect(wrapper.get('[role=alert]').text()).toContain('Could not load')
     expect(wrapper.find('section.card').exists()).toBe(false)
+    wrapper.get('[data-overview-retry]').element.focus()
     await wrapper.get('[data-overview-retry]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-overview-retry]').exists()).toBe(false)
+    expect(document.activeElement).toBe(wrapper.get('.pane-head').element)
     expect(wrapper.find('section.card').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -75,8 +77,83 @@ describe('admin overview recovery', () => {
     wrapper.unmount()
   })
 
+  it('keeps focus through another failure and does not steal it on success', async () => {
+    let finish
+    mocks.adminOverview.mockRejectedValueOnce(new Error('503'))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(overview())
+    const wrapper = view('license')
+    await flushPromises()
+    const retry = wrapper.get('[data-overview-retry]')
+    retry.element.focus()
+    await retry.trigger('click')
+    expect(retry.attributes('aria-disabled')).toBe('true')
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+    await retry.trigger('click')
+    expect(mocks.adminOverview).toHaveBeenCalledTimes(2)
+    finish({ users: [] })
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('Could not load')
+    expect(document.activeElement).toBe(retry.element)
+    const other = document.body.appendChild(document.createElement('button'))
+    await retry.trigger('click')
+    other.focus()
+    await flushPromises()
+    expect(document.activeElement).toBe(other)
+    other.remove()
+    wrapper.unmount()
+  })
+
+  it('keeps the previous license for an incomplete refresh', async () => {
+    mocks.adminOverview.mockResolvedValueOnce(overview()).mockResolvedValueOnce({ users: [] })
+    const wrapper = view('license')
+    await flushPromises()
+    await wrapper.get('[data-refresh-report]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('may be out of date')
+    expect(wrapper.get('[data-report-health]').text()).toContain('HTTP 503')
+    expect(wrapper.find('[data-get-license]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('ignores a refresh that arrives after the new license report', async () => {
+    let finish
+    mocks.adminOverview.mockResolvedValueOnce(overview())
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce(overview({ lastReportError: 'Current report' }))
+    mocks.activateLicense.mockResolvedValueOnce()
+    const wrapper = view('license')
+    await flushPromises()
+    await wrapper.get('[data-refresh-report]').trigger('click')
+    await wrapper.get('textarea').setValue('fixture')
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[data-report-health]').text()).toContain('Current report')
+    finish(overview())
+    await flushPromises()
+    expect(wrapper.get('[data-report-health]').text()).toContain('Current report')
+    wrapper.unmount()
+  })
+
+  it('keeps the action error when another overview request fails', async () => {
+    mocks.adminOverview.mockResolvedValueOnce(overview()).mockRejectedValue(new Error('503'))
+    mocks.activateLicense.mockRejectedValueOnce(new Error('Activation failed'))
+    const wrapper = view('license')
+    await flushPromises()
+    await wrapper.get('[data-refresh-report]').trigger('click')
+    await flushPromises()
+    await wrapper.get('textarea').setValue('fixture')
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    await wrapper.get('[data-overview-retry]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Activation failed')
+    expect(wrapper.text()).toContain('may be out of date')
+    wrapper.unmount()
+  })
+
   it.each(['start-checkout', 'claim-license'])('keeps the form after %s fails', async action => {
-    mocks.adminOverview.mockResolvedValueOnce(overview({ license: {} }))
+    mocks.adminOverview.mockResolvedValueOnce(overview({ license: { valid: false } }))
     const method = action === 'start-checkout' ? mocks.startLicenseCheckout : mocks.claimLicense
     method.mockRejectedValueOnce(new Error('Action failed'))
     const wrapper = view('billing')

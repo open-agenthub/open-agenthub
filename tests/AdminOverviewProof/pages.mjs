@@ -43,9 +43,15 @@ try {
         const box = await retry.boundingBox()
         assert.ok(box.height >= (width === 390 ? 44 : 24) && box.y + box.height <= page.viewportSize().height)
         assert.ok(await retry.evaluate(el => getComputedStyle(el).outlineStyle !== 'none'))
+        const firstAlert = await page.locator('.admin-page [role=alert]').elementHandle()
+        await retry.press('Enter')
+        await page.waitForFunction(old => !old.isConnected, firstAlert)
+        await page.locator('.admin-page [role=alert]').waitFor()
+        assert.ok(await retry.evaluate(el => el === document.activeElement))
         offline = false
         await retry.press('Enter')
-        await page.locator('.admin-page .card').first().waitFor()
+        await page.locator('.admin-page section.card').first().waitFor()
+        assert.ok(await page.locator('.admin-page .pane-head').evaluate(el => el === document.activeElement))
         if (tab === 'license') {
           offline = true
           await page.click('[data-refresh-report]')

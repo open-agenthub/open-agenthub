@@ -21,6 +21,8 @@ const loading = ref(true)
 // An action can fail while the last overview is still usable.
 const overviewFailed = ref(false)
 const warning = ref(null)
+const retry = ref(null)
+const heading = ref(null)
 const error = ref('')
 
 const token = ref('')
@@ -37,19 +39,23 @@ const badge = computed(() => licenseBadge(lic.value))
 const badgeLabel = computed(() => licenseBadgeLabel(lic.value))
 const overBooked = computed(() => seatOverbooked(seats.value))
 
+// An action may request a newer report while an earlier refresh is still pending.
+let latest = 0
 async function load() {
-  loading.value = true; error.value = ''
-  try {
-    const overview = await api.adminOverview()
-    if (overview) data.value = overview
-    overviewFailed.value = !overview
-  } catch {
-    overviewFailed.value = true
-  } finally { loading.value = false }
-  // The refresh control can be several screens below the warning on a phone.
-  if (overviewFailed.value && data.value) {
+  const request = ++latest
+  loading.value = true
+  const overview = await api.adminOverview().catch(() => null)
+  if (request !== latest) return
+  loading.value = false
+  overviewFailed.value = typeof overview?.license?.valid !== 'boolean' || !Array.isArray(overview.users)
+  if (!overviewFailed.value) {
+    data.value = overview
+    // Move focus before removing Retry only if the person stayed on it.
+    if (retry.value && document.activeElement === retry.value) heading.value?.focus()
+  } else if (data.value) {
+    // The refresh control can be several screens below the warning on a phone.
     await nextTick()
-    warning.value?.scrollIntoView?.({ block: 'nearest' })
+    if (request === latest) warning.value?.scrollIntoView?.({ block: 'nearest' })
   }
 }
 onMounted(load)
@@ -153,18 +159,19 @@ function fmtDateTime(d) {
   <div class="admin-page">
     <div v-if="!embedded" class="bar">
       <button class="back" @click="$emit('close')">‹ Back</button>
-      <span class="title">Admin</span>
+      <span ref="heading" tabindex="-1" class="title">Admin</span>
     </div>
 
     <div class="embed">
       <div class="embed-inner">
-        <h3 v-if="embedded && section === 'license'" class="pane-head">License</h3>
-        <h3 v-else-if="embedded && section === 'seats'" class="pane-head">Users &amp; seats</h3>
-        <h3 v-else-if="embedded && section === 'billing'" class="pane-head">Billing &amp; invoices</h3>
+        <h3 v-if="embedded && section === 'license'" ref="heading" tabindex="-1" class="pane-head">License</h3>
+        <h3 v-else-if="embedded && section === 'seats'" ref="heading" tabindex="-1" class="pane-head">Users &amp; seats</h3>
+        <h3 v-else-if="embedded && section === 'billing'" ref="heading" tabindex="-1" class="pane-head">Billing &amp; invoices</h3>
         <p v-if="error" class="err" role="alert">{{ error }}</p>
         <div v-if="overviewFailed" ref="warning" class="card">
-          <p role="alert">{{ data ? 'Could not refresh this page. The information shown may be out of date.' : 'Could not load this page.' }}</p>
-          <button type="button" data-overview-retry :disabled="loading" @click="load">{{ loading ? 'Trying again…' : 'Try again' }}</button>
+          <p v-if="loading" role="status">Refreshing this page…</p>
+          <p v-else role="alert">{{ data ? 'Could not refresh this page. The information shown may be out of date.' : 'Could not load this page.' }}</p>
+          <button type="button" ref="retry" data-overview-retry :aria-disabled="loading" @click="!loading && load()">{{ loading ? 'Trying again…' : 'Try again' }}</button>
         </div>
         <p v-else-if="loading" class="muted">Loading…</p>
 

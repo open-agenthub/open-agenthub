@@ -10,7 +10,7 @@ CHROMIUM=/path/to/chromium node tests/AdminOverviewProof/pages.mjs /tmp/admin-af
 ```
 
 The check returns 503 for each admin tab's first data request. It exercises Retry
-by keyboard on the three overview tabs, and a failed refresh on License. It saves
+by keyboard through a second failure and recovery on the three overview tabs, and a failed refresh on License. It saves
 390 and 1440 px light and dark screenshots outside the checkout. To capture the
 old pages, copy this proof into a separate worktree of the base revision, repeat
 the commands there with a different output directory and append `--before` to
