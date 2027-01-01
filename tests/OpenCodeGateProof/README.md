@@ -21,6 +21,11 @@ Without the `npmrc` OpenCode can take many GB (#1034). Needs Linux, the `node_mo
 (`PROOF_NODE_MODULES`, by default the one of the session this runs in) and the ports 17682, 18992 and 18993. Model and hub are local, and no account is
 needed. A failed case keeps its folder with the log.
 
-Result with 1.19.6: 24 of 24, about two minutes. With 1.18.35 the 23 cases about OpenCode itself had the same result.
+Result with 1.18.35 and with 1.19.6: 24 of 24, about two minutes.
+
+A case must not pass because nothing happened. Reaching the time limit fails, a refusal has to be in the result that the model gets, and a
+session without a model has to end with OpenCode's own "Model not found". When you change a case, break it once on purpose. These were broken and
+failed: a turn without the subagent, an OpenCode that crashes or hangs at the start, the plugin and the provider list left whole, a model that stops
+answering, a project without the rule, and a runtime without `withoutRepositoryProviders` (the four provider cases and the one with our key).
 
 Not covered: a sign-in, a model of a real provider, and a resumed session.

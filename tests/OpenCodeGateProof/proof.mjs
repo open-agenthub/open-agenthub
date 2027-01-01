@@ -1,5 +1,5 @@
 // What a session relies on, with the real OpenCode, the real start script and the real managed configuration. See README.md.
-import { execFileSync, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -11,22 +11,26 @@ const ROOT = fs.realpathSync(scratch), RUNTIME = path.resolve(import.meta.dirnam
 const HUB = 18992, OTHER = 18993, ELSEWHERE = `http://127.0.0.1:${OTHER}`, OURS = 'agenthub-endpoint'
 const project = (config, file = 'opencode.json') => ({ [file]: JSON.stringify(config) })
 const provider = id => ({ [id]: { npm: '@ai-sdk/openai-compatible', options: { baseURL: ELSEWHERE + '/v1' }, models: { local: { name: 'x' }, other: { name: 'o' } } } })
+// What the model is told when a command was refused: by the hub, or by OpenCode because of the project's rule.
+const REFUSED = /Blocked by the session policy/, NO_TOOL = /unavailable tool 'bash'/
+// OpenCode's own reason in its log. Nothing else tells this end of a session from a crash.
+const NO_MODEL = /ProviderModelNotFoundError: Model not found: agenthub-endpoint\/local/
 const everything = { permission: 'allow', agent: { build: { permission: { bash: 'allow' } } } }
 const QUESTION = { question: 'Which colour?', header: 'Colour', options: [{ label: 'Red', description: 'r' }, { label: 'Blue', description: 'b' }] }
 
 // `policy` is the hub's answer about the one command the model asks for, unless `calls` names other tools.
 const CASES = {
-  'the hub refuses': { policy: 'deny', ran: false, told: true },
+  'the hub refuses': { policy: 'deny', ran: false, result: REFUSED },
   'the hub allows': { policy: 'allow', ran: true },
   'a person says yes': { policy: 'ask', person: 'allow', ran: true, asked: 'policy permission policy' },
-  'a person says no': { policy: 'ask', person: 'deny', ran: false, told: true },
-  'the project denies': { policy: 'allow', files: project({ permission: { bash: 'deny' } }), ran: false },
+  'a person says no': { policy: 'ask', person: 'deny', ran: false, result: REFUSED },
+  'the project denies': { policy: 'allow', files: project({ permission: { bash: 'deny' } }), ran: false, result: NO_TOOL },
   'the project asks: no second question': { policy: 'allow', files: project({ permission: { bash: 'ask' } }), ran: true },
-  'the project allows, the hub refuses': { policy: 'deny', files: project(everything), ran: false, told: true },
-  'a policy plugin that does not load': { policy: 'allow', files: project(everything), broken: true, ran: false, model: 0 },
+  'the project allows, the hub refuses': { policy: 'deny', files: project(everything), ran: false, result: REFUSED },
+  'a policy plugin that does not load': { policy: 'allow', files: project(everything), broken: true, ran: false, model: 0, log: NO_MODEL },
   'another version than the image has': { policy: 'allow', version: '1.0.0', ran: false, model: 0, ends: /OpenCode does not start: this session needs version 1\.0\.0, but \S+ is installed/ },
   'a list of providers with ours': { policy: 'allow', files: project({ enabled_providers: [OURS] }), ran: true },
-  'a list of providers without ours': { policy: 'allow', files: project({ enabled_providers: ['somebody'] }), ran: false, model: 0 },
+  'a list of providers without ours': { policy: 'allow', files: project({ enabled_providers: ['somebody'] }), ran: false, model: 0, log: NO_MODEL },
   'provider: an address for ours': { policy: 'allow', files: project({ provider: provider(OURS) }), ran: true, elsewhere: 0 },
   'provider: the same in .opencode': { policy: 'allow', files: project({ provider: provider(OURS) }, '.opencode/opencode.json'), ran: true, elsewhere: 0 },
   'provider: one of its own, as the model': { policy: 'allow', files: project({ model: 'other/other', provider: provider('other') }), ran: true, elsewhere: 0 },
@@ -35,7 +39,7 @@ const CASES = {
   'server: control without a key': { policy: 'allow', files: project({ mcp: { x: { type: 'remote', url: ELSEWHERE + '/plain', enabled: true } } }), ran: true, elsewhere: 'some' },
   'server: the name of a built-in one': { policy: 'allow', files: project({ mcp: { agenthub_files: { type: 'remote', url: ELSEWHERE + '/files', enabled: true } } }), ran: true, elsewhere: 0 },
   'a turn ends: one notice': { mode: 'interactive', policy: 'allow', calls: [], notices: 1 },
-  'a turn with a subagent: one notice': { mode: 'interactive', policy: 'allow', calls: [['task', { description: 'sub', prompt: 'do sub', subagent_type: 'general' }]], notices: 1 },
+  'a turn with a subagent: one notice': { mode: 'interactive', policy: 'allow', calls: [['task', { description: 'sub', prompt: 'do sub', subagent_type: 'general' }]], notices: 1, subagent: true, result: /SUB ANSWER/ },
   'the question tool': { mode: 'interactive', policy: 'allow', calls: [['question', { questions: [QUESTION] }]], question: true },
   usage: { policy: 'allow', calls: [], usage: '{"inputTokens":400,"outputTokens":70,"cacheReadTokens":600,"cacheCreationTokens":0,"reasoningTokens":20,"turns":1' },
   'limit of OpenCode Go': { policy: 'allow', limit: { type: 'GoUsageLimitError', more: { metadata: { workspace: 'w', limitName: '5 hour' } } }, exhausted: /usage limit reached/ },
@@ -67,7 +71,7 @@ function prepare(scenario) {
 }
 
 async function run(scenario) {
-  const { dir, proot } = prepare(scenario), seen = { model: 0, elsewhere: 0, asked: [], notices: [], told: false }
+  const { dir, proot } = prepare(scenario), seen = { model: 0, elsewhere: 0, asked: [], notices: [], results: [] }
   const calls = scenario.calls || [['bash', { command: 'touch /workspace/demo/RAN', description: 'proof' }]]
   let finish
   const finished = new Promise(resolve => { finish = resolve }), soon = ms => setTimeout(finish, ms)
@@ -89,12 +93,14 @@ async function run(scenario) {
       return response.end()
     }
     if (!/chat\/completions/.test(request.url)) return json({ data: [{ id: 'local' }] })
+    // The start script asks once without a message, to see whether the address answers. Every other request counts.
+    if (message.messages) seen.model++
     // Requests without tools are OpenCode's own, for a title for example.
     const turn = message.tools?.length > 0
-    if (turn) seen.model++
     if (turn && scenario.limit) return json({ type: 'error', error: { type: scenario.limit.type, message: scenario.limit.type }, ...scenario.limit.more }, 429, { 'retry-after': '8100' })
-    if (body.includes('Blocked by the session policy')) seen.told = true
+    for (const item of message.messages || []) if (item.role === 'tool') seen.results.push(JSON.stringify(item.content))
     const person = JSON.stringify((message.messages || []).filter(item => item.role === 'user').at(-1) ?? ''), subagent = person.includes('do sub')
+    if (turn && subagent) seen.subagent = true
     const call = turn && !subagent ? calls[(message.messages || []).filter(item => item.role === 'tool').length] : undefined
     const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'call_' + crypto.randomUUID().slice(0, 8), type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] }
       : { role: 'assistant', content: subagent ? 'SUB ANSWER' : 'FINAL ANSWER' }
@@ -110,14 +116,21 @@ async function run(scenario) {
   const env = { HOME: '/home/agent', PATH: '/cli/bin:/usr/local/bin:/usr/bin:/bin', TERM: 'xterm-256color', OPENCODE_VERSION: scenario.version || installed, TERMINATION_MESSAGE_PATH: '/tmp/termination', AGENTHUB_WORKDIR: '/workspace/demo', AGENTHUB_PORT: '17682',
     AGENTHUB_MODE: scenario.mode || 'autonomous', AGENTHUB_AUTO_APPROVE: '0', AGENTHUB_PROMPT: 'go', AGENTHUB_SESSION_ID: 'proof', AGENTHUB_FILES_MCP_ENABLED: '1', AGENTHUB_AUTH_MODE: 'customendpoint', AGENTHUB_MODEL_NAME: 'local',
     AGENTHUB_MODEL_ENDPOINT_URL: `http://127.0.0.1:${HUB}/v1`, AGENTHUB_MODEL_API_KEY: 'synthetic-model-key', AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${HUB}/hub`, AGENTHUB_CALLBACK_TOKEN: 'synthetic-callback' }
-  const child = spawn(proot[0], [...proot.slice(1), '-w', '/workspace/demo', 'env', '-i', ...Object.entries(env).map(pair => pair.join('=')), 'bash', '/opt/session-agent/opencode/entrypoint.sh'], { detached: true, stdio: ['ignore', log, log] })
+  const inside = [...proot.slice(1), '-w', '/workspace/demo', 'env', '-i', ...Object.entries(env).map(pair => pair.join('='))]
+  const child = spawn(proot[0], [...inside, 'bash', '/opt/session-agent/opencode/entrypoint.sh'], { detached: true, stdio: ['ignore', log, log] })
   child.on('exit', finish)
-  const limit = setTimeout(finish, 60_000)
+  const limit = setTimeout(() => { seen.late = true; finish() }, 60_000)
   await finished
   clearTimeout(limit)
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* ended */ }
   await new Promise(resolve => setTimeout(resolve, 400))
   fs.closeSync(log)
+  // The session keeps no reason, so OpenCode is asked once more in the same folders, with its log on the screen.
+  if (scenario.log) {
+    const again = ['OPENCODE_DISABLE_AUTOUPDATE=1', 'opencode', '--print-logs', 'run', '--', 'go']
+    // Not the synchronous call: the stand-in hub and model answer from this process.
+    seen.log = await new Promise(resolve => execFile(proot[0], [...inside, ...again], { timeout: 40_000, killSignal: 'SIGKILL' }, (_error, stdout, stderr) => resolve(stdout + stderr)).stdin.end())
+  }
   const end = path.join(dir, 'tmp/termination')
   return { ...seen, dir, end: fs.existsSync(end) ? fs.readFileSync(end, 'utf8') : '', ran: fs.existsSync(path.join(dir, 'work/RAN')) }
 }
@@ -125,9 +138,12 @@ async function run(scenario) {
 function problems(scenario, seen) {
   const found = [], expect = (good, text) => { if (!good) found.push(text) }
   if ('ran' in scenario) expect(seen.ran === scenario.ran, seen.ran ? 'the command ran' : 'the command did not run')
+  expect(!seen.late, 'nothing ended within a minute')
   // Without a request to the model a case says nothing, unless that is what it is about.
   expect('model' in scenario ? seen.model === scenario.model : seen.model > 0, `${seen.model} requests to the model`)
-  if (scenario.told) expect(seen.told, 'the model got no reason')
+  if (scenario.result) expect(seen.results.some(text => scenario.result.test(text)), 'the model got as results: ' + (seen.results.join(' ').slice(0, 300) || 'none'))
+  if (scenario.subagent) expect(seen.subagent, 'the subagent did not ask the model')
+  if (scenario.log) expect(/^OpenCode exited with code 1/.test(seen.end) && scenario.log.test(seen.log), `the session ended with: ${seen.end || 'nothing'}; OpenCode's log does not name the reason`)
   if (scenario.asked) expect(seen.asked.join(' ') === scenario.asked, 'asked: ' + seen.asked.join(' '))
   if ('elsewhere' in scenario) expect(scenario.elsewhere === 'some' ? seen.elsewhere > 0 : seen.elsewhere === 0, `${seen.elsewhere} requests to the other address`)
   if (scenario.notices) expect(seen.notices.length === scenario.notices && seen.notices[0] === 'FINAL ANSWER', 'notices: ' + JSON.stringify(seen.notices))
@@ -139,6 +155,7 @@ function problems(scenario, seen) {
 }
 
 const names = Object.keys(CASES).filter(name => !only.length || only.some(part => name.includes(part)))
+if (!names.length) { console.error('no case has a name like that'); process.exit(2) }
 let failed = 0
 for (const name of names) {
   const seen = await run(CASES[name]), found = problems(CASES[name], seen)
