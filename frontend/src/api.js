@@ -1,4 +1,4 @@
-import { auth, getIdToken, getToken, login } from './auth.js'
+import { auth, getIdToken, getToken, signInAgain } from './auth.js'
 import { failureText, SIGN_IN_EXPIRED, UNREACHABLE } from './lib/errors.js'
 import { setHubTime } from './lib/clock.js'
 export { initAuth, auth, config } from './auth.js'
@@ -13,9 +13,10 @@ async function authHeaders() {
 }
 
 // On 401, sign in again: back to the provider (expired or invalid token), or back to the key
-// prompt in API-key mode (the stored key was rotated).
-function handle401() {
-  if (auth.enabled) login()
+// prompt in API-key mode (the stored key was rotated). `stay` only says so: the page repeats some
+// requests, and it alone knows whether a newer one was answered in the meantime (#927).
+function handle401(stay = false) {
+  if (auth.enabled && !stay) signInAgain()
   throw Object.assign(new Error(SIGN_IN_EXPIRED), { status: 401 })
 }
 
@@ -50,11 +51,11 @@ async function responseError(res) {
 
 // `sending` is asked right before the request leaves: false drops it. The login may have to be renewed
 // first, which takes as long as the identity provider does. `answered` gets a successful answer itself.
-async function req(method, path, body, signal, { cache, answered, sending, extra } = {}) {
+async function req(method, path, body, signal, { cache, answered, sending, extra, stay } = {}) {
   const headers = { 'Content-Type': 'application/json', ...extra, ...(await authHeaders()) }
   if (sending && !sending()) throw new DOMException('Cancelled before it was sent.', 'AbortError')
   const res = await send(`/api${path}`, { method, headers, body: body == null ? undefined : JSON.stringify(body), signal, cache })
-  if (res.status === 401) handle401()
+  if (res.status === 401) handle401(stay)
   if (!res.ok) throw await responseError(res)
   answered?.(res)
   return res.status === 204 ? null : res.json()
@@ -135,11 +136,12 @@ export const api = {
     if (!res.ok) throw new Error('Transcription failed')
     return (await res.json()).text
   },
-  listSessions: async signal => {
+  // `stay`: see handle401. Only the page's own repeated requests pass it.
+  listSessions: async (signal, { stay } = {}) => {
     const [owned, shared] = await Promise.all([
       // The answer with the deadlines also says what time it is there.
-      req('GET', '/sessions', undefined, signal, { cache: 'no-store', answered: res => setHubTime(res.headers) }),
-      req('GET', '/sessions/shared', undefined, signal, { cache: 'no-store' }).catch(error => { if (error.status === 402) return []; throw error })
+      req('GET', '/sessions', undefined, signal, { cache: 'no-store', stay, answered: res => setHubTime(res.headers) }),
+      req('GET', '/sessions/shared', undefined, signal, { cache: 'no-store', stay }).catch(error => { if (error.status === 402) return []; throw error })
     ])
     return [...owned, ...shared.filter(session => !owned.some(item => item.id === session.id))]
   },
@@ -192,10 +194,10 @@ export const api = {
   createScheduleAgain: id => req('POST', `/sessions/${encodeURIComponent(id)}/schedule`),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
-  listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),
+  listSessionOrder: (signal, { stay } = {}) => req('GET', '/session-organization/order', undefined, signal, { stay }),
   setSessionOrder: sessionIds => req('PUT', '/session-organization/order', { sessionIds }),
   moveSessionProject: (id, projectId, { stopActiveRun = false } = {}) => req('POST', '/session-organization/' + encodeURIComponent(id) + '/project', { projectId, confirm: true, stopActiveRun }),
-  listProjects: signal => req('GET', '/projects', undefined, signal),
+  listProjects: (signal, { stay } = {}) => req('GET', '/projects', undefined, signal, { stay }),
   createProject: (data) => req('POST', '/projects', data),
   updateProject: (id, data) => req('PATCH', `/projects/${encodeURIComponent(id)}`, data),
   deleteProject: (id) => req('DELETE', `/projects/${encodeURIComponent(id)}`),
@@ -240,7 +242,7 @@ export const api = {
   listPermissions: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/permissions`),
   // The "Needs you" inbox (#613): open decision requests of every session the user can see and the
   // pending tool approvals of their own sessions → {decisions, approvals}.
-  needsYou: signal => req('GET', '/needs-you', undefined, signal),
+  needsYou: (signal, { stay } = {}) => req('GET', '/needs-you', undefined, signal, { stay }),
   // Answers a decision request: {option: <index>} or {text}. 409 = answered elsewhere, 403 = viewer.
   answerDecision: (id, answer) => req('POST', `/decisions/${encodeURIComponent(id)}/answer`, answer),
   listSessionDecisions: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/decisions`),

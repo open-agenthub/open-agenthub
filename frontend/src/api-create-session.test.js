@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 let release
-vi.mock('./auth.js', () => ({ auth: {}, config: {}, getToken: vi.fn(), getIdToken: () => null, login: vi.fn() }))
+vi.mock('./auth.js', () => ({ auth: {}, config: {}, getToken: vi.fn(), getIdToken: () => null, signInAgain: vi.fn() }))
 afterEach(() => vi.unstubAllGlobals())
 
 it('asks after the login was renewed and right before the request leaves (#946)', async () => {

@@ -6,7 +6,7 @@ import App from './App.vue'
 
 const mocks = vi.hoisted(() => ({
   api: { listSessions: vi.fn(), listProjects: vi.fn(), adminAccess: vi.fn(), getOnboarding: vi.fn(), saveOnboarding: vi.fn(), needsYou: vi.fn() },
-  auth: { enabled: true, isAuthenticated: true, user: 'alice', login: vi.fn(), logout: vi.fn() },
+  auth: { enabled: true, isAuthenticated: true, user: 'alice', login: vi.fn(), signInAgain: vi.fn(), logout: vi.fn() },
   config: { gitEnabled: false, version: 'dev', repoUrl: '' }
 }))
 vi.mock('./api.js', () => ({ api: mocks.api, auth: mocks.auth, config: mocks.config }))
