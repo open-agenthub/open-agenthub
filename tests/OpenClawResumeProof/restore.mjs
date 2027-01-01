@@ -112,21 +112,33 @@ try {
     await waitFor(()=>calls.some(c=>c.fresh&&!c.first),'new chat')
     await sleep(3000)
   }
-  const drain=await fetch(api+'/agenthub/runtime-drain',{method:'POST',headers:{'X-Agent-Token':token,'X-Agent-Confirmed-Pause':'1'}})
-  assert.equal(drain.status,200)
-  assert.ok(state?.length)
-  await stop()
-  fs.writeFileSync(R+'/'+agent+'.tgz',state)
-  resumed=true
-  await start()
+  if (variant === 'account') {
+    screen.reset()
+    resumed = true
+    const response = await fetch(api+'/agenthub/credentials', {
+      method:'PUT', headers:{'X-Agent-Token':token, 'X-Agent-Provider':'OpenClaw'},
+      body: JSON.stringify({ version:1, profiles:{ 'openai:local':{type:'api_key', provider:'openai', key:'synthetic'} } })
+    })
+    assert.equal(response.status,202)
+    assert.equal((await response.json()).restarting,true)
+  } else {
+    const drain=await fetch(api+'/agenthub/runtime-drain',{method:'POST',headers:{'X-Agent-Token':token,'X-Agent-Confirmed-Pause':'1'}})
+    assert.equal(drain.status,200)
+    assert.ok(state?.length)
+    await stop()
+    fs.writeFileSync(R+'/'+agent+'.tgz',state)
+    resumed=true
+    await start()
+  }
+  const changed = variant === 'new' || variant === 'other'
   await waitFor(()=>{
     const lines=Array.from({length:36},(_,i)=>screen.buffer.active.getLine(screen.buffer.active.viewportY+i)?.translateToString(true)).join('\n')
-    return lines.includes(variant==='current'?'ORIGINAL_TOKEN':'NEW_TOKEN') && lines.includes('MOCK-REPLY')
+    return lines.includes(changed?'NEW_TOKEN':'ORIGINAL_TOKEN') && lines.includes('MOCK-REPLY')
   },'restored terminal in Workspace')
   assert.equal(calls.some(t=>t.resumed),false,'unexpected task after restore')
   await send('FOLLOW_TOKEN')
   await waitFor(()=>calls.some(c=>c.second),'follow-up')
-  assert.ok(calls.some(c=>c.resumed&&c.second&&c.history&&(variant!=='current' ? c.fresh&&!c.first : c.first)))
+  assert.ok(calls.some(c=>c.resumed&&c.second&&c.history&&(changed ? c.fresh&&!c.first : c.first)))
   console.log('PASS',agent,variant)
 } finally {
   if (screen) fs.writeFileSync(R+'/'+agent+'.screen',Array.from({length:36},(_,i)=>screen.buffer.active.getLine(screen.buffer.active.viewportY+i)?.translateToString(true)).join('\n'))
