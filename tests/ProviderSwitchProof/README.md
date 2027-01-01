@@ -84,3 +84,20 @@ first DELETE reply, both after and before applying deletion. The cleanup helper 
 connections and an owner GET to reconcile absence or retry the same existing proof resource.
 This keeps a lost cleanup response after backend crash injection from being mistaken for
 failed native recovery; it never retries native input or changes production endpoints.
+
+## New task with a file
+
+The standard manual persistent run also opens the installed frontend in Chromium
+before the provider switches. It holds the upload until the session pod is ready.
+The page and the hub must both show a wait and the recording model must have
+received no task. For the first session the browser releases the upload and the
+model asks the CLI to read the path from the prompt. A random string present only
+in the file must come back in the tool result. For the second, the original browser
+context closes. A fresh context chooses **Start without the file**. The first
+request must name the missing file and include no local path.
+
+Each case checks for a single session and a single initial model request. The
+subsequent tool result belongs to that same turn. Both sessions are deleted before
+the remaining checks so their workspace claims do not consume the worker's capacity.
+The explicit run uses the installed browser on the worker. Recovery and repository
+runs keep their own setup, and regular pull requests do not start a cluster for this.
