@@ -58,6 +58,42 @@ public class RepositorySettingsTests
         Assert.Equal(names, rig.TemplateEnvNames.Where(name => name != Variable));
     }
 
+    [Theory]
+    [InlineData("1", false, "Running", true)]
+    [InlineData("0", false, "Running", false)]
+    [InlineData("0", null, "Running", true)]
+    [InlineData(null, null, "Running", false)]
+    [InlineData(null, false, "Running", true)]
+    [InlineData("1", false, "Failed", false)]
+    public void AChangedChoiceWaitsForARestartOfALivePod(string? live, bool? stored, string phase, bool pending)
+    {
+        var pod = new V1Pod { Metadata = new(), Status = new() { Phase = phase },
+            Spec = new() { Containers = [new() { Name = "agent", Env = live is null ? [] : [new() { Name = Variable, Value = live }] }] } };
+        var record = new SessionRecord { Id = "s", Owner = "o", Title = "t", CallbackToken = "x", RepositorySettings = stored };
+        Assert.Equal(pending, RepositorySettingsState.PendingRestart(record, pod));
+        Assert.False(RepositorySettingsState.PendingRestart(record, null));
+    }
+
+    [Fact]
+    public void OnlyALongSilenceOfARuntimeThatWasTold_CountsAsNoAnswer()
+    {
+        var now = DateTime.UtcNow;
+        SessionRecord Record(bool? setting, RepositorySettingsReport? report = null) =>
+            new() { Id = "s", Owner = "o", Title = "t", CallbackToken = "x", RepositorySettings = setting, RepositorySettingsReport = report };
+        V1Pod Pod(double minutes, string value = "0", string phase = "Running") => new() { Metadata = new(),
+            Spec = new() { Containers = [new() { Name = "agent", Env = [new() { Name = Variable, Value = value }] }] },
+            Status = new() { Phase = phase, ContainerStatuses = [new() { Name = "agent", State = new() { Running = new() { StartedAt = now.AddMinutes(-minutes) } } }] } };
+
+        Assert.True(RepositorySettingsState.Unanswered(Record(false), Pod(4), now));
+        Assert.False(RepositorySettingsState.Unanswered(Record(false), Pod(2), now));
+        Assert.False(RepositorySettingsState.Unanswered(Record(false, new([], [], [])), Pod(60), now));
+        Assert.False(RepositorySettingsState.Unanswered(Record(null), Pod(60, "1"), now));
+        // Changed since: this pod was never asked.
+        Assert.False(RepositorySettingsState.Unanswered(Record(false), Pod(60, "1"), now));
+        Assert.False(RepositorySettingsState.Unanswered(Record(false), Pod(60, phase: "Failed"), now));
+        Assert.False(RepositorySettingsState.Unanswered(Record(false), null, now));
+    }
+
     [Fact]
     public void AScheduleWithAnImageOfItsOwn_KeepsIt_AndGetsTheCurrentRuntime()
     {

@@ -24,6 +24,8 @@ import RuntimeMcpNote from './RuntimeMcpNote.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
+import RepositorySettingsNote from './RepositorySettingsNote.vue'
+import { couldNotLeaveOut, repositorySettingsState } from '../lib/repository-settings.js'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
 import { canPause, isSessionStopped, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
@@ -153,8 +155,10 @@ const startupFailure = computed(() => props.session.failureReason || '')
 // The hub lists these to the owner only; a recipient learns nothing about the owner's project.
 const runtimeMcpProblems = computed(() => managesSession.value ? props.session.runtimeMcpProblems || [] : [])
 const projectMcpProblems = computed(() => managesSession.value ? props.session.projectMcpProblems || [] : [])
-const problemCount = computed(() => [startupFailure.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
+const settingsProblem = computed(() => managesSession.value && !couldNotLeaveOut(props.session) && !!repositorySettingsState(props.session))
+const problemCount = computed(() => [startupFailure.value, settingsProblem.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
   + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length + runtimeMcpProblems.value.length)
+const settingsNote = ref(null)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
 // Viewers without manage rights get no Edit session, so this is where they see what the session holds.
@@ -1297,12 +1301,13 @@ function interruptWorkspaceAgent() {
         <button class="bar-btn icon-btn wide-only" aria-label="Share session" title="Share session" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
           @click="shareOpen = !shareOpen; localOpen = false"><NavIcon name="share" /></button>
       </template>
-      <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || secretNote?.disarm()"
+      <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || (secretNote?.disarm(), settingsNote?.disarm())"
         :label="`${problemCount} session problem${problemCount === 1 ? '' : 's'}`">
         <template #trigger><span class="warning" aria-hidden="true">⚠ {{ problemCount }}</span></template>
         <div v-if="startupFailure" class="menu-info" data-startup-failure-problem>
           <SessionStartupFailure compact :reason="startupFailure" :failed="session.phase === 'Failed'" />
         </div>
+        <RepositorySettingsNote v-if="managesSession" ref="settingsNote" :session="session" @restarted="emit('runtime-updated')" />
         <SecretRestartNote v-if="secretProblems" ref="secretNote" menu :session="session" @restarted="emit('runtime-updated')" />
         <div v-for="p in gitSignIn.refused.value" :key="p.id" class="menu-info" :data-git-sign-in="p.id">
           <strong>{{ p.displayName }} sign-in expired</strong>

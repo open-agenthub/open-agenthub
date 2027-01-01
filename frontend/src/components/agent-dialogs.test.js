@@ -218,6 +218,23 @@ describe('agent-aware session dialogs', () => {
     }))
   })
 
+  it('sends the choice about the repository\'s agent settings only when it changed', async () => {
+    mocks.api.rememberRepositorySettings = vi.fn().mockResolvedValue()
+    const repos = [{ url: 'https://example.com/a.git' }]
+    for (const [stored, shown] of [[undefined, true], [false, false]]) {
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos, repositorySettings: stored }, projects: [] }, ...mountOptions })
+      const box = edit.get('[data-repository-settings]')
+      expect(box.element.checked).toBe(shown)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1]).not.toHaveProperty('repositorySettings')
+      await box.setValue(!shown)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(!shown)
+      expect(mocks.api.rememberRepositorySettings).toHaveBeenLastCalledWith([repos[0].url], !shown)
+      edit.unmount()
+    }
+  })
+
   it('hides shell command prefixes when editing or duplicating a Cursor session', async () => {
     const cursorSession = {
       ...baseSession,

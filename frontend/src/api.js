@@ -309,6 +309,9 @@ export const api = {
   // Effective allowlist for session selectors (empty store expands to all agents server-side).
   trailer: () => req("GET", "/session-defaults/trailer"),
   setTrailer: (enabled, instance) => req("PUT", "/session-defaults/trailer", { enabled, instance }),
+  // What the person last chose per repository, { "host/path": used }.
+  repositorySettings: () => req('GET', '/repository-settings'),
+  rememberRepositorySettings: (repositories, used) => req('PUT', '/repository-settings', { repositories, used }),
   sessionDefaults: () => req('GET', '/session-defaults'),
   setSessionDefaults: autoApprove => req('PUT', '/session-defaults', { autoApprove }),
   getAllowedAgents: () => req('GET', '/agents/allowed'),

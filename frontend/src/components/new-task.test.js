@@ -24,6 +24,54 @@ beforeEach(() => {
     previewSchedule: vi.fn().mockResolvedValue({ nextRunAt: null }), createSession: vi.fn().mockResolvedValue({ id: 'n1' }) })
 })
 
+describe('a repository’s own agent settings (#1028)', () => {
+  const picker = repos => ({ emits: ['update:modelValue', 'listed'], template: `<button data-pick-repo @click="$emit('update:modelValue', repos)"></button><button data-listed @click="$emit('listed', 'example.com/a')"></button>`, data: () => ({ repos }) })
+  const open = async (repos, choices = {}) => {
+    Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue(choices), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+    const wrapper = mount(NewSessionDialog, { props: { projects: [], embedded: true }, attachTo: document.body, global: { stubs: { RepoPicker: picker(repos), AgentDecisionCard: true } } })
+    await flushPromises()
+    await wrapper.get('[data-new-task]').setValue('Fix the build')
+    return wrapper
+  }
+  const url = 'https://example.com/a.git'
+  const box = wrapper => wrapper.get('[data-repository-settings]')
+
+  it('asks nothing and sends nothing without a repository', async () => {
+    const wrapper = await open([{ url }])
+    expect(wrapper.find('[data-repository-settings]').exists()).toBe(false)
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBeNull()
+    wrapper.unmount()
+  })
+  it('follows where the repository comes from, and remembers only what the person chose', async () => {
+    for (const [repos, choices, expected] of [[[{ url, providerId: 'p' }], {}, true], [[{ url }], {}, false], [[{ url }], { 'example.com/a': true }, true], [[{ url, providerId: 'p' }], { 'example.com/a': false }, false]]) {
+      const wrapper = await open(repos, choices)
+      await wrapper.get('[data-pick-repo]').trigger('click')
+      expect(box(wrapper).element.checked).toBe(expected)
+      await submit(wrapper)
+      expect(sent().repositorySettings).toBe(expected)
+      expect(mocks.api.rememberRepositorySettings).not.toHaveBeenCalled()
+      wrapper.unmount()
+    }
+    const wrapper = await open([{ url }])
+    await wrapper.get('[data-pick-repo]').trigger('click')
+    await box(wrapper).setValue(true)
+    await submit(wrapper)
+    expect(sent().repositorySettings).toBe(true)
+    expect(mocks.api.rememberRepositorySettings).toHaveBeenCalledWith([url], true)
+    wrapper.unmount()
+  })
+  it('counts a pasted address that the connected account lists, and works without the stored choices', async () => {
+    const wrapper = await open([{ url }])
+    mocks.api.repositorySettings.mockRejectedValue(new Error('offline'))
+    await wrapper.get('[data-pick-repo]').trigger('click')
+    expect(box(wrapper).element.checked).toBe(false)
+    await wrapper.get('[data-listed]').trigger('click')
+    expect(box(wrapper).element.checked).toBe(true)
+    wrapper.unmount()
+  })
+})
+
 describe('New task page (#783)', () => {
   it('starts a described task now, named by its first words, with the rules as an instruction', async () => {
     const wrapper = await page()

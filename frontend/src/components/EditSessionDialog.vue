@@ -1,5 +1,6 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
+import RepositorySettings from "./RepositorySettings.vue"
 import RoutineFields from './RoutineFields.vue'
 import RoutineBrowserField from './RoutineBrowserField.vue'
 import { systemPromptError } from '../lib/new-task.js'
@@ -53,7 +54,9 @@ const envSecretsDirty = computed(() => {
 })
 const resourcesPending = computed(() => resourcesDirty.value || props.session.resourcesPendingRestart)
 const secretsPending = computed(() => envSecretsDirty.value || props.session.secretsPendingRestart)
-const offerRestart = computed(() => !scheduled.value && canApplyNow(props.session) && (resourcesPending.value || secretsPending.value))
+const repositorySettingsDirty = computed(() => f.value.repositorySettings !== (props.session.repositorySettings ?? true))
+const repositorySettingsPending = computed(() => repositorySettingsDirty.value || props.session.repositorySettingsPendingRestart)
+const offerRestart = computed(() => !scheduled.value && canApplyNow(props.session) && (resourcesPending.value || secretsPending.value || repositorySettingsPending.value))
 // When the changes apply, said once beside Save.
 const nextStartNote = computed(() => !scheduled.value && !offerRestart.value && resourcesDirty.value && props.session.phase === 'Running')
 const timingNote = computed(() => {
@@ -63,7 +66,7 @@ const timingNote = computed(() => {
   if (nextStartNote.value) return `New resources apply at the session's next start; a running ${props.session.mode.toLowerCase()} session is not restarted for them.`
   return 'Title, auto approve, auto-delete and secret files apply now; image, root mode, resources, system prompt and secret variables at the next start.'
 })
-const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables'].filter(Boolean).join(' and '))
+const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables', repositorySettingsPending.value && 'repository setting'].filter(Boolean).join(' and '))
 const autoDelete = ref(autoDeleteForm(null))
 const repos = ref([])
 const developer = ref(null)
@@ -122,6 +125,8 @@ function reset(session) {
     prompt: session.prompt || '',
     image: session.image || '',
     commitTrailer: session.commitTrailer ?? null,
+    // A session from before the choice has none and uses them.
+    repositorySettings: session.repositorySettings ?? true,
     runAsRoot: !!session.runAsRoot,
     autoApprove: !!session.autoApprove,
     scheduledBrowser: !!session.scheduledBrowser,
@@ -255,6 +260,7 @@ async function save() {
           ...(ephemeralApiSources.length ? { ephemeralApiSources } : {}),
           projectId: f.value.projectId || null
         }
+    if (repositorySettingsDirty.value) payload.repositorySettings = f.value.repositorySettings
     if (!scheduled.value && f.value.authMode !== 'Auto') {
       Object.assign(payload, agentPayload(f.value))
     }
@@ -276,6 +282,7 @@ async function save() {
     const restart = offerRestart.value && restartNow.value
     if (restart && !await progress.confirm(props.session.id, 'Restart')) return
     let updated = await api.updateSession(props.session.id, payload)
+    if (payload.repositorySettings !== undefined) void api.rememberRepositorySettings(repos.value.map(repo => repo.url), payload.repositorySettings).catch(() => {})
     if (restart) {
       // Saved first, so a refused restart loses nothing: the values then apply at the next start.
       try {
@@ -398,6 +405,11 @@ async function save() {
         <div v-if="!scheduled" class="card sect">
           <label>Repositories</label>
           <RepoPicker v-model="repos" @connected="connected = $event" />
+          <RepositorySettings v-if="repos.length" v-model="f.repositorySettings" :several="repos.length > 1" />
+        </div>
+        <div v-else-if="repos.length" class="card sect">
+          <label>Repositories</label>
+          <RepositorySettings v-model="f.repositorySettings" :several="repos.length > 1" note="Applies from the next run." />
         </div>
         <div class="card sect">
           <label>Git access</label>

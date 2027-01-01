@@ -1,0 +1,23 @@
+<script setup>
+// The one choice about a repository's own agent settings, the same words wherever it is made.
+const model = defineModel({ type: Boolean, required: true })
+defineProps({
+  several: { type: Boolean, default: false },
+  // For an edit: a running session keeps what it started with.
+  note: { type: String, default: '' }
+})
+</script>
+
+<template>
+  <label class="check repository-settings">
+    <input v-model="model" type="checkbox" data-repository-settings />
+    <span><b>Use {{ several ? 'the repositories’' : 'the repository’s' }} agent settings</b> — {{ several ? 'Their' : 'Its' }} own MCP servers, hooks, plugins
+      and skills start with the session; AGENTS.md and CLAUDE.md are always read.<template v-if="note"> {{ note }}</template></span>
+  </label>
+</template>
+
+<style scoped>
+label.repository-settings { display: flex; align-items: flex-start; gap: 10px; min-height: var(--composer-hit); margin: 0; cursor: pointer; }
+.repository-settings input { flex: none; width: auto; }
+.repository-settings span { min-width: 0; color: var(--text); }
+</style>

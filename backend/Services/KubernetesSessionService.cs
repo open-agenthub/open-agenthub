@@ -2386,7 +2386,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             return (await GetSessionAsync(owner, id, ct))!;
         }
         var pod = await TryReadPodAsync($"session-{id}", ct);
-        if (!ResourcesPendingRestart(record, pod) && !await SecretsPendingRestartAsync(id, pod, ct))
+        if (!ResourcesPendingRestart(record, pod) && !RepositorySettingsState.PendingRestart(record, pod) && !await SecretsPendingRestartAsync(id, pod, ct))
             return (await GetSessionAsync(owner, id, ct))!;
         // An autonomous task resumed from its prompt may repeat what it already did outside, as
         // docs/session-runtime-image-updates.md explains; it gets the values at its next start.
@@ -3298,7 +3298,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var pod = await TryReadPodAsync($"session-{id}", ct);
         await ObserveFailureAsync(rec, pod, ct);
         return await ToInfoAsync(rec, EffectivePhase(rec, pod), pod?.Status?.PodIP,
-            await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+            await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(rec, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(rec, pod, DateTime.UtcNow),
                 SecretsPendingRestart = await SecretsPendingRestartAsync(id, pod, ct) };
     }
 
@@ -3744,7 +3745,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     .Where(s => secretResolver.Effective(r).Contains(s.Id)).ToList(),
                 ProjectMcpProblems = ProjectMcpProblems(r, r.ProjectId is null ? null : projectsById.GetValueOrDefault(r.ProjectId),
                     mcpState, scheduledTemplates.GetValueOrDefault(r.Id)),
-                ResourcesPendingRestart = ResourcesPendingRestart(r, pod),
+                ResourcesPendingRestart = ResourcesPendingRestart(r, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(r, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(r, pod, DateTime.UtcNow),
                 SecretsPendingRestart = SecretsPendingRestart(pod, envVersions.GetValueOrDefault(r.Id)),
                 ScheduleMoveUnfinished = unfinishedMoves.Contains(r.Id),
                 ScheduleSecretsOutdated = !unfinishedMoves.Contains(r.Id) && envCopies.TryGetValue(r.Id, out var envCopy)
@@ -3796,7 +3798,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var project = rec.ProjectId is null ? null : await _projects.GetAsync(owner, rec.ProjectId, ct);
         var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf([rec], project is null ? [] : [project]), ct);
         return WithSchedule(info, schedule, template is not null) with { OutdatedImage = RuntimeImageOutdated(rec, pod),
-            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(rec, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(rec, pod, DateTime.UtcNow),
             ScheduleMoveUnfinished = moveUnfinished, ScheduleSecretsOutdated = secretsOutdated,
             SecretsWithdrawn = SecretsWithdrawn(livePod, template, envCopy is not null),
             SecretsPendingRestart = livePod is not null && SecretsPendingRestart(livePod, envCopy?.Metadata?.ResourceVersion) };
