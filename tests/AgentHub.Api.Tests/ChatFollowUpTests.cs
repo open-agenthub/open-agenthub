@@ -183,6 +183,218 @@ public class ChatFollowUpTests
         Assert.Equal((SessionMode.Interactive, (SessionMode?)SessionMode.Autonomous), (stored.Mode, stored.ConvertedFrom));
     }
 
+    /// <summary>Sessions that were restarted already; the agents of some of them never get ready.</summary>
+    private sealed class Chats : IAsyncDisposable
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<(string Session, string Text)> Delivered = new(), Said = new();
+        public readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Ready = new();
+        public Func<Task> Agent { get; set; } = () => Task.CompletedTask;
+        public readonly ChatFollowUps FollowUps;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
+
+        private sealed class Held(SemaphoreSlim place) : IAsyncDisposable
+        {
+            public ValueTask DisposeAsync() { place.Release(); return default; }
+        }
+
+        public Chats(ChatCompletions completions)
+        {
+            SessionRecord Record(string id) => new() { Id = id, Owner = id.Split('-')[0], CallbackToken = "t", Mode = SessionMode.Interactive, ConvertedFrom = SessionMode.Autonomous,
+                Status = Ready.GetValueOrDefault(id) ? "Running" : "Pending" };
+            FollowUps = new ChatFollowUps(
+                RuntimeProofProxy.Make<ISessionService>((method, args) => method.Name switch
+                {
+                    "GetSessionAsync" => Task.FromResult<SessionInfo?>(new() { Id = (string)args![1]!, Owner = "o", Title = "T", Mode = SessionMode.Interactive, Phase = "Running", PodIp = "127.0.0.1" }),
+                    "TouchActivityAsync" => Task.CompletedTask,
+                    _ => null
+                }),
+                RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name == "GetAsync" ? Task.FromResult<SessionRecord?>(Record((string)args![1]!)) : null),
+                RuntimeProofProxy.Make<ISessionExpiryLock>((method, args) =>
+                {
+                    if (method.Name != "TryAcquireAsync") return Task.CompletedTask;
+                    var place = _locks.GetOrAdd((string)args![0]!, _ => new(1));
+                    return Task.FromResult<IAsyncDisposable?>(place.Wait(0) ? new Held(place) : null);
+                }),
+                RuntimeProofProxy.Make<IAgentPodRequests>((_, args) => TakeAsync((string)args![0]!, (HttpRequestMessage)args[1]!, (CancellationToken)args[4]!)),
+                completions, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        }
+
+        private async Task<HttpResponseMessage> TakeAsync(string id, HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = (await request.Content!.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>(ct))!["body"]!.GetValue<string>();
+            await Agent().WaitAsync(ct);
+            Delivered.Enqueue((id, body));
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { delivered = "pty" }) };
+        }
+
+        public Task SendAsync(string id, string text) => FollowUps.EnqueueAsync(
+            new() { Id = id, Owner = id.Split('-')[0], Title = "T", Mode = SessionMode.Interactive, Phase = "Pending", ConvertedFrom = SessionMode.Autonomous }, "telegram", text,
+            _ => Task.FromResult(true), (notice, _) => { Said.Enqueue((id, notice)); return Task.CompletedTask; }, default);
+
+        public async ValueTask DisposeAsync() => await FollowUps.StopAsync(default);
+    }
+
+    private static async Task UntilAsync(Func<bool> done, string what)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            if (done()) return;
+            await Task.Delay(50);
+        }
+        Assert.Fail(what);
+    }
+
+    private static async Task<(PostgresSharingDatabase Db, Chats Chats)> ChatsAsync(params string[] sessions)
+    {
+        var db = await PostgresSharingDatabase.CreateAsync();
+        foreach (var id in sessions) await db.AddSessionAsync(id.Split('-')[0], id);
+        var completions = new ChatCompletions(db.Configuration);
+        await completions.InitializeAsync();
+        return (db, new Chats(completions));
+    }
+
+    [PostgreSqlFact]
+    public async Task ASessionThatDoesNotGetReady_DelaysOnlyItsOwnReplies()
+    {
+        // More than there are places for starts, and of several people.
+        var stuck = Enumerable.Range(0, 16).Select(i => $"o{i % 4}-stuck{i}").ToArray();
+        var (db, chats) = await ChatsAsync([.. stuck, "bob-s"]);
+        await using var _ = db;
+        await using var __ = chats;
+        chats.FollowUps.TellAfter = TimeSpan.FromSeconds(1);
+        chats.Ready["bob-s"] = true;
+        foreach (var id in stuck) await chats.SendAsync(id, "waits");
+        await chats.SendAsync(stuck[0], "waits behind it");
+        await chats.SendAsync("bob-s", "one");
+        await chats.SendAsync("bob-s", "two");
+
+        await UntilAsync(() => chats.Delivered.Count == 2, "the replies to the other session did not arrive");
+        Assert.Equal([("bob-s", "one"), ("bob-s", "two")], chats.Delivered);
+        // Whoever waits hears so, once for each message, and nobody else does.
+        await UntilAsync(() => chats.Said.Count == 17, "not everybody was told");
+        Assert.All(chats.Said, said => Assert.Equal("Your message is queued. It is delivered when the session is ready.", said.Text));
+        Assert.DoesNotContain(chats.Said, said => said.Session == "bob-s");
+
+        // The order within one session stays.
+        chats.Ready[stuck[0]] = true;
+        await UntilAsync(() => chats.Delivered.Count == 4, "the replies did not arrive when their session was ready");
+        Assert.Equal([(stuck[0], "waits"), (stuck[0], "waits behind it")], chats.Delivered.Skip(2));
+    }
+
+    [PostgreSqlFact]
+    public async Task OnePersonsWaitingReplies_LeaveRoomForOthers()
+    {
+        var (db, chats) = await ChatsAsync([.. Enumerable.Range(0, 5).Select(i => $"o{i}-s"), "bob-s"]);
+        await using var _ = db;
+        await using var __ = chats;
+        for (var i = 0; i < ChatFollowUps.MaxPerOwner; i++) await chats.SendAsync("o0-s", "waits");
+        Assert.Empty(chats.Said);
+        await chats.SendAsync("o0-s", "one too many");
+        Assert.StartsWith("Not delivered: 8 messages to your sessions are already waiting, and that is the most.", Assert.Single(chats.Said).Text);
+
+        // Full for everybody.
+        for (var owner = 1; owner < 4; owner++) for (var i = 0; i < ChatFollowUps.MaxPerOwner; i++) await chats.SendAsync($"o{owner}-s", "waits");
+        Assert.Single(chats.Said);
+        await chats.SendAsync("bob-s", "hello");
+        Assert.StartsWith("Not delivered: too many messages are waiting", chats.Said.Last().Text);
+
+        // Places come back.
+        chats.Ready["o0-s"] = chats.Ready["bob-s"] = true;
+        await UntilAsync(() => chats.Delivered.Count == ChatFollowUps.MaxPerOwner, "the waiting replies did not arrive");
+        await UntilAsync(() => { chats.SendAsync("bob-s", "hello").Wait(); return chats.Delivered.Any(d => d.Session == "bob-s"); }, "no place came free");
+    }
+
+    [PostgreSqlFact]
+    public async Task AShutdown_TellsWhoeverWaits_AndFinishesWhatIsBeingHandedOver()
+    {
+        var (db, chats) = await ChatsAsync("alice-stuck", "bob-s");
+        await using var _ = db;
+        chats.Ready["bob-s"] = true;
+        TaskCompletionSource arrived = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        chats.Agent = () => { arrived.TrySetResult(); return release.Task; };
+        await chats.SendAsync("alice-stuck", "one");
+        await chats.SendAsync("alice-stuck", "two");
+        await chats.SendAsync("bob-s", "on its way");
+        await chats.SendAsync("bob-s", "behind it");
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var stop = chats.FollowUps.StopAsync(default);
+        await UntilAsync(() => chats.Said.Count == 2, "the waiting were not told");
+        release.SetResult();
+        await stop;
+        const string told = "Your message was not delivered, because AgentHub is restarting. Please send it again in a minute.";
+        Assert.Equal([("alice-stuck", told), ("alice-stuck", told), ("bob-s", told)], chats.Said);
+        Assert.Equal([("bob-s", "on its way")], chats.Delivered);
+        // Too late for this replica.
+        await chats.SendAsync("bob-s", "late");
+        Assert.Equal(("bob-s", told), chats.Said.Last());
+    }
+
+    [PostgreSqlFact]
+    public async Task AShutdown_DoesNotCallAMessageUndelivered_WhenNobodyKnows()
+    {
+        var (db, chats) = await ChatsAsync("bob-s");
+        await using var _ = db;
+        chats.Ready["bob-s"] = true;
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        chats.Agent = () => { arrived.TrySetResult(); return new TaskCompletionSource().Task; };
+        chats.FollowUps.FinishWithin = TimeSpan.FromMilliseconds(300);
+        await chats.SendAsync("bob-s", "on its way");
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await chats.FollowUps.StopAsync(default);
+        Assert.Equal("AgentHub is restarting and could not confirm your message. Check the session before you send it again.", Assert.Single(chats.Said).Text);
+    }
+
+    // With the real service and the real lock, as above.
+    [PostgreSqlFact]
+    public async Task WhileAReplyWaitsForTheAgent_PauseAndSettingsWork_AndTheSweepStaysAway()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        (rig.Record.Mode, rig.Record.Status, rig.Record.ProjectId, rig.Record.Schedule, rig.Record.Prompt) = (SessionMode.Autonomous, "Succeeded", null, null, "report");
+        await db.Sessions.UpsertAsync(rig.Record);
+        var locks = new PostgresSessionExpiryLock(db.Configuration);
+        var service = rig.CreateService(db, lifecycle: locks);
+        await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
+        await new ChatCompletions(db.Configuration).InitializeAsync();
+        var said = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var followUps = new ChatFollowUps(service, db.Sessions, locks, null!, new ChatCompletions(db.Configuration), new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        await followUps.EnqueueAsync(new() { Id = "sid", Owner = "owner", Title = "Task", Mode = SessionMode.Autonomous, Phase = "Succeeded" }, "telegram", "Continue",
+            _ => Task.FromResult(true), (notice, _) => { said.Enqueue(notice); return Task.CompletedTask; }, default);
+        await UntilAsync(() => said.Count == 1, "not restarted");
+        Assert.StartsWith("Session restarted interactively", said.First());
+
+        // Due since its start, whatever happens in it.
+        await db.ExecuteAsync("UPDATE sessions SET auto_delete_after_seconds = 60, auto_delete_from = 'start', created_at = now() - interval '1 day' WHERE id = 'sid'");
+        var sweep = new SessionExpirySweepService(db.Sessions, service, locks, [], NullLogger<SessionExpirySweepService>.Instance);
+        Assert.Equal(0, await sweep.SweepOnceAsync(DateTime.UtcNow, default));
+        Assert.NotNull(await db.Sessions.GetAsync("owner", "sid"));
+
+        await service.UpdateSessionAsync("owner", "sid", new() { Title = "Renamed" });
+        Assert.Equal("Renamed", (await db.Sessions.GetAsync("owner", "sid"))!.Title);
+        await service.PauseSessionAsync("owner", "sid");
+        await UntilAsync(() => said.Count == 2, "the person was not told");
+        Assert.Equal("The session stopped before your message was delivered. Check its status in the web app.", said.Last());
+
+        // Nothing is on its way any more.
+        await UntilAsync(() => sweep.SweepOnceAsync(DateTime.UtcNow, default).Result == 1, "the sweep did not come back to it");
+        await followUps.StopAsync(default);
+    }
+
+    [Fact]
+    public async Task ALease_IsGoodForItsSession_UntilItIsReleased()
+    {
+        var locks = RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(new MemoryStream()));
+        var lease = (await SessionLease.TryTakeAsync(locks, "s", default))!;
+        lease.EnsureHolds("s");
+        Assert.Throws<ArgumentException>(() => lease.EnsureHolds("other"));
+        await lease.DisposeAsync();
+        await lease.DisposeAsync();
+        Assert.Throws<ObjectDisposedException>(() => lease.EnsureHolds("s"));
+        var taken = RuntimeProofProxy.Make<ISessionExpiryLock>((_, _) => Task.FromResult<IAsyncDisposable?>(null));
+        Assert.Null(await SessionLease.TryTakeAsync(taken, "s", default));
+    }
+
     [PostgreSqlFact]
     public async Task ScheduleBurstReusesOnlyALiveCopyAcrossReplicas()
     {
