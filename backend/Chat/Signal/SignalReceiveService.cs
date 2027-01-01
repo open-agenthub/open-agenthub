@@ -32,6 +32,7 @@ public sealed class SignalReceiveService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
+    private readonly AgentHub.Api.Ee.Sharing.SharedTelegramRelay? _shared;
     private readonly int _agentPort;
     private readonly string _frontendOrigin;
     private readonly ILogger<SignalReceiveService> _log;
@@ -44,8 +45,10 @@ public sealed class SignalReceiveService : BackgroundService
 
     public SignalReceiveService(SignalOptions opts, SignalClient signal, ChatBindingStore bindings,
         UserDirectory users, PermissionStore permissions, ISessionService sessions,
-        ChatRepoService repos, WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<SignalReceiveService> log)
+        ChatRepoService repos, WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<SignalReceiveService> log,
+        AgentHub.Api.Ee.Sharing.SharedTelegramRelay? sharedQuestions = null)
     {
+        _shared = sharedQuestions;
         _pods = pods;
         _titles = new(() => sessions);
         _opts = opts; _signal = signal; _bindings = bindings; _users = users;
@@ -380,7 +383,18 @@ public sealed class SignalReceiveService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct);
+            async Task<bool> CurrentAsync() =>
+                await _users.GetBySignalNumberAsync(e.Sender, ct) is { SignalVerified: true, SignalEnabled: true } current &&
+                current.Owner == binding.Owner;
+            var handled = _shared is null ? (bool?)null :
+                await _shared.OwnerAnswerAsync(info.Agent, binding.SessionId, binding.Owner, binding.Owner, podIp, text,
+                    null, null, async message =>
+                    {
+                        if (await CurrentAsync()) await _signal.SendAsync(e.Sender, message, ct);
+                    }, ct, CurrentAsync);
+            if (handled == false) return;
+            if (handled is null)
+                await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct);
         }
         catch (AgentPodNotConfirmedException)
         {

@@ -23,12 +23,12 @@ test('a dialog of the CLI is told from a list the person wrote', () => {
 
 const headers = { 'X-Agent-Token': 'guard-token', 'Content-Type': 'application/json' };
 async function agent(driver = {}, options = {}) {
-  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'guard-token', AGENTHUB_CALLBACK_URL: 'https://example.com' }, driver, options);
+  const h = createHarness({ AGENTHUB_MODEL_LAUNCH: 'launch-a', AGENTHUB_CALLBACK_TOKEN: 'guard-token', AGENTHUB_CALLBACK_URL: 'https://example.com' }, driver, options);
   const socket = new FakeSocket();
   h.runtime.webSocketServer.connect(socket, '/');
   const draw = rows => h.terminals[0].emitData('\x1b[2J\x1b[H' + rows.join('\r\n'));
   const answers = () => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(frame => frame?.subtype === 'input').map(frame => frame.accepted);
-  const input = async (data, guard) => { socket.emit('message', JSON.stringify({ type: 'input', data, ...(guard !== undefined && { guard }) })); await later(20); };
+  const input = async (data, guard, launch) => { socket.emit('message', JSON.stringify({ type: 'input', data, launch, ...(guard !== undefined && { guard }) })); await later(20); };
   const turn = (event, extra = {}) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event, ...extra }), '127.0.0.1');
   return { h, draw, answers, input, turn, writes: h.terminals[0].writes };
 }
@@ -47,6 +47,19 @@ test('guarded input is written at the prompt and never into a dialog', async () 
   // The person's own keys, as from an older page, answer the dialog and get no frame.
   await input('3');
   assert.deepEqual([writes, answers().length], [['later', '3'], 4]);
+});
+
+test('each write of a shared answer belongs to its launch and dialog', async () => {
+  const { answers, input, turn, writes } = await agent({ turnHooks: true });
+  await turn('prompt');
+  await turn('question', { questions: [{ question: 'Which?' }] });
+  await input('Blue', 1, 'launch-b');
+  await input('Red', 1, 'launch-a');
+  await input('\r', 1, 'launch-b');
+  await turn('answered');
+  await turn('question', { questions: [{ question: 'Which?' }] });
+  await input('\r', 1, 'launch-a');
+  assert.deepEqual([writes, answers()], [['Red'], [false, true, false, false]]);
 });
 
 test('an answer goes into the question it was meant for', async () => {

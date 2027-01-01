@@ -229,6 +229,68 @@ The queue is in memory. A restart or a full queue can drop a copy. We chose
 this over replay across restarts because the bot may already have accepted a
 message when the hub stops. Replaying could send it twice.
 
+## Ordinary questions shared with Collaborators
+
+Only a non-idle question from the notification hook can open a shared
+question. Secret requests need the web app. Decision requests already have
+their own identifiers, choices and conditional update.
+
+Keep a durable question identifier because the same session can ask the same
+thing twice. An exact reply to a delivered copy carries that identity through
+its receipt. Looking up the session's latest question instead would let an old
+answer go to a new prompt. Replies from the owner's chat join the same claim
+when copies exist. A conditional update in PostgreSQL elects one writer across
+replicas. A lock in one process would let two replicas type.
+
+A Collaborator's free text arrives as `[Reply from account] text`. This makes
+the author visible and keeps a leading slash such as `/clear` from running as a
+command. Structured decision options keep their existing values.
+
+The hook supplies the launch ID and question number when it issues the
+question. Store both with the question referenced by each receipt. A dialog
+number alone starts over on a new launch. Reading the number for the first
+time when a reply arrives would identify the next question if two hooks
+were delayed. Without both identifiers the copy links to the web app.
+
+The live terminal check matches both identifiers before the shared claim.
+The pod checks them again for each write, including the final Enter. The same dialog rules
+apply to the owner and to a Collaborator. A copy also requires the question
+to still be open. An idle prompt cannot take a reply to an old question.
+If the pod explicitly refuses the first write, the same question can reopen.
+A refusal after the first write leaves delivery uncertain.
+
+Claim before writing, acknowledge after submission. A failure before any input
+can reopen the same question. Once a write might have happened, keep it closed.
+Retrying an uncertain submission could type twice. The web app and terminal
+send live input directly. A new turn or a closed dialog retires the question,
+but an open terminal alone says nothing about whether someone answered.
+
+### Which questions accept a chat reply
+
+A private copy accepts text only for one Claude Code question that takes a
+single choice or a written answer. Older runtimes that omit this information,
+multiple questions and multiple selections get a summary with a link to the
+session. One Enter can advance to the next question or toggle a choice without
+finishing the dialog. The same link is used for other CLIs. In a real terminal
+with a local model, Codex 0.180.0 selected the highlighted option on Enter and
+OpenCode 1.18.35 showed the first option checked without returning the typed
+text. Treating a successful terminal write as an answer there would mislead
+the person who replied.
+
+The owner's ordinary chat messages resume immediately after delivery. Only
+an explicit reply to the recorded prompt still gets its outcome. If the
+terminal reports idle, ordinary owner input retires only that stale question
+and goes to the guarded prompt. Waiting for either the turn report or the
+dialog close would block unrelated messages if both reports were lost.
+
+A reservation expires after 60 seconds by the database clock. Before the
+first write a second conditional update checks the reservation ID, deadline
+and current dialog. This prevents a delayed writer from using a replacement
+reservation. If the replica stops before this check, another reply can reserve
+the question. After the check the write may already have reached the terminal.
+The next read after 60 seconds then reports uncertain delivery instead of
+offering another attempt.
+
 ## Replies to a dialog
 
 A terminal reply has two possible destinations, the ordinary prompt and the current

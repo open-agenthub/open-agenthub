@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createHarness, createChatHarness, requestHttp, FakeSocket, tick } = require('./common-server-harness');
+const { createHarness, createChatHarness, requestHttp, FakeSocket, tick, until } = require('./common-server-harness');
 
 const messageHeaders = { 'X-Agent-Token': 'correct-token', 'Content-Type': 'application/json' };
 const fleetMessage = (extra = {}) => JSON.stringify({
@@ -137,14 +137,14 @@ function modHarness(environment = {}, harnessOptions = {}) {
 
 // The handler reads its body over several ticks; its ack timer is set once the message is queued.
 async function queuedFor(time, count = 1) {
-  for (let i = 0; i < 200 && time.timers.length < count; i++) await tick();
+  await until(() => time.timers.length >= count, 'no timer was set');
 }
 
 // Runs the typing pauses of the terminal path as they come, until the answer is there.
 async function settled(time, request) {
   let done = false;
   const answer = request.finally(() => { done = true; });
-  for (let i = 0; i < 400 && !done; i++) { time.fire(); await tick(); }
+  await until(() => done, 'the request was not answered', () => time.fire());
   return answer;
 }
 
