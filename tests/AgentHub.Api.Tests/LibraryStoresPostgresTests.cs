@@ -397,6 +397,7 @@ public class LibraryStoresPostgresTests
 internal sealed class FakeArtifactStore(bool enabled) : IArtifactStore
 {
     public Dictionary<string, string> Objects { get; } = new();
+    public Func<string, Task>? BeforePut { get; set; }
 
     public string PresignPut(string key, TimeSpan ttl) => "";
     public string PresignGet(string key, TimeSpan ttl) => "";
@@ -404,11 +405,12 @@ internal sealed class FakeArtifactStore(bool enabled) : IArtifactStore
     public Task<string?> GetTextAsync(string key, CancellationToken ct = default) =>
         Task.FromResult(Objects.GetValueOrDefault(key));
 
-    public Task<bool> TryPutTextAsync(string key, string text, CancellationToken ct = default)
+    public async Task<bool> TryPutTextAsync(string key, string text, CancellationToken ct = default)
     {
-        if (!enabled) return Task.FromResult(false);
+        if (!enabled) return false;
+        if (BeforePut != null) await BeforePut(key);
         Objects[key] = text;
-        return Task.FromResult(true);
+        return true;
     }
 
     public Task DeleteAsync(string key, CancellationToken ct = default)

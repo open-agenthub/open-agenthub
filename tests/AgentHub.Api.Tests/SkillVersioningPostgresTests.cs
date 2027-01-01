@@ -141,4 +141,32 @@ public class SkillVersioningPostgresTests
         Assert.DoesNotContain(db.Artifacts.Objects.Keys, k => k.Contains(created.Id));
         Assert.Empty(await db.Skills.ListVersionsAsync(created.Id));
     }
+
+    [PostgreSqlFact]
+    public async Task DeleteDuringCompatibilityWriteRemovesBothSetsOfObjects()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync(s3Enabled: true);
+        var created = await db.Skills.CreateAsync("alice", new SaveSkillRequest("deploy", null, "# v1"));
+        db.Artifacts.BeforePut = key => key == IArtifactStore.SkillVersionKey(created.Id, 2)
+            ? db.Skills.DeleteAsync("alice", created.Id)
+            : Task.CompletedTask;
+        await db.Skills.UpdateAsync("alice", created.Id,
+            new SaveSkillRequest("deploy", null, "# v2", Files: [new("run", "true")]));
+        Assert.Empty(await db.Skills.ListVersionsAsync(created.Id));
+        Assert.Empty(db.Artifacts.Objects);
+    }
+
+    [PostgreSqlFact]
+    public async Task CompatibilityFailureDoesNotInvalidateCommittedContent()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync(s3Enabled: true);
+        var created = await db.Skills.CreateAsync("alice", new SaveSkillRequest("deploy", null, "# v1"));
+        db.Artifacts.BeforePut = key => key == IArtifactStore.SkillVersionKey(created.Id, 2)
+            ? throw new IOException("Storage unavailable")
+            : Task.CompletedTask;
+        var saved = await db.Skills.UpdateAsync("alice", created.Id,
+            new SaveSkillRequest("deploy", null, "# v2", Files: [new("run", "true")]));
+        Assert.Equal("# v2", await db.Skills.GetContentAsync(saved));
+        Assert.Equal("true", Assert.Single(await db.Skills.GetFilesAsync(saved.Id, 2)).Content);
+    }
 }

@@ -296,18 +296,27 @@ public sealed class SkillStore : ISkillStore
         cmd.Parameters.AddWithValue("savedBy", savedBy);
         cmd.Parameters.AddWithValue("comment", comment);
         AddFileParameters(cmd, files, filesInS3);
+        SkillRecord? saved = null;
         try
         {
-            await using (var reader = await cmd.ExecuteReaderAsync(ct))
-            {
-                if (await reader.ReadAsync(ct))
-                    return new SessionSave(new SkillRecord
-                    {
-                        Id = id, Owner = owner, Name = name, Description = description, ContentInS3 = inS3,
-                        ProjectId = reader.IsDBNull(0) ? null : reader.GetString(0),
-                        Version = next, CreatedAt = reader.GetDateTime(1), UpdatedAt = reader.GetDateTime(2)
-                    });
-            }
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct))
+                saved = new SkillRecord
+                {
+                    Id = id, Owner = owner, Name = name, Description = description, ContentInS3 = inS3,
+                    ProjectId = reader.IsDBNull(0) ? null : reader.GetString(0),
+                    Version = next, CreatedAt = reader.GetDateTime(1), UpdatedAt = reader.GetDateTime(2)
+                };
+        }
+        catch (PostgresException e)
+        {
+            await DiscardAsync();
+            if (e.SqlState == PostgresErrorCodes.UniqueViolation)
+                throw new ArgumentException("A skill with this name already exists in this scope.");
+            throw;
+        }
+        if (saved == null)
+        {
             await DiscardAsync();
             var latest = (await GetManyAsync([id], ct)).SingleOrDefault(r => r.Owner == owner);
             if (session != null)
@@ -318,17 +327,74 @@ public sealed class SkillStore : ISkillStore
             if (latest == null) throw new KeyNotFoundException();
             throw new ArgumentException("The skill changed concurrently — retry the save.");
         }
-        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
+        if (inS3 || filesInS3.Any(stored => stored))
+            await MirrorForOlderHubsAsync(id, next, inS3 ? content : null, files, filesInS3);
+        return new SessionSave(saved);
+    }
+
+    // Only the committed winner may write the old versioned keys. Unlike a mutable
+    // head copy, these stay correct when v3 finishes mirroring before v2.
+    private async Task MirrorForOlderHubsAsync(string id, int version, string? content,
+        IReadOnlyList<SkillFile> files, bool[] filesInS3)
+    {
+        var copies = new List<(string Key, string Text)>();
+        if (content != null) copies.Add((IArtifactStore.SkillVersionKey(id, version), content));
+        for (var i = 0; i < files.Count; i++)
+            if (filesInS3[i])
+                copies.Add((IArtifactStore.SkillFileKey(id, version, files[i].Path), files[i].Content));
+
+        // A cancelled request cannot roll back a committed version. Finish the
+        // compatibility writes and clean up even if the caller has disconnected.
+        try
         {
-            await DiscardAsync();
-            throw new ArgumentException("A skill with this name already exists in this scope.");
+            foreach (var (key, text) in copies)
+                if (!await _artifacts.TryPutTextAsync(key, text, CancellationToken.None))
+                    _log.LogWarning("Could not mirror skill version {Version} for older hubs", version);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning(e, "Could not mirror skill version {Version} for older hubs", version);
+        }
+
+        try
+        {
+            // Delete also removes these keys. If it already ran before our last
+            // write, the missing head tells us to remove what we just recreated.
+            if ((await GetManyAsync([id], CancellationToken.None)).Count == 0)
+                foreach (var (key, _) in copies)
+                    await _artifacts.DeleteAsync(key, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning(e, "Could not check compatibility objects after saving skill version {Version}", version);
         }
     }
 
     public async Task DeleteAsync(string owner, string id, CancellationToken ct = default)
     {
-        // Capture the keys from exactly the rows deleted, including any save that
-        // committed while this request was waiting for the head.
+        var keys = await DeleteRowsAsync(owner, id, ct);
+        try
+        {
+            foreach (var key in keys) await _artifacts.DeleteAsync(key, ct);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning(e, "Could not delete S3 content of skill {Id}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
+        }
+    }
+
+    private async Task<List<string>> DeleteRowsAsync(string owner, string id, CancellationToken ct)
+    {
+        await using var connection = await _db.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        // A single DELETE statement keeps its pre-wait snapshot. Take the row
+        // lock first, so the next statement sees the save that just committed.
+        await using var head = new NpgsqlCommand(
+            "SELECT id FROM skills WHERE id = @id AND owner = @owner FOR UPDATE", connection, transaction);
+        head.Parameters.AddWithValue("id", id);
+        head.Parameters.AddWithValue("owner", owner);
+        if (await head.ExecuteScalarAsync(ct) == null) throw new KeyNotFoundException();
+
         const string sql = """
             WITH removed AS (
                 DELETE FROM skills WHERE id = @id AND owner = @owner RETURNING id
@@ -343,7 +409,7 @@ public sealed class SkillStore : ISkillStore
             UNION ALL SELECT prefix, version, path FROM files JOIN versions USING (version) WHERE files.content_in_s3
             UNION ALL SELECT id, 0, NULL FROM removed
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var cmd = new NpgsqlCommand(sql, connection, transaction);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         List<string> keys = [];
@@ -353,20 +419,21 @@ public sealed class SkillStore : ISkillStore
             {
                 var prefix = reader.GetString(0);
                 var version = reader.GetInt32(1);
-                keys.Add(version == 0 ? IArtifactStore.SkillKey(id) : reader.IsDBNull(2)
-                    ? IArtifactStore.SkillVersionKey(prefix, version)
-                    : IArtifactStore.SkillFileKey(prefix, version, reader.GetString(2)));
+                if (version == 0)
+                {
+                    keys.Add(IArtifactStore.SkillKey(id));
+                    continue;
+                }
+                string Key(string storageId) => reader.IsDBNull(2)
+                    ? IArtifactStore.SkillVersionKey(storageId, version)
+                    : IArtifactStore.SkillFileKey(storageId, version, reader.GetString(2));
+                keys.Add(Key(prefix));
+                if (prefix != id) keys.Add(Key(id));
             }
         }
         if (keys.Count == 0) throw new KeyNotFoundException();
-        try
-        {
-            foreach (var key in keys) await _artifacts.DeleteAsync(key, ct);
-        }
-        catch (Exception e)
-        {
-            _log.LogWarning(e, "Could not delete S3 content of skill {Id}", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id));
-        }
+        await transaction.CommitAsync(ct);
+        return keys;
     }
 
     public async Task<IReadOnlyList<SkillRecord>> ListByOwnerAsync(

@@ -48,6 +48,11 @@ await app.Services.GetRequiredService<ISkillStore>().InitializeAsync();
 await app.Services.GetRequiredService<IMcpServerStore>().InitializeAsync();
 try { await app.Services.GetRequiredService<ISkillEmbeddingStore>().InitializeAsync(); }
 catch (Exception e) { Console.WriteLine("embeddings unavailable (no pgvector): " + e.Message); }
+if (Environment.GetEnvironmentVariable("DELETE_RACE") == "1")
+{
+    await Deletion.RunAsync(app.Services, builder.Configuration.GetConnectionString("Postgres")!);
+    return;
+}
 app.MapControllers();
 Console.WriteLine("proof host ready");
 await app.RunAsync();

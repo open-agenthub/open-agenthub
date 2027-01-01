@@ -21,3 +21,12 @@ For a cross-replica race launch another instance of the same host with
 `SECOND_PORT=18177 node tests/SkillSyncProof/race.mjs`.
 To test a new runtime against an older hub, start the base host with an
 empty database and run the current driver with `OLD_HUB=1`.
+
+For the delete race run the host with `DELETE_RACE=1` and the local bucket.
+It waits for the delete to block behind an uncommitted save, then checks the
+database and both sets of object keys. It exits after the check.
+
+For a rollback check, run the base revision host on port 18176 and the new
+host on port 18177 against the same disposable database and bucket. Use
+`node tests/SkillSyncProof/rollback.mjs` to save three versions on the new
+hub and read the bodies and helpers on the older one.

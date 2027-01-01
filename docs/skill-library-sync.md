@@ -180,3 +180,19 @@ would make every writer wait for storage. Instead each candidate has a unique
 object prefix recorded on the version row. Existing versions keep their old
 keys. A refused write removes only its own objects. No second history table
 or mutable object pointer is needed.
+
+### Upgrading and rolling back
+
+Only the committed writer also copies each version to the older hub's
+versioned object keys. This keeps both instructions and helpers readable
+during a rolling upgrade and after rollback. A mutable head copy could
+finish out of order. The extra storage is temporary compatibility overhead
+that can be removed once those hubs are no longer supported. The unique
+objects stay authoritative because the compatibility copy runs after commit
+and may fail. An older reader can see stale text or missing files until
+the copy finishes or if the hub logs a mirror failure.
+
+Deletion first locks the head, then reads the rows to delete in a fresh
+statement so a save it waited for is visible. Object removal happens after
+commit. A mirror that completes after deletion checks the head and removes
+the keys it may have recreated.
