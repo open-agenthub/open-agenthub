@@ -98,16 +98,16 @@ public class ChatTitleTests
         await masks.GetAsync("alice", _ => Task.FromResult(Mask), default);
         await Assert.ThrowsAsync<HttpRequestException>(() => masks.GetAsync("bob", _ => throw new HttpRequestException(), default));
         Assert.Equal(2, masks.Count);
-        Assert.Equal([OwnerMasks.Kept, OwnerMasks.Pause], clock.Timers.Select(t => t.Due));
+        Assert.Equal([OwnerMasks.Kept, OwnerMasks.Pause], clock.Ends.Select(t => t.Due));
         // Nobody asks any more.
-        clock.Timers[1].Fire();
+        clock.Ends[1].Fire();
         Assert.Equal(1, masks.Count);
         // A timer of a forgotten entry does not take the new one.
         masks.Forget("alice");
         await masks.GetAsync("alice", _ => Task.FromResult(Mask), default);
-        clock.Timers[0].Fire();
+        clock.Ends[0].Fire();
         Assert.Equal(1, masks.Count);
-        clock.Timers[2].Fire();
+        clock.Ends[2].Fire();
         Assert.Equal(0, masks.Count);
     }
 
@@ -139,7 +139,9 @@ public class ChatTitleTests
     [Fact]
     public async Task WhileEveryPlaceIsBeingRead_ACallerGoesOnWithout()
     {
-        var masks = new OwnerMasks();
+        // Nothing ends by the real time: on a busy machine the first of these reads reach their limit before the last
+        // one has begun, and a read that failed rightly makes room.
+        var masks = new OwnerMasks(new TimerTime());
         var gate = new TaskCompletionSource();
         var reading = Enumerable.Range(0, OwnerMasks.Most).Select(i => masks.GetAsync($"owner{i}", async _ => { await gate.Task; return Mask; }, default)).ToList();
         var refused = masks.GetAsync("late", _ => throw new HttpRequestException("must not be read"), default);
@@ -168,6 +170,8 @@ public class ChatTitleTests
     private sealed class TimerTime : TimeProvider
     {
         public List<Timer> Timers { get; } = [];
+        /// <summary>The ends of entries, without the limits of reads.</summary>
+        public Timer[] Ends { get { lock (Timers) return Timers.Where(t => t.Due != OwnerMasks.Limit).ToArray(); } }
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var timer = new Timer(callback, dueTime);

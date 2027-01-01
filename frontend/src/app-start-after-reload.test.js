@@ -5,7 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import App from './App.vue'
 import { resetToasts, toasts } from './lib/toasts.js'
 
-const mocks = vi.hoisted(() => ({ api: {}, auth: { enabled: true, isAuthenticated: true, user: 'alice', login: vi.fn(), logout: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ api: {}, auth: { enabled: true, isAuthenticated: true, user: 'alice', login: vi.fn(), signInAgain: vi.fn(), logout: vi.fn() } }))
 vi.mock('./api.js', () => ({ api: mocks.api, auth: mocks.auth, config: { gitEnabled: false, version: 'dev', repoUrl: '' } }))
 vi.mock('./auth.js', async original => ({ ...await original(), auth: mocks.auth, config: { gitEnabled: false, version: 'dev', repoUrl: '' } }))
 const KEY = '0f8fad5b-d9cb-469f-a165-70867728950e'

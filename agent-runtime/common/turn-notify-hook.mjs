@@ -166,18 +166,21 @@ export async function cli({ idle = false } = {}) {
   try { payload = raw.trim() ? JSON.parse(raw) : {}; } catch { payload = {}; }
   if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) payload = {};
 
+  const key = reminderTurn.turnKey(payload);
+  const turn = key ? { turn: key } : {};
   if (process.argv.includes('--completion')) {
     // Claude: only the early signal for input from chat. Its idle notice reports a continued turn
     // (notify-hook.sh) and still needs the reminder's note, so nothing is decided or removed here.
     const body = isHookContinuation(payload) || payload.agent_id != null ? null : decide(payload);
-    if (body) await send({ ...body, event: 'turn-ended', idle: true });
+    if (body) await send({ ...body, event: 'turn-ended', idle: true, ...turn });
     return;
   }
   const body = decide(payload);
   // The note is used up, and the answer in it is not masked. At the first stop of a turn it is not:
   // the reminder hook runs beside this one and may just have written it.
   if (isHookContinuation(payload) && isInteractive()) reminderTurn.forget();
-  if (body) await send(idle ? { ...body, idle: true } : body);
+  // The first stop of this turn sent its answer; this one comes on top of it (#1105).
+  if (body) await send({ ...body, ...(idle ? { idle: true } : {}), ...(isHookContinuation(payload) ? { continued: true } : {}), ...turn });
 }
 
 // A hook that throws blocks the agent for no reason, so every failure path here is silent.

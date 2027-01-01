@@ -23,13 +23,14 @@ public sealed class WorkingIndicator
 
     private readonly TimeSpan _interval, _maxDuration;
     private readonly ILogger<WorkingIndicator>? _log;
+    private readonly TimeProvider _time;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _loops = new();
 
     public WorkingIndicator(ILogger<WorkingIndicator>? log = null)
         : this(TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(30), log) { }
 
-    public WorkingIndicator(TimeSpan interval, TimeSpan maxDuration, ILogger<WorkingIndicator>? log = null)
-    { _interval = interval; _maxDuration = maxDuration; _log = log; }
+    public WorkingIndicator(TimeSpan interval, TimeSpan maxDuration, ILogger<WorkingIndicator>? log = null, TimeProvider? time = null)
+    { _interval = interval; _maxDuration = maxDuration; _log = log; _time = time ?? TimeProvider.System; }
 
     /// <summary>
     /// Starts (or restarts) the animation loop for a session. The edit callback
@@ -41,7 +42,7 @@ public sealed class WorkingIndicator
     {
         frames ??= Frames;
         if (_loops.TryRemove(sessionId, out var prev)) Cancel(prev);
-        var cts = new CancellationTokenSource(_maxDuration);
+        var cts = new CancellationTokenSource(_maxDuration, _time);
         if (!_loops.TryAdd(sessionId, cts)) { cts.Cancel(); cts.Dispose(); return; } // concurrent Start won — back off
         var token = cts.Token;
         _ = Task.Run(async () =>
@@ -51,7 +52,7 @@ public sealed class WorkingIndicator
             {
                 while (!token.IsCancellationRequested)
                 {
-                    await Task.Delay(_interval, token);
+                    await Task.Delay(_interval, _time, token);
                     token.ThrowIfCancellationRequested();
                     if (!await edit(frames[++i % frames.Count], token)) break;
                 }
