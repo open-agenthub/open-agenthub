@@ -245,7 +245,7 @@ function transcriptElsewhere(home, sessionId, fileSystem) {
 // the CLI's own "resets at 3pm" / "resets in 2h" suffix when it prints one.
 const RESET_SUFFIX = /resets?\s+(?:at|in)\s+([^.\n\r)]{1,40})/i;
 const limitPatterns = [
-  { pattern: /You've hit your (?:[\w-]+ )?(?:usage )?limit/i, resetsAt: (match, text) => resetFromText(text, match.index) },
+  { pattern: /You've hit your (?:(?:\w+|\d+-hour) )?(?:usage )?limit/i, resetsAt: (match, text) => resetFromText(text, match.index) },
   { pattern: /\bUsage limit reached\b/, resetsAt: (match, text) => resetFromText(text, match.index) },
   { pattern: /You're out of extra usage/, resetsAt: (match, text) => resetFromText(text, match.index) }
 ];

@@ -104,6 +104,12 @@ test('Claude fallback: the CLI sentences, an ISO reset only when one is in the l
     assert.equal(hits.length, 1, line);
     assert.equal(hits[0].resetsAt, null, line);
   }
+  // Limits of other things, which an agent can print as well.
+  for (const line of ['You\'ve hit your file-size limit', 'You\'ve hit your per-user limit']) {
+    const { instance, hits } = detector(claude.limitPatterns);
+    instance.feedTerminal(line + '\r\n');
+    assert.equal(hits.length, 0, line);
+  }
   const iso = detector(claude.limitPatterns);
   iso.instance.feedTerminal('Usage limit reached · resets at 2026-10-11T15:00:00Z\n');
   assert.equal(iso.hits[0].resetsAt, '2026-10-11T15:00:00.000Z');
