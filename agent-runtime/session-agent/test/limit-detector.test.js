@@ -96,6 +96,8 @@ test('OpenClaw: the notices openclaw 2026.7.1-2 prints for its upstream at a lim
 
 test('Claude fallback: the CLI sentences, an ISO reset only when one is in the line', () => {
   for (const line of ['You\'ve hit your limit', 'You\'ve hit your usage limit', 'You\'ve hit your weekly limit · resets at 3pm',
+    // As 2.1.358 prints them with -p, alone on their line (#1104).
+    'You\'ve hit your 5-hour limit · resets 3:13pm (UTC)', 'You\'ve hit your Opus limit · resets 3:13pm (UTC)',
     'Usage limit reached · resets in 2h', 'You\'re out of extra usage']) {
     const { instance, hits } = detector(claude.limitPatterns);
     instance.feedTerminal('\x1b[33m' + line + '\x1b[0m\r\n');
