@@ -182,7 +182,11 @@ export const api = {
   setFilePresentation: (id, fileId) => req('PUT', `/sessions/${encodeURIComponent(id)}/files/presentation`, { fileId }),
   previewSchedule: (schedule, timeZone) => req('GET', '/sessions/schedule/preview?' + new URLSearchParams({ schedule, timeZone })),
   // `key` names this start, so that it can be asked for and repeated (lib/session-start.js).
-  createSession: (data, { key, sending } = {}) => req('POST', '/sessions', data, undefined, { sending, extra: key && { 'Idempotency-Key': key } }),
+  startFiles: id => req('GET', `/sessions/${encodeURIComponent(id)}/start-files`),
+  decideStartFiles: (id, action, revision) => req('POST', `/sessions/${encodeURIComponent(id)}/start-files/${action}`, { revision }),
+  uploadStartFile: (id, index, file) => uploadSessionFile({ kind: 'proxy', url: `/api/sessions/${encodeURIComponent(id)}/start-files/${index}` }, file),
+  createSession: (data, { key, sending, files } = {}) => req('POST', files?.length ? '/sessions/with-files' : '/sessions',
+    files?.length ? { session: data, files } : data, undefined, { sending, extra: key && { 'Idempotency-Key': key } }),
   createdSession: key => req('GET', `/sessions/created/${key}`),
   completeCreatedSession: key => req('POST', `/sessions/created/${key}`),
   createScheduleAgain: id => req('POST', `/sessions/${encodeURIComponent(id)}/schedule`),
