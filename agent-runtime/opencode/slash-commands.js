@@ -2,9 +2,10 @@
 
 const path = require('node:path');
 
-// Read off the "/" menu of OpenCode 1.18.35 (the pinned version) in a PTY; re-record it when
+// Read off the "/" menu of OpenCode 1.19.6 (the pinned version) in a PTY; re-record it when
 // OPENCODE_VERSION changes (docs/agent-runtime-updates.md). Skills are not part of that menu
-// (they have their own /skills dialog), custom commands are.
+// (they have their own /skills dialog), custom commands are. /update is left out on purpose: the
+// image is the update unit, and what it offers is OpenCode 2, for which our plugin is not made.
 const NEW_CONVERSATION = 'new-conversation';
 const builtins = [
   ['agents', 'Switch agent'],
@@ -40,4 +41,4 @@ function sources({ env, home, cwd }) {
   ];
 }
 
-module.exports = { cli: 'OpenCode 1.18.35', builtins, sources };
+module.exports = { cli: 'OpenCode 1.19.6', builtins, sources };

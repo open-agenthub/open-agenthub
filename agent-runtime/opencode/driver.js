@@ -107,7 +107,7 @@ function isMissingResume(output, exitCode) {
   return /session not found/i.test(output);
 }
 
-// OpenCode's own limit notices, read from the binary of opencode-ai 1.18.35 (the pinned version).
+// OpenCode's own limit notices, read from the binary of opencode-ai 1.18.35 and seen again with 1.19.6.
 // It composes two of them from an OpenCode Go/Zen error body and shows them as the session's
 // retry status, then waits and retries instead of failing:
 // "<limit name> usage limit reached. It will reset in 2 hours 15 minutes. To continue using this

@@ -21,7 +21,7 @@ screenshots and outputs stay out of the repository.
 ## Runs
 
 ```bash
-npm i @openai/codex@0.167.0 opencode-ai@1.18.35         # into <clis>; claude at /usr/local/bin
+npm i @openai/codex@0.167.0 opencode-ai@1.19.6          # into <clis>; claude at /usr/local/bin
 ./start-mock.sh 18181
 node session-agent-e2e.mjs <worktree> <clis>/node_modules/.bin      # 11 checks
 node cli-probes.mjs <worktree> <bin with claude, opencode, agent>    # 13 checks
