@@ -208,6 +208,13 @@ public class PermissionFlowControllerTests
         await Sessions(database.Store).Update("session-1", new UpdateSessionRequest { AutoApprove = false }, CancellationToken.None);
         Assert.False(await database.Store.TakeRepeatAsync(Call("after-off"), SessionMode.Interactive));
 
+        // The hook that offered it has to end, because the person refused the call in the session.
+        await Offered("taken-back");
+        await Offered("kept");
+        Assert.Equal("allow", Json(await Internal(database.Store).ExpirePermission("session-1", "taken-back", CancellationToken.None, true)).GetProperty("decision").GetString());
+        Assert.True(await database.Store.TakeRepeatAsync(Call("uses-kept"), SessionMode.Interactive));
+        Assert.False(await database.Store.TakeRepeatAsync(Call("finds-none"), SessionMode.Interactive));
+
         // An old "yes" cannot be made new: the ten minutes count from the decision.
         await database.Store.CreateAsync(Call("old"));
         await database.Store.ResolveAsync("old", "allow", "session-1", by: "owner");

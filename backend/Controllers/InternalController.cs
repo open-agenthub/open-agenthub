@@ -797,7 +797,11 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
         var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : null);
         if (resolved is null)
+        {
+            // Decided already. If it was kept for a repeated call, that call will not come from this hook any more.
+            await _permissions.VoidRepeatsAsync(id, ct, reqId);
             return Ok(new { decision = await DecisionForAgentAsync(rec, reqId, ct) ?? "expired" });
+        }
         if (resolved.Platform is { } platform)
             foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                 await e.MarkExpiredAsync(resolved, ct);

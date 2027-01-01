@@ -13,14 +13,14 @@ const hooks = path.join(__dirname, '..', '..', 'claude', 'hooks');
 const payload = { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: { command: 'make release', description: 'Release' } };
 
 // `hub` answers the hub's requests in turn (a number is a status), `open` says what the session agent sees on the screen.
-async function rig(t, { hub = [], open = () => ({ current: true, open: true }), screen = true } = {}) {
+async function rig(t, { hub = [], open = () => ({ current: true, open: true }), screen = true, hold } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'late-approval-')), calls = [], watches = [];
   let looks = 0;
   // Whatever ended the hook, the page no longer hears that the hub is being asked.
   t.after(() => { if (watches.length) assert.equal(watches.at(-1).waiting, false); });
   const server = createServer((request, response) => {
     let text = '';
-    request.on('data', chunk => { text += chunk; }).on('end', () => {
+    request.on('data', chunk => { text += chunk; }).on('end', async () => {
       const body = text ? JSON.parse(text) : null;
       const reply = (status, value) => response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
       if (request.url === '/agenthub/turn') {
@@ -31,6 +31,7 @@ async function rig(t, { hub = [], open = () => ({ current: true, open: true }), 
         return state ? reply(200, state) : reply(503, {});
       }
       calls.push({ path: request.url, body, launch: request.headers['x-agent-launch'] });
+      if (hold && calls.length === 1) await hold();
       const answer = request.url.includes('/expire') ? { decision: 'expired' } : hub.length > 1 ? hub.shift() : hub[0];
       typeof answer === 'number' ? reply(answer, {}) : reply(200, answer);
     });
@@ -175,6 +176,34 @@ test('ended from outside, it names the person only when the call has a result', 
     assert.equal(await done, null);
     assert.equal(r.calls.at(-1).path, '/permission/req-1/expire' + (refused ? '?answeredInSession=true' : ''));
   }
+});
+
+test('once it is told to end, it asks nothing, closes nothing and only takes its request back', async t => {
+  for (const last of [404, { decision: 'deny' }, { decision: 'allow' }]) {
+    const r = await rig(t, { hub: [{ id: 'req-1' }, { decision: 'pending' }, last] });
+    await r.note();
+    const { child, done } = r.start([]);
+    while (r.calls.length < 2) await new Promise(next => setTimeout(next, 2));
+    child.kill('SIGTERM');
+    assert.equal(await done, null);
+    const after = r.calls.slice(2).map(c => c.path);
+    assert.equal(after.filter(p => p === '/permission/req-1/expire').length, 1);
+    assert.equal(after.at(-1), '/permission/req-1/expire');
+    assert.ok(after.length <= 2, 'at most the question that was on its way: ' + after);
+  }
+});
+
+test('a request on its way when it has to end is taken back as well', async t => {
+  let release;
+  const r = await rig(t, { hub: [{ id: 'req-1' }], hold: () => new Promise(next => { release = next; }) });
+  await r.note();
+  const { child, done } = r.start([]);
+  while (!release) await new Promise(next => setTimeout(next, 5));
+  child.kill('SIGTERM');
+  await new Promise(next => setTimeout(next, 50));
+  release();
+  assert.equal(await done, null);
+  assert.deepEqual(r.calls.map(c => c.path), ['/permission', '/permission/req-1/expire']);
 });
 
 test('"still trying" ends with the first answer after an outage, also after a second one', async t => {

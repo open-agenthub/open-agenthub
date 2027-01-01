@@ -106,21 +106,37 @@ async function settle(payload) {
   if (!watch) return;
   // Whatever ends this, the page must not go on saying that the hub is being asked.
   const stop = () => agent({ watch, waiting: false });
-  let id = '';
+  let id = '', filing = null, ended = false, closed = false;
   // `inSession` only when the person's answer is certain: the record names who decided.
   const takeBack = async inSession => { if (id) await hub(`/permission/${id}/expire${inSession ? '?answeredInSession=true' : ''}`, {}).catch(() => {}); };
   const hasResult = resultWatch(payload.transcript_path, note.call);
   // Claude Code ends the hook when the person refuses the call, but also at the hook's limit, and a pod that stops
   // ends it too. Only the call's result tells them apart, and it is written a moment later.
   process.once('SIGTERM', async () => {
+    // The question is closed, and what was kept for the repeated call is needed.
+    if (closed) return;
+    ended = true;
+    // A request on its way would be open at the hub without anybody who knows its id.
+    await filing;
     let refused = false;
     for (let i = 0; id && i < 10 && !(refused = hasResult()); i++) await sleep(100);
     await Promise.all([takeBack(refused), stop()]);
     process.exit(0);
   });
+  // From SIGTERM on only the lines above act: every wait below ends here, and they end the process.
+  const unlessEnded = async promise => {
+    try { return await promise; } finally { if (ended) await new Promise(() => {}); }
+  };
+  const finish = message => { closed = true; close(message); };
+  const ask = async () => {
+    if (id) return hub(`/permission/${id}`);
+    const answer = await hub('/permission', note.request);
+    if (typeof answer?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(answer.id)) id = answer.id;
+    return answer;
+  };
   try {
     if (screen) await watchQuestion();
-  } finally { await stop(); }
+  } finally { await unlessEnded(stop()); }
 
   async function watchQuestion() {
     const parent = process.ppid, unit = Number(env.AGENTHUB_LATE_APPROVAL_UNIT_MS) || 1000;
@@ -128,7 +144,7 @@ async function settle(payload) {
     // 'open', 'answered', 'hidden' while it cannot be seen, and 'gone' when the turn or the CLI is over.
     const look = async () => {
       if (hasResult()) return 'answered';
-      const state = await agent({ watch });
+      const state = await unlessEnded(agent({ watch }));
       if (process.ppid !== parent || state?.current === false) return 'gone';
       // Without an answer of the session agent nobody has looked at the screen.
       if (!state) return 'hidden';
@@ -136,36 +152,35 @@ async function settle(payload) {
       return !misses ? 'open' : misses < MISSES ? 'hidden' : 'answered';
     };
     for (;;) {
-      await sleep(pause * unit);
+      await unlessEnded(sleep(pause * unit));
       let seen = await look();
-      if (seen === 'answered' || seen === 'gone') return takeBack(seen === 'answered');
+      if (seen === 'answered' || seen === 'gone') return unlessEnded(takeBack(seen === 'answered'));
       let answer;
       try {
-        answer = await hub(id ? `/permission/${id}` : '/permission', id ? undefined : note.request);
+        const first = !id, asked = ask();
+        filing = asked.catch(() => {});
+        answer = await unlessEnded(asked);
+        if (first && id) answer = { decision: 'filed' };
       } catch (error) {
         if (!error.passing) return;
         pause = Math.min(pause * 2, 60);
         away = true;
-        await agent({ watch, waiting: true });
+        await unlessEnded(agent({ watch, waiting: true }));
         continue;
       }
-      if (away) { away = false; await stop(); }
-      if (!id && typeof answer?.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(answer.id)) {
-        id = answer.id;
-        pause = 2;
-        continue;
-      }
+      if (away) { away = false; await unlessEnded(stop()); }
+      if (answer?.decision === 'filed') { pause = 2; continue; }
       if (answer?.decision === 'pending') { pause = 5; continue; }
-      if (answer?.decision === 'deny') return close(DENIED);
+      if (answer?.decision === 'deny') return finish(DENIED);
       if (answer?.decision !== 'allow' && answer?.decision !== 'allowAlways') return;
       // The question can have been answered while the hub was asked, and then nothing may be left to use later.
-      while ((seen = await look()) === 'hidden') await sleep(unit);
-      if (seen !== 'open') return takeBack(seen === 'answered');
+      while ((seen = await look()) === 'hidden') await unlessEnded(sleep(unit));
+      if (seen !== 'open') return unlessEnded(takeBack(seen === 'answered'));
       // A rule or auto-approve answers the repeated call as well. What a person allowed counts for it once.
-      if (id && answer.decision === 'allow' && (await hub(`/permission/${id}/repeat`, {}).catch(() => null))?.repeat !== true) return;
+      if (id && answer.decision === 'allow' && (await unlessEnded(hub(`/permission/${id}/repeat`, {}).catch(() => null)))?.repeat !== true) return;
       fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
       fs.appendFileSync(counter(key), 'x', { mode: 0o600 });
-      return close(REPEAT);
+      return finish(REPEAT);
     }
   }
 }

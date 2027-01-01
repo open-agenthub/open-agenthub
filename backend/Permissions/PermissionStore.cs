@@ -269,13 +269,15 @@ public sealed class PermissionStore
     }
 
     /// <summary>A later "no" counts more than an earlier "yes": none that is unused, offered or not, is left after it.</summary>
-    public async Task VoidRepeatsAsync(string sessionId, CancellationToken ct = default)
+    public async Task VoidRepeatsAsync(string sessionId, CancellationToken ct = default, string? id = null)
     {
         await using var cmd = _db.CreateCommand(
             """
             UPDATE permission_requests SET repeat_until=now()
             WHERE session_id=@s AND decision='allow' AND repeated_by IS NULL AND decided_at > now() - @window
+                AND (@id IS NULL OR id=@id)
             """);
+        cmd.Parameters.AddWithValue("id", NpgsqlTypes.NpgsqlDbType.Text, (object?)id ?? DBNull.Value);
         cmd.Parameters.AddWithValue("window", RepeatWindow);
         cmd.Parameters.AddWithValue("s", sessionId);
         await cmd.ExecuteNonQueryAsync(ct);

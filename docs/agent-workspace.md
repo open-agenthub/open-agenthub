@@ -364,7 +364,8 @@ with another cause stays with the person. No answer never means "allowed".
   run finds an earlier one-time decision. It holds for the same session and owner, the same start of the
   pod, the same mode, tool and whole input (by hash), until ten minutes after the decision, and the first call uses
   it up, also with two hubs (`PermissionStore.TakeRepeatAsync`). A later "no" in the session or switching auto-approve
-  off takes it back, whether the hook has already asked for it or not.
+  off takes it back, whether the hook has already asked for it or not. A hub from before this change beside a new one knows
+  none of it: the question then stays, and at worst the person is asked a second time.
 - **The person in front of the session answers first:** Claude Code ignores what comes later. The hook notices by the
   call's result in the transcript, or when the screen shows no question any more. It takes its request
   back and leaves no unused "yes". The row in the database then says `session` in `decided_by`, but only when the
