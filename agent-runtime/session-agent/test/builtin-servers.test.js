@@ -86,6 +86,15 @@ test('the managed Codex file has every server of the session, with its defaults 
   for (const name of ['docs', 'skill-library']) assert.equal(new Set(block(name).map(line => line.split(' = ')[0])).size, block(name).length, name);
 });
 
+test('values of a server neither hide a switched-off name nor break the managed Codex file', () => {
+  const toml = managedToml(JSON.stringify({ mcpServers: {
+    local: { command: 'demo', args: ['[mcp_servers.agenthub_browser]', 'a\u007fb'] }
+  } }), {}, '/usr/local/bin/node');
+  assert.match(toml, /^\[mcp_servers\.agenthub_browser\]\ncommand = "\/usr\/bin\/false"\nargs = \[\]\nenabled = false$/m);
+  assert.ok(toml.includes('"a\\u007fb"'));
+  assert.ok(!toml.includes('\u007f'));
+});
+
 test('the Codex system directory links to the managed file', t => {
   const { projectRequirements } = require('../../codex/project-requirements');
   const dir = temp(t);

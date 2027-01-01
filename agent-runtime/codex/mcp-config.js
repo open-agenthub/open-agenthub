@@ -43,7 +43,8 @@ function envName(value, label) {
   return value;
 }
 
-function quoted(value) { return JSON.stringify(value); }
+// JSON's escapes are valid in TOML, but JSON leaves DEL as it is and TOML does not allow it.
+function quoted(value) { return JSON.stringify(value).replaceAll('\u007f', '\\u007f'); }
 function array(values) { return '[' + values.map(quoted).join(', ') + ']'; }
 function inlineTable(values) {
   return '{ ' + Object.keys(values).sort().map(key => quoted(key) + ' = ' + quoted(values[key])).join(', ') + ' }';
@@ -223,9 +224,10 @@ function managedToml(agentHubJson, env = process.env, nodeBin = process.execPath
   const own = convertMcp(agentHubJson, BUILTIN_SERVERS.map(server => server.name), env, nodeBin)
     .split('\n\n').filter(Boolean).map(block => withDefaults(block.trim(), env));
   const blocks = [...own, builtinToml(env, nodeBin).trim()].filter(Boolean);
-  const text = blocks.join('\n\n');
+  // The first line of each table: a value can hold the same text.
+  const present = new Set(blocks.join('\n\n').split('\n\n').map(block => block.split('\n', 1)[0]));
   for (const name of [...BUILTIN_SERVERS.map(server => server.name), SKILL_LIBRARY]) {
-    if (!text.includes('[mcp_servers.' + name + ']')) {
+    if (!present.has('[mcp_servers.' + name + ']')) {
       blocks.push('[mcp_servers.' + name + ']\ncommand = "/usr/bin/false"\nargs = []\nenabled = false');
     }
   }
