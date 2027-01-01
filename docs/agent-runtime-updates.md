@@ -76,8 +76,10 @@ preserves unrelated fields and replaces restored opt-ins on every pod start.
 **OpenCode:** with `OPENCODE_DISABLE_AUTOUPDATE` the interface never looks for a version. Since 1.19 it installs nothing by itself, but without
 the variable its home screen offers OpenCode 2, also with the managed `autoupdate: false`: for this check it reads only the person's
 configuration. Measured with 1.19.6. `/update`, typed by a person, still works as far as the image lets it: on the read-only root it ends with
-"Upgrade failed for npm" and the version stays. In a session that runs as root it can replace OpenCode 1 by OpenCode 2. By its release
-notes plugins for version 1 need an update there, and our policy plugin was not tried with it. So the Workspace does not suggest the command.
+"Upgrade failed for npm" and the version stays. In a session that runs as root it can replace OpenCode 1 by OpenCode 2. Tried with 2.7.0:
+it does not load the policy plugin ("configured plugin path must be a directory"), and the managed `enabled_providers: []` leaves it without a model, so
+nothing runs unasked, but the session only stands still. The driver therefore asks for the version before every start, which takes 0.3 seconds, and ends
+with a message when it is not the image's. The Workspace does not suggest the command. *Rejected: only taking the command away*, because OpenCode has no setting for that.
 
 The Codex fake-service proof exercises the actual updater. The other agents were checked
 through their shipped code, real CLI option/version or config validation, and affected

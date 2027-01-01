@@ -2,6 +2,7 @@
 
 const HOME = require('./own-home');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
@@ -116,4 +117,24 @@ test('installCredential writes the hub file and the next start refreshes the con
   driver.installCredential({ ...env, AGENTHUB_MODE: 'autonomous' }, body, target, fs);
   const unattended = { ...env, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'task', AGENTHUB_OPENCODE_REFRESH_CONFIG: '1' };
   assert.deepEqual(driver.buildCommand(unattended, true).args, [refresh, 'run', '--continue', '--', 'task']);
+});
+
+test('another version than the image has does not start, before a sign-in or a resume either', t => {
+  const os = require('node:os'), { spawnSync } = require('node:child_process');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-version-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const installed = text => fs.writeFileSync(path.join(bin, 'opencode'), `#!/bin/sh\n${text}\n`, { mode: 0o755 });
+  const start = more => driver.buildCommand({ PATH: bin + ':/usr/bin:/bin', OPENCODE_VERSION: '1.19.6', AGENTHUB_MODE: 'interactive', ...more }, true);
+  installed('echo 1.19.6');
+  assert.deepEqual(start(), { cmd: 'opencode', args: [] });
+  for (const [text, shown] of [['echo opencode v2.7.0', 'opencode v2.7.0'], ['echo 1.19.7', '1.19.7'], ['exit 1', 'an unknown one']]) {
+    installed(text);
+    for (const more of [{}, { AGENTHUB_OPENCODE_LOGIN: '1' }, { AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'go' }, { AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1' }]) {
+      const command = start(more), run = spawnSync(command.cmd, command.args, { encoding: 'utf8' });
+      assert.deepEqual([run.status, run.stdout, driver.isResumeCommand(command)], [1, '', false]);
+      assert.ok(run.stderr.startsWith(`OpenCode does not start: this session needs version 1.19.6, but ${shown} is installed. `), run.stderr);
+    }
+  }
+  // A custom image does not name a version.
+  assert.equal(start({ OPENCODE_VERSION: '' }).cmd, 'opencode');
 });

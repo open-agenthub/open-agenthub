@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ownArguments } = require('../common/prompt-argument');
@@ -39,7 +40,23 @@ function rememberedSession(env) {
   } catch { return null; }
 }
 
+/**
+ * Why OpenCode must not start, or ''. In a session that runs as root, `/update` can put another version in the place of
+ * the image's one, and the approvals are a plugin that is made for that one. Only the image names its version: a custom
+ * image gets the program on a read-only mount.
+ */
+function otherVersion(env) {
+  const wanted = env.OPENCODE_VERSION;
+  if (!wanted) return '';
+  const { stdout } = spawnSync('opencode', ['--version'], { env, encoding: 'utf8', timeout: 30000 });
+  const found = String(stdout || '').trim();
+  return found === wanted ? '' : `OpenCode does not start: this session needs version ${wanted}, but ${found.slice(0, 40) || 'an unknown one'} is installed. `
+    + 'Approvals would not be certain with it. Pause and resume the session to get the right version back.';
+}
+
 function buildCommand(env, allowResume) {
+  const problem = otherVersion(env);
+  if (problem) return { cmd: 'bash', args: ['-c', 'echo "$1" >&2; exit 1', 'opencode', problem] };
   // The default model in the user config was chosen for the login the session started with. A
   // login swapped in by the hub may be for another provider, and a Go model left in the config
   // would then fail every request, so the restart regenerates the config first. In the PTY, not

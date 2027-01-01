@@ -1,10 +1,10 @@
 # What a session relies on in OpenCode
 
 Run it before `OPENCODE_VERSION` is raised ([the list](../../docs/agent-runtime-updates.md)). It starts the real start script with the real OpenCode
-and the real managed configuration in `/etc/opencode`, 23 times in small projects:
+and the real managed configuration in `/etc/opencode`, 24 times in small projects:
 
 - the hub or a person decides about a command, and the rules and agents of a project do not change that,
-- without the policy plugin there is no model at all,
+- without the policy plugin there is no model at all, and another version than the image's does not start,
 - the model's address and key stay with the session,
 - a finished turn, a question, usage and a limit reach the hub, each once.
 
@@ -21,6 +21,6 @@ Without the `npmrc` OpenCode can take many GB (#1034). Needs Linux, the `node_mo
 (`PROOF_NODE_MODULES`, by default the one of the session this runs in) and the ports 17682, 18992 and 18993. Model and hub are local, and no account is
 needed. A failed case keeps its folder with the log.
 
-Result with 1.18.35 and with 1.19.6: 23 of 23, two to three minutes.
+Result with 1.19.6: 24 of 24, about two minutes. With 1.18.35 the 23 cases about OpenCode itself had the same result.
 
 Not covered: a sign-in, a model of a real provider, and a resumed session.

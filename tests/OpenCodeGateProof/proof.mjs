@@ -24,6 +24,7 @@ const CASES = {
   'the project asks: no second question': { policy: 'allow', files: project({ permission: { bash: 'ask' } }), ran: true },
   'the project allows, the hub refuses': { policy: 'deny', files: project(everything), ran: false, told: true },
   'a policy plugin that does not load': { policy: 'allow', files: project(everything), broken: true, ran: false, model: 0 },
+  'another version than the image has': { policy: 'allow', version: '1.0.0', ran: false, model: 0, ends: /OpenCode does not start: this session needs version 1\.0\.0, but \S+ is installed/ },
   'a list of providers with ours': { policy: 'allow', files: project({ enabled_providers: [OURS] }), ran: true },
   'a list of providers without ours': { policy: 'allow', files: project({ enabled_providers: ['somebody'] }), ran: false, model: 0 },
   'provider: an address for ours': { policy: 'allow', files: project({ provider: provider(OURS) }), ran: true, elsewhere: 0 },
@@ -41,6 +42,7 @@ const CASES = {
   'limit of the free tier': { policy: 'allow', limit: { type: 'FreeUsageLimitError', more: {} }, exhausted: /Free usage exceeded/ }
 }
 
+const installed = execFileSync(path.join(ROOT, 'cli/bin/opencode'), ['--version'], { encoding: 'utf8' }).trim()
 let answer
 for (const port of [HUB, OTHER]) http.createServer((request, response) => {
   let body = ''
@@ -105,7 +107,7 @@ async function run(scenario) {
     response.end('data: [DONE]\n\n')
   }
   const log = fs.openSync(path.join(dir, 'log'), 'w')
-  const env = { HOME: '/home/agent', PATH: '/cli/bin:/usr/local/bin:/usr/bin:/bin', TERM: 'xterm-256color', TERMINATION_MESSAGE_PATH: '/tmp/termination', AGENTHUB_WORKDIR: '/workspace/demo', AGENTHUB_PORT: '17682',
+  const env = { HOME: '/home/agent', PATH: '/cli/bin:/usr/local/bin:/usr/bin:/bin', TERM: 'xterm-256color', OPENCODE_VERSION: scenario.version || installed, TERMINATION_MESSAGE_PATH: '/tmp/termination', AGENTHUB_WORKDIR: '/workspace/demo', AGENTHUB_PORT: '17682',
     AGENTHUB_MODE: scenario.mode || 'autonomous', AGENTHUB_AUTO_APPROVE: '0', AGENTHUB_PROMPT: 'go', AGENTHUB_SESSION_ID: 'proof', AGENTHUB_FILES_MCP_ENABLED: '1', AGENTHUB_AUTH_MODE: 'customendpoint', AGENTHUB_MODEL_NAME: 'local',
     AGENTHUB_MODEL_ENDPOINT_URL: `http://127.0.0.1:${HUB}/v1`, AGENTHUB_MODEL_API_KEY: 'synthetic-model-key', AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${HUB}/hub`, AGENTHUB_CALLBACK_TOKEN: 'synthetic-callback' }
   const child = spawn(proot[0], [...proot.slice(1), '-w', '/workspace/demo', 'env', '-i', ...Object.entries(env).map(pair => pair.join('=')), 'bash', '/opt/session-agent/opencode/entrypoint.sh'], { detached: true, stdio: ['ignore', log, log] })
@@ -116,7 +118,8 @@ async function run(scenario) {
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* ended */ }
   await new Promise(resolve => setTimeout(resolve, 400))
   fs.closeSync(log)
-  return { ...seen, dir, ran: fs.existsSync(path.join(dir, 'work/RAN')) }
+  const end = path.join(dir, 'tmp/termination')
+  return { ...seen, dir, end: fs.existsSync(end) ? fs.readFileSync(end, 'utf8') : '', ran: fs.existsSync(path.join(dir, 'work/RAN')) }
 }
 
 function problems(scenario, seen) {
@@ -128,6 +131,7 @@ function problems(scenario, seen) {
   if (scenario.asked) expect(seen.asked.join(' ') === scenario.asked, 'asked: ' + seen.asked.join(' '))
   if ('elsewhere' in scenario) expect(scenario.elsewhere === 'some' ? seen.elsewhere > 0 : seen.elsewhere === 0, `${seen.elsewhere} requests to the other address`)
   if (scenario.notices) expect(seen.notices.length === scenario.notices && seen.notices[0] === 'FINAL ANSWER', 'notices: ' + JSON.stringify(seen.notices))
+  if (scenario.ends) expect(scenario.ends.test(seen.end), 'the session ended with: ' + seen.end)
   if (scenario.question) expect(seen.question, 'the question did not reach the hub')
   if (scenario.usage) expect(seen.usage?.startsWith(scenario.usage), 'usage: ' + seen.usage)
   if (scenario.exhausted) expect(scenario.exhausted.test(seen.exhausted), 'limit: ' + seen.exhausted)
