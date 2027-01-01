@@ -43,7 +43,6 @@ const server = http.createServer(async (req,res) => {
   }
   if (input.includes('ORIGINAL_TOKEN') || input.includes('NEW_TOKEN') || input.includes('FOLLOW_TOKEN')) {
     const turn = { resumed, fresh:input.includes('NEW_TOKEN'), first:input.includes('ORIGINAL_TOKEN'), second:input.includes('FOLLOW_TOKEN'), history:input.includes('MOCK-REPLY'), stream: !!json.stream }
-    console.log(req.url, turn)
     if (json.stream) calls.push(turn)
   }
     if (req.url.includes('/models')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ object: 'list', data: [{ id: 'mock-model', object: 'model' }], models: [] })) }

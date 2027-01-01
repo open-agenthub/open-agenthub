@@ -4,6 +4,11 @@ using Npgsql;
 
 namespace AgentHub.Api.Library;
 
+/// <summary>Who saved one version of a skill, why, and how many files it has.</summary>
+public sealed record SkillSaveInfo(string SkillId, string SavedBy, string Comment, int FileCount);
+
+public sealed record SkillSave(string SkillId, int Version);
+
 public sealed record SessionSave(SkillRecord Record, int? MatchedVersion = null);
 
 public sealed class SkillConflict(string message) : ArgumentException(message)
@@ -48,6 +53,11 @@ public interface ISkillStore
 
     /// <summary>Version history, newest first. Access is the caller's concern.</summary>
     Task<IReadOnlyList<SkillVersionRecord>> ListVersionsAsync(string id, CancellationToken ct = default);
+    /// <summary>The save of each of these versions, without reading any content. By version and not "the newest": a
+    /// skill may be saved again after the caller read it. Access is the caller's concern.</summary>
+    Task<IReadOnlyList<SkillSaveInfo>> ListSaveInfosAsync(IReadOnlyCollection<SkillSave> versions, CancellationToken ct = default);
+    /// <summary>Every version one saver wrote (see <see cref="SkillVersionRecord.CreatedBy"/>).</summary>
+    Task<IReadOnlyList<SkillSave>> ListSavesAsync(string savedBy, CancellationToken ct = default);
     /// <summary>SKILL.md content of one specific version; null when the version is unknown.</summary>
     Task<string?> GetVersionContentAsync(string id, int version, CancellationToken ct = default);
     /// <summary>Re-publishes an old version's content as a new head version.</summary>
@@ -126,6 +136,8 @@ public sealed class SkillStore : ISkillStore
             );
 
             ALTER TABLE skill_versions ADD COLUMN IF NOT EXISTS artifact_id TEXT;
+            -- "What did this session save?", asked each time its files are opened.
+            CREATE INDEX IF NOT EXISTS idx_skill_versions_created_by ON skill_versions(created_by);
 
             CREATE TABLE IF NOT EXISTS skill_files (
                 skill_id      TEXT NOT NULL,
@@ -532,6 +544,36 @@ public sealed class SkillStore : ISkillStore
         return list;
     }
 
+    public async Task<IReadOnlyList<SkillSaveInfo>> ListSaveInfosAsync(
+        IReadOnlyCollection<SkillSave> versions, CancellationToken ct = default)
+    {
+        if (versions.Count == 0) return [];
+        await using var cmd = _db.CreateCommand("""
+            SELECT v.skill_id, v.created_by, v.comment,
+                   (SELECT count(*) FROM skill_files f WHERE f.skill_id = v.skill_id AND f.version = v.version)::int
+            FROM unnest(@ids, @versions) AS asked(id, version)
+            JOIN skill_versions v ON v.skill_id = asked.id AND v.version = asked.version
+            """);
+        cmd.Parameters.AddWithValue("ids", versions.Select(v => v.SkillId).ToArray());
+        cmd.Parameters.AddWithValue("versions", versions.Select(v => v.Version).ToArray());
+        var list = new List<SkillSaveInfo>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            list.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetInt32(3)));
+        return list;
+    }
+
+    public async Task<IReadOnlyList<SkillSave>> ListSavesAsync(string savedBy, CancellationToken ct = default)
+    {
+        await using var cmd = _db.CreateCommand("SELECT skill_id, version FROM skill_versions WHERE created_by = @by");
+        cmd.Parameters.AddWithValue("by", savedBy);
+        var list = new List<SkillSave>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            list.Add(new(reader.GetString(0), reader.GetInt32(1)));
+        return list;
+    }
+
     public async Task<string?> GetVersionContentAsync(
         string id, int version, CancellationToken ct = default)
     {
@@ -565,7 +607,7 @@ public sealed class SkillStore : ISkillStore
               AND (to_tsvector('simple', name || ' ' || description || ' ' || search_text)
                        @@ plainto_tsquery('simple', @q)
                    OR name ILIKE @like OR description ILIKE @like)
-            ORDER BY rank DESC, updated_at DESC
+            ORDER BY rank DESC, updated_at DESC, id
             LIMIT @limit
             """;
         await using var cmd = _db.CreateCommand(sql);

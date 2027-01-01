@@ -113,6 +113,9 @@ internal sealed class FakeLibraryShareReader : ILibraryShareReader
         string itemType, string owner, CancellationToken ct = default) =>
         Task.FromResult<IReadOnlyCollection<string>>(Ids);
 
+    public Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyCollection<string>>([]);
+
     public Task<int?> SkillSharedSinceVersionAsync(string skillId, string owner, CancellationToken ct = default) =>
         Task.FromResult<int?>(null);
 }
@@ -335,6 +338,14 @@ internal sealed class InMemorySkillStore : ISkillStore
         Task.FromResult<IReadOnlyList<SkillVersionRecord>>(
             _versions.GetValueOrDefault(id, []).OrderByDescending(v => v.Version).ToList());
 
+    public Task<IReadOnlyList<SkillSaveInfo>> ListSaveInfosAsync(IReadOnlyCollection<SkillSave> versions, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SkillSaveInfo>>(versions.Select(v => (v.SkillId, Save: _versions[v.SkillId].Single(s => s.Version == v.Version)))
+            .Select(v => new SkillSaveInfo(v.SkillId, v.Save.CreatedBy, v.Save.Comment, _files[(v.SkillId, v.Save.Version)].Count)).ToList());
+
+    public Task<IReadOnlyList<SkillSave>> ListSavesAsync(string savedBy, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SkillSave>>(_versions.SelectMany(v => v.Value.Where(s => s.CreatedBy == savedBy)
+            .Select(s => new SkillSave(v.Key, s.Version))).ToList());
+
     public Task<string?> GetVersionContentAsync(string id, int version, CancellationToken ct = default) =>
         Task.FromResult(_contents.GetValueOrDefault((id, version)));
 
@@ -466,6 +477,9 @@ internal sealed class InMemoryLibraryShareStore : ILibraryShareStore
         }
         return Task.FromResult<IReadOnlyCollection<string>>(ids);
     }
+
+    public Task<IReadOnlyCollection<string>> ListSharedWithEveryoneAsync(string itemType, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyCollection<string>>(_shares.Where(s => s.Key.Item1 == itemType && s.Value.Item1).Select(s => s.Key.Item2).ToList());
 
     // The rule itself is SQL and is tested on Postgres; here nobody has a known start.
     public Task<int?> SkillSharedSinceVersionAsync(string skillId, string owner, CancellationToken ct = default) =>
