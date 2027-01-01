@@ -51,7 +51,9 @@ so the cluster refuses a second one even if a request from a hub that has ended 
 They are stored after the routine, one by one. If the hub ended in between, the routine would silently run without some of them. The session's row
 says whether any are outstanding (`api_sources_pending`, written with the row, with and without a key). Only `false` means
 complete, however many entries exist. `true` refuses the button and asks for a new routine. Empty means that the
-routine is from before this note; then the button works, and the page says that the sources should be checked. The note is on the session and
+routine is from before this note; then the button works, and the page says that the sources should be checked. A repeated start does not write complete sources
+again. Incomplete ones are noted as outstanding before they are replaced. A start without a key that the cluster refused
+keeps its sources, because its routine stays too. The note is on the session and
 not on the start's key, which is forgotten after a week.
 
 ## Rejected

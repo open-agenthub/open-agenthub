@@ -90,6 +90,9 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
     public Action<bool>? BeforeScheduleList;
     /// <summary>The answer to a list that is not from the cache.</summary>
     public int? DirectListStatus;
+    /// <summary>The service's writes of API sources, in order. All after the limit fail, as if the hub had ended.</summary>
+    public readonly System.Collections.Concurrent.ConcurrentQueue<string> SourceWrites = new();
+    public int SourceWriteLimit = int.MaxValue;
     /// <summary>Lists of CronJobs are never answered.</summary>
     public bool SilentLists;
     /// <summary>The cache has not seen any CronJob yet.</summary>
@@ -360,6 +363,15 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null, ISessionStartMarker? startMarker = null,
         ISessionInterruptionStore? interruptions = null, Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null)
     {
+        var sources = RuntimeProofProxy.Make<IEphemeralApiMcpStore>((method, args) =>
+        {
+            if (method.Name is "RegisterAsync" or "DeleteBySessionAsync")
+            {
+                SourceWrites.Enqueue(method.Name);
+                if (SourceWrites.Count > SourceWriteLimit) return Task.FromException(new InvalidOperationException("The hub has ended."));
+            }
+            return method.Invoke(EphemeralMcps, args);
+        });
         var store = RuntimeProofProxy.Make<ISessionStore>((method, args) => method.Name switch
         {
             "BrowserUsesAsync" => Task.FromResult<IReadOnlySet<string>>(BrowserUses),
@@ -396,7 +408,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         }).Build();
         return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
-            new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, EphemeralMcps, McpTokens,
+            new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, sources, McpTokens,
             log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, interruptions: interruptions, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster, lifetime: lifetime);
     }
 

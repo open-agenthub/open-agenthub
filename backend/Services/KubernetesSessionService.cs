@@ -1578,16 +1578,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ScheduleAgainAsync(string owner, SessionRecord rec, CreateSessionRequest? req, CancellationToken ct)
     {
+        var stored = _startMarker is not null && (await _startMarker.RoutinesAsync([rec.Id], ct)).GetValueOrDefault(rec.Id)?.SourcesPending == false;
         // Only the repeated request still has the API sources it brought.
-        if (req is null && (_startMarker is null || (await _startMarker.RoutinesAsync([rec.Id], ct)).GetValueOrDefault(rec.Id)?.SourcesPending != false)) throw Unsettled();
+        if (req is null && !stored) throw Unsettled();
         using var unattended = new CancellationTokenSource(UnattendedStart);
         await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
         try
         {
-            if (req is not null)
+            // It is the same request, so what is complete stays as it is: writing it again could end halfway.
+            if (req is not null && !stored)
             {
+                await _store.NoteSourcesPendingAsync(rec.Id, true, unattended.Token);
                 await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
-                await _store.SourcesStoredAsync(rec.Id, unattended.Token);
+                await _store.NoteSourcesPendingAsync(rec.Id, false, unattended.Token);
             }
             // Rights and logins may have changed since the first request. Without the check a missing login would turn the
             // routine into "Failed", and nobody could give it its schedule any more.
@@ -1761,13 +1764,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
-            if (preparedEphemeral.Count > 0 && _startMarker is not null) await _store.SourcesStoredAsync(id, ct);
+            if (preparedEphemeral.Count > 0 && _startMarker is not null) await _store.NoteSourcesPendingAsync(id, false, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
         // The session stays and can be resumed, so it keeps its sources.
         catch (Exception e) when (rec.Mode != SessionMode.Scheduled && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         catch (Exception e) when (once is not null) { await SettleUnfinishedCreationAsync(owner, rec, once.Key, e); }
-        catch
+        // A routine stays in the list and can be given its schedule later, so it keeps its sources as well.
+        catch when (rec.Mode != SessionMode.Scheduled)
         {
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
             throw;

@@ -177,8 +177,9 @@ public interface ISessionStore
     Task<bool> ForgetCreationAsync(string owner, Guid key, string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>Adds a routine whose start has no key, with the note whether API sources came with it.</summary>
     Task AddRoutineAsync(SessionRecord r, IReadOnlyCollection<string> secretIds, bool sources, CancellationToken ct = default) => throw new NotSupportedException();
-    /// <summary>The API sources that came with the session are all stored.</summary>
-    Task SourcesStoredAsync(string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>False once the API sources that came with the session are all stored, true before they are written again:
+    /// they are written one by one, and a hub can end in between.</summary>
+    Task NoteSourcesPendingAsync(string sessionId, bool pending, CancellationToken ct = default) => throw new NotSupportedException();
     Task<bool> IsBeingWithdrawnAsync(string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>The start of this session has worked, whatever its key: its owner had the schedule created again.</summary>
     Task ConfirmCreationOfAsync(string sessionId, string doubt, CancellationToken ct = default) => throw new NotSupportedException();
@@ -530,9 +531,10 @@ public sealed class PostgresSessionStore : ISessionStore
         return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
-    public async Task SourcesStoredAsync(string sessionId, CancellationToken ct = default)
+    public async Task NoteSourcesPendingAsync(string sessionId, bool pending, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET api_sources_pending = false WHERE id = @id");
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET api_sources_pending = @pending WHERE id = @id");
+        cmd.Parameters.AddWithValue("pending", pending);
         cmd.Parameters.AddWithValue("id", sessionId);
         await cmd.ExecuteNonQueryAsync(ct);
     }

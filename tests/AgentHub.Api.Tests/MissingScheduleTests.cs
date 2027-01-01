@@ -304,6 +304,79 @@ public sealed class MissingScheduleTests
         Assert.Empty(scene.Rig.CreatedSchedules);
     }
 
+    private static CreateSessionRequest WithTwoSources() => new() { Title = "daily", Prompt = "Go", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled, Schedule = "0 6 * * *", EphemeralApiSources = [
+        new EphemeralApiSource { Name = "prices", SpecUrl = "https://api.example.com/a" }, new EphemeralApiSource { Name = "stock", SpecUrl = "https://api.example.com/b" }] };
+
+    /// <summary>The first request stored all sources, and only the cluster failed. Written again, they could end up halfway.</summary>
+    [PostgreSqlFact]
+    public async Task ARepeatedStart_DoesNotTouchCompleteSources()
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        scene.Rig.CreateStatus = 500;
+        await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", WithTwoSources(), key));
+        Assert.Equal(["RegisterAsync", "RegisterAsync"], scene.Rig.SourceWrites);
+        await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", WithTwoSources(), key));
+        scene.Rig.CreateStatus = null;
+        var routine = await scene.Service.CreateSessionOnceAsync("owner", WithTwoSources(), key);
+        Assert.Equal(2, scene.Rig.SourceWrites.Count);
+        Assert.Equal(2, (await scene.Rig.EphemeralMcps.ListBySessionAsync(routine.Id)).Count);
+    }
+
+    /// <summary>The hub ends while it writes the sources, in the first request or in a repeated one.</summary>
+    [PostgreSqlTheory]
+    [InlineData(0, 0, false), InlineData(1, 0, false), InlineData(1, 1, false), InlineData(1, 2, false), InlineData(1, 3, false), InlineData(1, 2, true)]
+    public async Task SourcesThatEndHalfway_AreNeverTakenForComplete(int first, int repeated, bool beforeTheNote)
+    {
+        await using var scene = await Scene.StartAsync();
+        var key = Guid.NewGuid();
+        await scene.Database.Sessions.AddCreatedAsync(new() { Id = "halfway", Owner = "owner", Title = "daily", Prompt = "Go", Mode = SessionMode.Scheduled, Status = "Scheduled", Schedule = "0 6 * * *",
+            Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, AgentSessionId = "a", CallbackToken = "t" }, [], SessionCreation.For(key, WithTwoSources()));
+        if (first == 1) await scene.Rig.EphemeralMcps.RegisterAsync(new("halfway", "prices", "owner", """{"specUrl":"https://api.example.com/a"}""", null));
+        if (beforeTheNote) await scene.SqlAsync("UPDATE sessions SET api_sources_pending = NULL");
+        // Delete, first, second: each can be the last thing the hub did.
+        scene.Rig.SourceWriteLimit = repeated;
+        Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(async () =>
+        {
+            if (repeated == 3) scene.Rig.CreateStatus = 500;
+            await scene.Service.CreateSessionOnceAsync("owner", WithTwoSources(), key);
+        })).Status);
+        scene.Rig.CreateStatus = null;
+        var count = (await scene.Rig.EphemeralMcps.ListBySessionAsync("halfway")).Count;
+        if (repeated == 3)
+        {
+            // All were written: the key alone is enough now.
+            Assert.Equal(2, count);
+            Assert.Equal("halfway", (await scene.Service.CompleteCreatedAsync("owner", key))!.Id);
+            return;
+        }
+        Assert.True(count < 2);
+        Assert.Equal(("missing", "lost"), ((await scene.ListedAsync("halfway")).ScheduleState, (await scene.ListedAsync("halfway")).ScheduleSources));
+        Assert.Equal(503, (await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CompleteCreatedAsync("owner", key))).Status);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => scene.Service.CreateScheduleAgainAsync("owner", "halfway"));
+        Assert.Empty(scene.Rig.CreatedSchedules);
+        // The repeated request still has them.
+        scene.Rig.SourceWriteLimit = int.MaxValue;
+        Assert.Equal("halfway", (await scene.Service.CreateSessionOnceAsync("owner", WithTwoSources(), key)).Id);
+        Assert.Equal(2, (await scene.Rig.EphemeralMcps.ListBySessionAsync("halfway")).Count);
+    }
+
+    /// <summary>Without a key the cluster's failure is answered as before, but the routine that stays keeps what it needs.</summary>
+    [PostgreSqlFact]
+    public async Task AFailedStartWithoutAKey_KeepsTheSourcesForTheRepair()
+    {
+        await using var scene = await Scene.StartAsync();
+        scene.Rig.CreateStatus = 403;
+        Assert.NotNull(await Record.ExceptionAsync(() => scene.Service.CreateSessionAsync("owner", WithTwoSources())));
+        scene.Rig.CreateStatus = null;
+        var routine = (await scene.Service.ListSessionsAsync("owner")).Single(s => s.Id != "sid");
+        Assert.Equal(("missing", (string?)null), (routine.ScheduleState, routine.ScheduleSources));
+        Assert.Null((await scene.Service.CreateScheduleAgainAsync("owner", routine.Id)).ScheduleState);
+        Assert.Equal(2, (await scene.Rig.EphemeralMcps.ListBySessionAsync(routine.Id)).Count);
+        await scene.Service.DeleteSessionAsync("owner", routine.Id);
+        Assert.Empty(await scene.Rig.EphemeralMcps.ListBySessionAsync(routine.Id));
+    }
+
     /// <summary>The note is written with the routine's row, with and without a key. Empty means only: older than the note.</summary>
     [PostgreSqlTheory]
     [InlineData(true, true), InlineData(true, false), InlineData(false, true), InlineData(false, false)]
