@@ -107,7 +107,8 @@ Removing a dialog frame ends its click. The parent can start a navigation
 within 250 ms of removal because a single export handler often closes the
 dialog and starts the file in either order. The interval applies only to
 starting a navigation. A response to an eligible request can arrive later,
-within the usual time limits. Replacing the document in place has no grace
+within the usual time limits. Redirects keep the original navigation. A
+new navigation in that target needs its own eligible start. Replacing the document in place has no grace
 period. Waiting for the parent to render or load a new document would give
 unrelated frames too much time to claim an export.
 

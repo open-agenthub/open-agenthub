@@ -36,7 +36,7 @@ export class Download {
   downloadPopups = new Set();
   previewTabs = new Set();
   frames = new Map();
-  children = new Set();
+  children = new Map();
   closingUntil = 0;
   portals = new Map();
   discarded = 0;
@@ -200,10 +200,12 @@ export class Download {
       // Popup events never extend a later click's set of eligible frames.
       if (method === 'Page.frameNavigated' && params.frame.id === this.targets.get(sessionId))
         await this.savePreview(params.frame);
-    } else if (method === 'Page.frameStartedNavigating' && !this.claimed &&
-        (this.clicked || performance.now() < this.closingUntil)) {
-      // The target of a link or form can be an existing named frame or the top page.
-      this.children.add(params.frameId);
+    } else if (method === 'Page.frameStartedNavigating' && !this.claimed) {
+      // A replacement in the same target starts a new loader. Redirects of
+      // the original navigation can still deliver its file after the dialog closes.
+      const { frameId, loaderId } = params;
+      if (this.clicked || performance.now() < this.closingUntil) this.children.set(frameId, loaderId);
+      else if (!loaderId || this.children.get(frameId) !== loaderId) this.children.delete(frameId);
     } else if (method === 'Page.frameNavigated' && (params.frame.parentId || this.portals.has(sessionId)) && this.binding) {
       // A frame ID survives navigation. Only the document that received the
       // click can pass it on to another frame. An attachment never commits.
@@ -241,8 +243,8 @@ export class Download {
           const patterns = [{ resourceType: 'Document', requestStage: 'Response' }];
           // A popup can still be waiting for its first response when the user cancels.
           if (!source) {
-            this.children.add(targetInfo.targetId);
             if (this.frames.get(this.clicked)?.viewer) this.previewTabs.add(targetInfo.targetId);
+            this.children.set(targetInfo.targetId, null);
             patterns.push({ resourceType: 'Document', requestStage: 'Request' });
           }
           await this.send('Fetch.enable', { patterns }, child);

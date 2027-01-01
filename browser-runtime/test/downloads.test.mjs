@@ -560,6 +560,11 @@ test('a closing export dialog starts a download in its parent', {
       return res.end(`<button onclick="parent.postMessage('export','http://127.0.0.1:${server.address().port}')">Export</button>`);
     }
     if (req.url === '/dialog') return res.end('<button onclick="parent.startExport()">Export</button>');
+    if (req.url === '/slow') return setTimeout(() => res.end('Waiting'), 3000);
+    if (req.url === '/redirect') return setTimeout(() => {
+      res.writeHead(302, { location: '/file' });
+      res.end();
+    }, 600);
     if (req.url === '/file') {
       res.setHeader('content-disposition', 'attachment; filename="orders.csv"');
       res.setHeader('content-type', 'text/csv');
@@ -581,6 +586,13 @@ test('a closing export dialog starts a download in its parent', {
           if (location.search.includes('top')) location.href = '/file';
           else document.querySelector('#sink').src = '/file';
         };
+        if (location.search === '?replace' || location.search === '?redirect') {
+          remove();
+          const sink = document.querySelector('#sink');
+          sink.src = location.search === '?replace' ? '/slow' : '/redirect';
+          if (location.search === '?replace') setTimeout(start, 600);
+          return;
+        }
         if (location.search.includes('first')) { remove(); start(); }
         else { start(); remove(); }
       }
@@ -593,7 +605,7 @@ test('a closing export dialog starts a download in its parent', {
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   clean.push(() => browser.close());
   const page = browser.contexts()[0].pages()[0];
-  for (const mode of ['top-first', 'top-last', 'hidden-first', 'hidden-last', 'message']) await t.test(mode, async () => {
+  for (const mode of ['top-first', 'top-last', 'hidden-first', 'hidden-last', 'message', 'redirect', 'replace']) await t.test(mode, async () => {
     await page.goto('http://127.0.0.1:' + server.address().port + '/?' + mode);
     const transfer = new Download({ directory: tmpdir(), startMs: 5000 });
     transfer.viewer = true;
@@ -604,7 +616,7 @@ test('a closing export dialog starts a download in its parent', {
         done.resolve(file.name);
       }, error => done.resolve(error.message));
       await page.frameLocator('#dialog').getByText('Export').click({ noWaitAfter: true });
-      assert.equal(await done.promise, 'orders.csv');
+      assert.equal(await done.promise, mode === 'replace' ? 'download_not_started' : 'orders.csv');
     } finally { await transfer.close(); }
   });
 });
