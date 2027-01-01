@@ -172,6 +172,7 @@ else
 var sessionFileOptions = builder.Configuration.GetSection("Files")
     .Get<AgentHub.Api.Files.SessionFileOptions>() ?? new AgentHub.Api.Files.SessionFileOptions();
 builder.Services.AddSingleton(sessionFileOptions);
+builder.Services.AddSingleton<AgentHub.Api.Persistence.StartFileStore>();
 // Everything that sends a session's callback token or credentials to its pod goes through
 // IAgentPodRequests: the address is confirmed as the session's live pod before each request, and
 // its client follows no redirect (#177, docs/transcripts.md "Which pod gets the token").

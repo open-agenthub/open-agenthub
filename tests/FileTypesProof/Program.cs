@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 using AgentHub.Api.Ee.Sharing;
+using AgentHub.Api.Browser;
 using AgentHub.Api.Files;
 using AgentHub.Api.Licensing;
 using AgentHub.Api.Models;
@@ -34,7 +35,13 @@ else b.Services.AddSingleton<IArtifactStore, S3ArtifactStore>();
 b.Services.AddSingleton<PostgresSessionStore>();
 b.Services.AddSingleton<ISessionStore>(sp => sp.GetRequiredService<PostgresSessionStore>());
 b.Services.AddSingleton<IAgentCallbackAuthorizer, AgentCallbackAuthorizer>();
-if (podMode) b.Services.AddHttpClient<IAgentFileClient, AgentFileClient>();
+b.Services.AddSingleton<StartFileStore>();
+if (podMode)
+{
+    b.Services.AddSingleton<IAgentPodIdentityResolver, LocalPod>();
+    b.Services.AddAgentPodRequests();
+    b.Services.AddSingleton<IAgentFileClient, AgentFileClient>();
+}
 else b.Services.AddSingleton<IAgentFileClient>(DispatchProxy.Create<IAgentFileClient, Unused>());
 b.Services.AddSingleton<IProjectFileAccess, ProjectFileAccess>();
 b.Services.AddSingleton<ISessionShareStatus>(sp => sp.GetRequiredService<SessionShareStore>());
@@ -50,12 +57,30 @@ var app = b.Build();
 await app.Services.GetRequiredService<PostgresSessionStore>().InitializeAsync();
 await app.Services.GetRequiredService<ISessionFileRegistry>().InitializeAsync();
 await app.Services.GetRequiredService<UserDirectory>().InitializeAsync();
+await new AgentHub.Api.Ee.Identity.UserGroupStore(b.Configuration).InitializeAsync();
 await app.Services.GetRequiredService<SessionShareStore>().InitializeAsync();
 var sessions = app.Services.GetRequiredService<PostgresSessionStore>();
-await sessions.UpsertAsync(new SessionRecord { Id = "s1", Owner = "alice", Title = "video proof",
-    ProjectId = "project-proof", CallbackToken = "proof-token" });
-await sessions.UpsertAsync(new SessionRecord { Id = "s2", Owner = "alice", Title = "sibling",
-    ProjectId = "project-proof", CallbackToken = "sibling-token" });
+if (Environment.GetEnvironmentVariable("START_FILES") == "1")
+{
+    await sessions.UpsertAsync(new SessionRecord { Id = "s1", Owner = "alice", Title = "start proof",
+        CallbackToken = "proof-token", StartFiles = StartFiles.New([new("notes.txt", "text/plain", 5),
+            new("next.txt", "text/plain", 4)], DateTime.UtcNow) });
+    await sessions.BeginModelLaunchAsync("s1", "proof-token", "launch");
+    app.MapPost("/__replace", async () =>
+    {
+        if ((await sessions.GetByIdAsync("s1"))?.StartFiles?.Released != "launch") return Results.Conflict();
+        await sessions.ReopenStartFilesAsync("alice", "s1", default);
+        await sessions.BeginModelLaunchAsync("s1", "proof-token", "replacement");
+        return Results.NoContent();
+    });
+}
+else
+{
+    await sessions.UpsertAsync(new SessionRecord { Id = "s1", Owner = "alice", Title = "video proof",
+        ProjectId = "project-proof", CallbackToken = "proof-token" });
+    await sessions.UpsertAsync(new SessionRecord { Id = "s2", Owner = "alice", Title = "sibling",
+        ProjectId = "project-proof", CallbackToken = "sibling-token" });
+}
 SessionInfo Info() => new() { Id = "s1", Owner = "alice", Title = "video proof", Mode = SessionMode.Interactive,
     Phase = "Running", Agent = AgentKind.Claude, CreatedAt = DateTime.UtcNow };
 
@@ -87,7 +112,7 @@ sealed class Only : IApplicationFeatureProvider<ControllerFeature>
 {
     public void PopulateFeature(IEnumerable<ApplicationPart> parts, ControllerFeature feature)
     {
-        var keep = new[] { typeof(SessionFilesController), typeof(InternalSessionFilesController), typeof(SharedSessionFilesController), typeof(SharedSessionsController) };
+        var keep = new[] { typeof(StartFilesController), typeof(StartFileCallbacks), typeof(SessionFilesController), typeof(InternalSessionFilesController), typeof(SharedSessionFilesController), typeof(SharedSessionsController) };
         foreach (var c in feature.Controllers.Where(c => !keep.Contains(c.AsType())).ToArray())
             feature.Controllers.Remove(c);
     }
@@ -116,4 +141,10 @@ sealed class Lic : IEnterpriseLicense
     public LicenseStatus Status => new() { Valid = true, Present = true, Plan = "test", Seats = 10 };
     public bool Enabled => true;
     public Task ReloadAsync(CancellationToken ct = default) => Task.CompletedTask;
+}
+
+sealed class LocalPod : IAgentPodIdentityResolver
+{
+    public Task<bool> IsLiveSessionPodAsync(string sessionId, System.Net.IPAddress sourceIp, CancellationToken ct = default)
+        => Task.FromResult(sessionId == "s1" && System.Net.IPAddress.IsLoopback(sourceIp));
 }

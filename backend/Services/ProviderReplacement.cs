@@ -29,7 +29,8 @@ public sealed partial class KubernetesSessionService
     private const string ReplacementAnnotation = "agenthub.dev/provider-switch";
     private const string ExecutionAnnotation = "agenthub.dev/execution";
     private static string? Unavailable(SessionRecord record, bool enabled) =>
-        !enabled ? "Switching not available for this session: the administrator has disabled admission for this workspace type."
+        record.StartFiles is { Released: null } ? "Finish uploading the task files before switching providers."
+        : !enabled ? "Switching not available for this session: the administrator has disabled admission for this workspace type."
         : !SessionWorkspaceVolumes.Supported(record) ? "Switching requires a packaged, non-root Claude or Codex interactive terminal."
         : record.ProviderSwitchPending ? "A provider replacement is already pending."
         : null;

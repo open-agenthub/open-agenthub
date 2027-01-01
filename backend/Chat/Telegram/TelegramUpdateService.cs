@@ -522,6 +522,11 @@ public sealed class TelegramUpdateService : BackgroundService
 
         var info = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
         var title = await _titles.ForChatAsync(binding.Owner, info?.Title, ct);
+        if (info?.WaitingForFiles is not null)
+        {
+            await ReplySessionAsync(u, binding.SessionId, title, "Reply not sent. Wait for the task files to finish uploading, then send it again.", ct);
+            return;
+        }
         if (info is not null && _followUps is not null && (u.File is not null || ChatFollowUps.Qualifies(info)))
         {
             // A group link identifies the conversation. Only the private sender id

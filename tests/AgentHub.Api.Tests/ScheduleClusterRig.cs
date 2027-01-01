@@ -363,7 +363,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null, ISessionExpiryLock? lifecycle = null,
         AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null, ISessionStartMarker? startMarker = null,
         ISessionInterruptionStore? interruptions = null, Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
-        RepositorySettingsChoices? settingsChoices = null, SessionDefaultsStore? defaults = null)
+        RepositorySettingsChoices? settingsChoices = null, SessionDefaultsStore? defaults = null, bool savedState = false)
     {
         var sources = RuntimeProofProxy.Make<IEphemeralApiMcpStore>((method, args) =>
         {
@@ -408,7 +408,13 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         {
             ["AgentHub:Namespace"] = "proof", ["AgentHub:SkillLibraryMcp"] = "false"
         }).Build();
-        return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name == "get_IsConfigured" ? false : null), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
+        return new(config, database?.Sessions ?? store, projectStore ?? projects, RuntimeProofProxy.Make<IArtifactStore>((method, _) => method.Name switch
+        {
+            "get_IsConfigured" => savedState,
+            "HeadAsync" => Task.FromResult<ArtifactObjectInfo?>(savedState ? new(100, null, DateTime.UtcNow) : null),
+            "PresignGet" when savedState => "https://example.com/state",
+            _ => null
+        }), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
             new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, sources, McpTokens,
             log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, interruptions: interruptions, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster, settingsChoices: settingsChoices, defaults: defaults, lifetime: lifetime);

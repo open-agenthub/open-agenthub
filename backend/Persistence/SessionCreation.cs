@@ -26,10 +26,13 @@ public sealed record SessionCreation(Guid Key, string Content, bool Sources = fa
         ALTER TABLE session_creations ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'confirmed';
         -- On the session: a key is forgotten after a week, and a routine can lose its schedule much later.
         ALTER TABLE sessions ADD COLUMN IF NOT EXISTS api_sources_pending BOOLEAN;
+        ALTER TABLE sessions ADD COLUMN IF NOT EXISTS start_files jsonb;
         """;
 
     public static SessionCreation For(Guid key, CreateSessionRequest request) =>
-        new(key, Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(request))), request.EphemeralApiSources.Count > 0);
+        new(key, Convert.ToHexString(SHA256.HashData(request.InitialFiles is null
+            ? JsonSerializer.SerializeToUtf8Bytes(request)
+            : JsonSerializer.SerializeToUtf8Bytes(new CreateWithFiles(request, request.InitialFiles)))), request.EphemeralApiSources.Count > 0);
 }
 
 public sealed record StoredCreation(string Content, string SessionId, string State)

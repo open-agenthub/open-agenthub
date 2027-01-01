@@ -16,6 +16,8 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
             var init = status.InitContainerStatuses?.Contains(container) == true;
             if (container.State?.Terminated is { ExitCode: not 0 } dead)
             {
+                if (init && container.Name == "check-start-files")
+                    return Failure("initialization", "This runtime image is too old to start with files. Ask your administrator to update the agent runtime and resume the session.", true);
                 var step = container.Name == "git-clone" ? "clone" : init ? "initialization" : "agent start";
                 var detail = dead.Message ?? dead.Reason ?? $"Exit code {dead.ExitCode}";
                 if (step == "clone") detail = CloneDetail(detail, repos);

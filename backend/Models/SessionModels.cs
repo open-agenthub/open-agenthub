@@ -342,6 +342,7 @@ public record RepoRef
 /// <summary>Request to start a new session.</summary>
 public record CreateSessionRequest
 {
+    [JsonIgnore] public StartFileSpec[]? InitialFiles { get; init; }
     [JsonIgnore] public bool OwnerSetsUploads { get; init; }
     public string[]? RoutineUploadSites { get; init; }
     public bool? AutoUpdateRuntimeImages { get; init; }
@@ -844,6 +845,8 @@ public record RepositorySettingsReport(string[] LeftOut, string[] Present, strin
 
 public record SessionInfo
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WaitingForFiles? WaitingForFiles { get; init; }
     public string[]? RoutineUploadSites { get; init; }
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }

@@ -705,7 +705,7 @@ public sealed class SessionFileService : ISessionFileService
         }
     }
 
-    private sealed class SizeLimitedReadStream(Stream inner, long maximumBytes) : Stream
+    internal sealed class SizeLimitedReadStream(Stream inner, long maximumBytes, Func<CancellationToken, Task>? progress = null) : Stream
     {
         private long _read;
         public override bool CanRead => inner.CanRead;
@@ -726,6 +726,7 @@ public sealed class SessionFileService : ISessionFileService
         {
             var read = await inner.ReadAsync(buffer, ct);
             Count(read);
+            if (progress is not null && read > 0) await progress(ct);
             return read;
         }
         /// <summary>
