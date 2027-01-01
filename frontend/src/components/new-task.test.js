@@ -331,7 +331,7 @@ describe('New task page (#783)', () => {
     expect(wrapper.get('[data-examples]').text()).toContain('portal')
     const sites = wrapper.get('[data-routine-upload-sites]')
     expect(sites.element.value).toBe('')
-    await sites.setValue('https://example.com\nhttps://example.com:444')
+    await sites.setValue('https://example.com\n  \n\nhttps://example.com:444')
     await submit(wrapper)
     expect(sent()).toMatchObject({ mode: 'Scheduled', scheduledBrowser: true,
       routineUploadSites: ['https://example.com', 'https://example.com:444'] })

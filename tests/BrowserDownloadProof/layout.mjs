@@ -41,6 +41,8 @@ let sites = []
 let uploads = params.has('upload') ? [{id:'selection',canAllowSite:true,state:'pending',site:'https://example.com',
   label:'Attach documents',items:[{name:'invoice-127.pdf',fileId:'one',size:36864},{name:'totals.csv',size:640}]}] : []
 window.fetch = async (url, opts = {}) => {
+  if (params.has('routine') && opts.method === 'PATCH')
+    return Response.json({ code:'upload_sites_changed', sites:['https://reports.example.com'] }, {status:409})
   if (String(url).includes('/browser-uploads')) {
     if (opts.method === 'POST') {
       if (String(url).endsWith('/site')) {

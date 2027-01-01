@@ -124,6 +124,13 @@ token nor an agent tool can edit it. The editor warns before saving that
 switching off the browser clears the list. General tool approval and the
 browser switch are separate from permission to send files.
 
+Compare the origins the editor opened with the current ones under the
+session lock before patching the Job template. Reject a missing or stale
+comparison and return the saved list. A stale full replacement could
+restore a website withdrawn in another tab. Switching off always clears
+permissions. Refresh receipts when a routine reports activity and when
+the page returns to the foreground. Watching phase alone misses entire runs.
+
 Give each allowed origin a fresh ID. Keep the current IDs in PostgreSQL
 and put their snapshot in the scheduled Job template. Read the actual
 Job from the cluster when verifying the caller. The intersection with
@@ -152,6 +159,8 @@ can already read. The editor must explain what the owner is allowing.
 Keep masked file names, sizes, website and outcome on each run’s deliveries
 in the conversation. Summarize counts by website and refusals for that
 run in its report and any owner completion messages. A refusal before
-selection has no verified website or names. Record only the refusal. Unconfirmed delivery
+selection has no verified website or names. Keep the reason for retries.
+Only the tool adds its current output folder to the response. The run-end
+summary stays fixed even if a delivery is confirmed later. Unconfirmed delivery
 stays distinct from success. A refusal does not choose the run status.
 The agent decides whether it can still finish the task.

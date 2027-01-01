@@ -105,7 +105,8 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
     {
         await ExpireAsync(owner, ct);
         await using var cmd = db.CreateCommand("""
-            SELECT id,session_id,created_at,state,site,label,items,
+            SELECT id,session_id,created_at,
+                CASE WHEN run_uid IS NOT NULL AND site='' THEN 'routine' ELSE state END,site,label,items,
                 site LIKE 'https://%' AND EXISTS (
                     SELECT 1 FROM sessions s WHERE s.id=u.session_id AND s.owner=u.owner
                       AND s.mode='Interactive' AND NULLIF(s.model_launch,'') IS NOT NULL),
@@ -206,12 +207,12 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
         cmd.Parameters.AddWithValue("grants", run?.UploadGrants ?? []);
     }
 
-    public async Task RefuseAsync(SessionRecord session, string lease, ScheduledRun run, string id, CancellationToken ct)
+    public async Task RefuseAsync(SessionRecord session, string lease, ScheduledRun run, string id, CancellationToken ct, string reason = "routine")
     {
         // Even a selection rejected locally counts in the report. It has no trusted destination.
         await using var cmd = db.CreateCommand("""
             INSERT INTO browser_uploads(id,session_id,owner,lease_id,state,site,label,items,run_uid,agent_pod_uid)
-            SELECT @id,s.id,s.owner,@lease,'routine','','','[]',@run,@pod
+            SELECT @id,s.id,s.owner,@lease,@reason,'','','[]',@run,@pod
             FROM sessions s JOIN browser_leases b ON b.session_id=s.id AND b.run_uid=s.run_uid
             WHERE s.id=@session AND s.owner=@owner AND s.run_uid=@run AND NOT s.run_ended
                 AND b.agent_pod_uid=@pod AND b.lease_id=@lease AND b.phase='Running'
@@ -219,6 +220,7 @@ public sealed class BrowserUploadStore(IConfiguration configuration)
             """);
         Bind(cmd, session, id);
         BindRun(cmd, run);
+        cmd.Parameters.AddWithValue("reason", reason);
         cmd.Parameters.AddWithValue("lease", lease);
         await cmd.ExecuteNonQueryAsync(ct);
     }

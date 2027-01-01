@@ -76,6 +76,14 @@ try
             """, connection);
         await command.ExecuteNonQueryAsync();
     });
+    app.MapPost("/fixture/in-flight", async (BrowserUploadStore store) =>
+    {
+        var run = new ScheduledRun("job", "pod") { UploadGrants = ["grant"] };
+        var id = await store.BeginAsync(Local.Session, "one",
+            new("other", "ticket", "https://portal.example.com", [new("other.csv", 1, "digest", null)]),
+            "Reports", [new("other.csv", 1, null)], default, run: run);
+        return id is not null && await store.ClaimAsync(Local.Session, id, "one", default, run) is not null;
+    });
     app.MapControllers();
     await app.StartAsync();
     Console.WriteLine(app.Urls.Single());

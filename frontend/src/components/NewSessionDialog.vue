@@ -427,7 +427,7 @@ async function submit() {
       autoApprove: form.value.autoApprove,
       scheduledBrowser: needsSchedule.value && form.value.scheduledBrowser,
       ...(needsSchedule.value && form.value.scheduledBrowser && form.value.uploadSites.trim()
-        ? { routineUploadSites: form.value.uploadSites.trim().split('\n') } : {}),
+        ? { routineUploadSites: form.value.uploadSites.split('\n').filter(line => line.trim()) } : {}),
       ...resourcePayload(resources.value),
       ...autoDeletePayload(autoDelete.value)
     }))

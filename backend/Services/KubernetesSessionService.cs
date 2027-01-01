@@ -3064,7 +3064,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 throw new InvalidOperationException("Pause the session before moving it to another project. Resume afterwards to apply the new project secrets and settings.");
         }
         SessionUpdateValidator.Validate(rec, req);
-        var uploadSites = RoutineUploadPolicy.Edit(rec.RoutineUploadSites, req.RoutineUploadSites,
+        // Turning off always withdraws permission. An edited list must be based on the
+        // current one so a stale tab cannot silently put a removed website back.
+        var editedSites = req.ScheduledBrowser == false ? null : req.RoutineUploadSites;
+        if (editedSites is not null && req.OwnerMoves &&
+            (req.ExpectedRoutineUploadSites is not { } opened || !rec.RoutineUploadSites.Keys.ToHashSet().SetEquals(opened)))
+            throw new UploadSitesChangedException(rec.RoutineUploadSites.Keys.Order().ToArray());
+        var uploadSites = RoutineUploadPolicy.Edit(rec.RoutineUploadSites, editedSites,
             req.OwnerMoves, rec.Mode, req.ScheduledBrowser ?? rec.ScheduledBrowser);
         if (req.AutoUpdateRuntimeImagesSpecified) rec.AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages;
         if (req.Agent is { } requestedAgent)
@@ -3244,7 +3250,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // while nothing has changed yet.
         var newTask = req.Prompt is not null && req.Prompt != rec.Prompt ? req.Prompt : null;
         var newBrowser = req.ScheduledBrowser is { } wanted && wanted != rec.ScheduledBrowser ? req.ScheduledBrowser : null;
-        rec.UploadSitesEdited = req.RoutineUploadSites is not null || newBrowser == false;
+        rec.UploadSitesEdited = editedSites is not null || newBrowser == false;
         rec.RoutineUploadSites = uploadSites;
         if (newTask is not null || newBrowser is not null || rec.UploadSitesEdited)
         {

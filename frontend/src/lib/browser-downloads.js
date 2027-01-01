@@ -12,15 +12,16 @@ export function provideDownloads(props, open) {
   const pending = ref(false)
   const error = ref('')
   const active = computed(() => items.value.find(row => row.viewer && row.state === 'armed'))
-  let timer, revision = 0
+  let timer, revision = 0, receiptRead = 0
 
   async function readSites(id, current) {
     if (!props.canWrite || props.session.sharedBy || !api.browserUploads) return
+    const read = ++receiptRead
     const selections = await api.browserUploads(id).catch(() => null)
-    if (current !== revision) return
+    if (current !== revision || read !== receiptRead) return
     if (selections) uploads.value = Array.isArray(selections) ? selections : selections.uploads
     if (Array.isArray(selections?.sites)) sites.value = selections.sites
-    else if (props.session.browser?.phase !== 'Running') {
+    else if (props.session.mode !== 'Scheduled' && props.session.browser?.phase !== 'Running') {
       // An older replica returns only the receipts. Keep Remove available
       // until an authoritative list arrives, even after the browser stops.
       timer = setTimeout(() => readSites(id, current), 15000)
@@ -33,7 +34,7 @@ export function provideDownloads(props, open) {
     clearTimeout(timer)
     if (props.sharedToken) return
     if (!props.session.browser) {
-      if (sites.value.length) await readSites(props.session.id, current)
+      if (sites.value.length || props.session.mode === 'Scheduled') await readSites(props.session.id, current)
       return
     }
     const id = props.session.id
@@ -71,8 +72,21 @@ export function provideDownloads(props, open) {
   const access = [() => props.session.id, () => props.session.owner, () => props.sharedToken,
     () => props.canWrite, () => props.session.sharedBy]
   watch(access, () => { sites.value = [] }, { flush: 'sync' })
-  watch([...access, () => props.session.browser?.phase, () => props.session.phase,
-    () => props.session.executionGeneration, () => props.session.podIp, () => props.session.mode], () => {
+  // The page can sleep through an entire run and wake up in the same phase.
+  const refreshReceipts = () => {
+    if (!props.sharedToken) void readSites(props.session.id, revision)
+  }
+  const visible = () => {
+    if (!document.hidden && props.session.mode === 'Scheduled') refreshReceipts()
+  }
+  document.addEventListener('visibilitychange', visible)
+  onBeforeUnmount(() => document.removeEventListener('visibilitychange', visible))
+  const context = [...access, () => props.session.browser?.phase, () => props.session.phase,
+    () => props.session.executionGeneration, () => props.session.podIp, () => props.session.mode]
+  const activity = () => props.session.mode === 'Scheduled' ? props.session.lastActivityAt : null
+  watch([...context, activity], (now, before) => {
+    // Activity alone does not reset downloads or interrupt a viewer action.
+    if (before.length && context.every((_, i) => now[i] === before[i])) return refreshReceipts()
     items.value = []
     uploads.value = []
     error.value = ''

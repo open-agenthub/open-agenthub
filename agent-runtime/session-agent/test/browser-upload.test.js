@@ -87,6 +87,15 @@ test('routine selections stay in fresh output at registration and delivery', asy
     assert.deepEqual(sources, []);
     assert.equal(delivered, undefined);
   }
+  await fs.writeFile(output + '/large', '');
+  await fs.truncate(output + '/large', 50 * 1024 * 1024 + 1);
+  assert.equal((await send({ path: output + '/large' })).state, 'invalid');
+  const previous = await fs.mkdtemp(root + '/output-');
+  await fs.writeFile(previous + '/result.csv', 'old');
+  const stale = await send({ path: previous + '/result.csv' });
+  assert.equal(stale.state, 'routine');
+  assert.ok(stale.message.includes(output + '/'));
+  assert.ok(!stale.message.includes(previous));
   assert.equal((await send({ path: file })).state, 'uploaded');
   assert.equal(delivered.toString(), 'report');
   beforeDelivery = () => fs.link(file, root + '/later');

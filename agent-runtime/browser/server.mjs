@@ -154,7 +154,7 @@ register('browser_upload_status', {
   inputSchema: z.object({ id: z.string().regex(/^[a-f0-9]{32}$/), waitMinutes: z.number().min(0).max(30).optional() })
 }, async ({ id, waitMinutes }, signal) => {
   const { waitUpload } = await import('./upload-source.mjs');
-  return waitUpload(backend, id, waitMinutes, signal);
+  return waitUpload(backend, id, waitMinutes, signal, output);
 });
 register('browser_upload_cancel', {
   description: 'Withdraw an upload request before delivery. A selection already sent cannot be recalled.',

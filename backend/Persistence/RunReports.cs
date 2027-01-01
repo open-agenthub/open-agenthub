@@ -87,7 +87,7 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
                 FROM browser_uploads WHERE session_id=$1 AND owner=$2 AND run_uid=$3 GROUP BY 1
             )
             UPDATE browser_uploads SET run_summary=(
-                SELECT 'Run uploads · ' || concat_ws(' · ',
+                SELECT 'Uploads at run end · ' || concat_ws(' · ',
                     string_agg(files || CASE WHEN files=1 THEN ' file to ' ELSE ' files to ' END || destination,
                         ' · ' ORDER BY destination),
                     CASE WHEN sum(refused)>0 THEN sum(refused) || ' refused' END,

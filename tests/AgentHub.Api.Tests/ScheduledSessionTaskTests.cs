@@ -18,12 +18,12 @@ public class ScheduledSessionTaskTests
         await using var rig = await ScheduleClusterRig.Start();
         var edit = new UpdateSessionRequest { ScheduledBrowser = true, RoutineUploadSites = ["https://EXAMPLE.com:443"] };
         await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.UpdateSessionAsync("owner", "sid", edit));
-        edit = edit with { OwnerMoves = true };
+        edit = edit with { OwnerMoves = true, ExpectedRoutineUploadSites = [] };
         var info = await rig.Service.UpdateSessionAsync("owner", "sid", edit);
         Assert.Equal(["https://example.com"], info.RoutineUploadSites);
         var original = Assert.Single(rig.Record.RoutineUploadSites).Value;
         Assert.Equal(original, rig.UploadSnapshot);
-        await rig.Service.UpdateSessionAsync("owner", "sid", edit with { RoutineUploadSites = ["example.com", "example.com:444"] });
+        await rig.Service.UpdateSessionAsync("owner", "sid", edit with { ExpectedRoutineUploadSites = ["https://example.com"], RoutineUploadSites = ["example.com", "example.com:444"] });
         Assert.Contains(original, rig.UploadSnapshot);
         await rig.Service.UpdateSessionAsync("owner", "sid", new() { ScheduledBrowser = false });
         Assert.Empty(rig.Record.RoutineUploadSites);

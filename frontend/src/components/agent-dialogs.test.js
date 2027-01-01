@@ -523,6 +523,31 @@ describe('agent-aware session dialogs', () => {
     expect(wrapper.find('[data-routine-upload-sites]').exists()).toBe(false)
   })
 
+  it.each(['keep', 'take', 'off'])('keeps the edited websites through a conflict and lets the owner choose %s', async choice => {
+    const session = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Report',
+      scheduledBrowser: true, routineUploadSites: ['https://example.com'] }
+    const wrapper = mount(EditSessionDialog, { props: { session, projects: [] }, ...mountOptions })
+    const edited = ['https://example.com', 'https://other.example.com']
+    const saved = ['https://reports.example.com']
+    await wrapper.get('[data-routine-upload-sites]').setValue(edited.join('\n'))
+    await wrapper.setProps({ session: { ...session, routineUploadSites: saved } })
+    mocks.api.updateSession.mockRejectedValueOnce({ status: 409, code: 'upload_sites_changed', body: { sites: saved } })
+    await wrapper.get('[data-submit]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.updateSession.mock.calls[0][1].expectedRoutineUploadSites).toEqual(session.routineUploadSites)
+    expect(wrapper.get('[data-sites-conflict]').text()).toContain(saved[0])
+    expect(wrapper.get('[data-routine-upload-sites]').element.value).toBe(edited.join('\n'))
+    expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+    if (choice === 'off') await wrapper.get('[data-routine-browser-switch]').setValue(false)
+    else await wrapper.get('[data-sites-' + choice + ']').trigger('click')
+    expect(wrapper.find('[data-sites-conflict]').exists()).toBe(false)
+    await wrapper.get('[data-submit]').trigger('click')
+    const patch = mocks.api.updateSession.mock.calls[1][1]
+    if (choice === 'keep') expect(patch).toMatchObject({ expectedRoutineUploadSites: saved, routineUploadSites: edited })
+    else expect(patch).not.toHaveProperty('routineUploadSites')
+    if (choice === 'off') expect(patch.scheduledBrowser).toBe(false)
+  })
+
   it('switches the browser of a routine and sends that only when changed', async () => {
     const routine = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Summarise the night', scheduledBrowser: false }
     const wrapper = mount(EditSessionDialog, { props: { session: routine, projects: [] }, ...mountOptions })

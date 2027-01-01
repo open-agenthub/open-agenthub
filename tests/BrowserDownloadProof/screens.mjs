@@ -33,6 +33,20 @@ try {
           assert.ok(save.height >= (width === 390 ? 44 : 24))
           assert.ok(await field.evaluate(el => el.closest('label').getBoundingClientRect().height >= (innerWidth <= 390 ? 44 : 24)))
           await page.screenshot({path:join(out, '1060-' + stage + '-' + width + '-' + theme + '.png')})
+          if (stage === 'after') {
+            await page.locator('[data-routine-upload-sites]').fill('https://example.com\nhttps://portal.example.com')
+            await page.locator('[data-submit]').click()
+            const conflict = page.locator('[data-sites-conflict]')
+            await conflict.waitFor()
+            assert.ok(await conflict.evaluate(el => el === document.activeElement))
+            for (const action of ['take','keep']) {
+              const box = await page.locator('[data-sites-' + action + ']').boundingBox()
+              assert.ok(box.height >= (width === 390 ? 44 : 24) && box.y + box.height <= save.y)
+            }
+            await page.screenshot({path:join(out, '1060-conflict-' + width + '-' + theme + '.png')})
+            await page.locator('[data-sites-keep]').click()
+            assert.ok(await page.locator('[data-submit]').isEnabled())
+          }
           continue
         }
         await page.locator(panel === 'grant' ? '[data-browser-sites]' : panel === 'request' ? '[data-secret-request-site]' : '[data-browser-canvas] a').waitFor()

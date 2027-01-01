@@ -65,7 +65,11 @@ const messages = {
   unconfirmed: 'The website may already have the files. Check the page and do not retry automatically.'
 };
 
-function outcome(state) {
+function outcome(state, output) {
+  if (output && state === 'busy') return { state, message: 'Another upload is in progress. Wait for it to finish before starting a new one.' };
+  if (output && state === 'https') return { state, message: 'Routine uploads require HTTPS.' };
+  if (output && state === 'invalid') return { state, message: `Check the file names and size limits. Use regular files under ${output}/.` };
+  if (output && state === 'routine') return { state, message: `Use an HTTPS website allowed for this run and regular files under ${output}/. Hidden files and links are excluded.` };
   if (state === 'uploaded') return { state };
   if (!Object.hasOwn(messages, state)) state = 'unconfirmed';
   return { state, message: messages[state] };
@@ -93,19 +97,20 @@ async function selection(files, delivery, output) {
 const requests = new Map();
 const pending = id => ({ id, state: 'pending', message: 'Continue with browser_upload_status using this id.' });
 
-function finish(id, state) {
+function finish(id, state, output = requests.get(id)?.output) {
   if (state === 'sending') return { id, state };
   requests.delete(id);
-  return { id, ...outcome(state) };
+  return { id, ...outcome(state, output) };
 }
 
 export async function uploadSelection(backend, clientId, ref, files, signal, output) {
   if (!clientId) return outcome('page_changed');
-  let sources;
+  let sources, localRefusal;
   try { sources = await selection(files, false, output); }
-  catch {
+  catch (error) {
     if (!output) return outcome('invalid');
     // Count refused selections in the run report without transmitting a local path.
+    localRefusal = error.message === 'too_large' ? 'invalid' : 'routine';
     sources = [];
   }
   for (const [key, request] of requests) if (request.expires <= Date.now()) requests.delete(key);
@@ -118,7 +123,7 @@ export async function uploadSelection(backend, clientId, ref, files, signal, out
     signal?.throwIfAborted();
     try {
       const { state } = await backend.requestUpload(metadata, signal);
-      if (output && !sources.length) return finish(id, 'routine');
+      if (localRefusal) return finish(id, localRefusal);
       if (output && state === 'approved') return waitUpload(backend, id, 0, signal);
       return ['pending', 'approved'].includes(state) ? pending(id) : finish(id, state);
     } catch (error) {
@@ -129,14 +134,14 @@ export async function uploadSelection(backend, clientId, ref, files, signal, out
       }
     }
   }
-  return pending(id);
+  return localRefusal ? finish(id, localRefusal) : pending(id);
 }
 
 export async function cancelUpload(backend, id) {
   return finish(id, (await backend.cancelUpload(id)).state);
 }
 
-export async function waitUpload(backend, id, waitMinutes = 10, signal) {
+export async function waitUpload(backend, id, waitMinutes = 10, signal, output) {
   const deadline = Date.now() + waitMinutes * 60_000;
   do {
     signal?.throwIfAborted();
@@ -161,7 +166,7 @@ export async function waitUpload(backend, id, waitMinutes = 10, signal) {
         return pending(id);
       } finally { request.delivering = false; }
     }
-    if (reply && reply.state !== 'pending') return finish(id, reply.state);
+    if (reply && reply.state !== 'pending') return finish(id, reply.state, output);
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
     await sleep(Math.min(2000, remaining), undefined, { signal });

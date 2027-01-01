@@ -402,3 +402,25 @@ it('refreshes known sites after a session restart without a browser summary', as
     expect(wrapper.find('[data-upload-sites]').exists()).toBe(false)
   } finally { wrapper.unmount() }
 })
+
+it.each([undefined, { phase: 'Stopped' }])('refreshes routine receipts once on activity and return with browser %o', async browser => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const session = { browser, id: 'routine', mode: 'Scheduled', phase: 'Succeeded', lastActivityAt: '2026-01-01T10:00:00Z' }
+  const wrapper = mount(SessionWorkspace, { props: { session, canWrite: true } })
+  try {
+    await flushPromises()
+    const reads = () => api.browserUploads.mock.calls.filter(([id]) => id === session.id).length
+    const before = reads()
+    const downloads = () => api.browserDownloads.mock.calls.filter(([id]) => id === session.id).length
+    const initialDownloads = downloads()
+    await wrapper.setProps({ session: { ...session, lastActivityAt: '2026-01-02T10:00:00Z' } })
+    await flushPromises()
+    expect(reads()).toBe(before + 1)
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(reads()).toBe(before + 2)
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(reads()).toBe(before + 2)
+    expect(downloads()).toBe(initialDownloads)
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})

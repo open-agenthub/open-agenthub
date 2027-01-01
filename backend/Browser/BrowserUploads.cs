@@ -50,18 +50,18 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         if (!Guid.TryParseExact(request.Id, "N", out _)) return new { state = "invalid" };
         async Task<object> Refuse(string reason)
         {
-            if (run is null) return new { state = reason };
-            await store.RefuseAsync(session, lease, run, request.Id, ct);
-            return new { state = "routine" };
+            if (run is not null) await store.RefuseAsync(session, lease, run, request.Id, ct, reason);
+            return new { state = reason };
         }
-        if (run is not null && !request.RunOutput) return await Refuse("invalid");
+        if (run is not null && (!request.RunOutput || request.Files is { Length: 0 } ||
+            request.Files?.Any(source => source?.FileId is not null) == true)) return await Refuse("routine");
         if (request.Files is not { Length: >= 1 and <= 10 } || request.ClientId is not { Length: > 0 and <= 64 }
             || request.Ref is not { Length: > 0 and <= 64 }) return await Refuse("invalid");
         var parts = new List<UploadPart>();
         long remaining = Limit;
         foreach (var source in request.Files)
         {
-            if (source is null || (run is not null && source.FileId is not null) || await DescribeAsync(session, source, remaining, ct) is not { } part)
+            if (source is null || await DescribeAsync(session, source, remaining, ct) is not { } part)
                 return await Refuse("invalid");
             remaining -= part.Size;
             parts.Add(part);
@@ -76,6 +76,7 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
             if (await store.BusyAsync(session, request.ClientId, ct)) return await Refuse("busy");
             var field = await runtime.UploadAsync(browser, lease, new { request.ClientId, request.Ref, count = parts.Count }, null, ct);
             if (field.Error == "browser_upload_https") return await Refuse("https");
+            if (field.Error is "stale_browser_reference" or "browser_connection_lost") return await Refuse("page_changed");
             if (field.Ticket is null || field.Site is null || field.Label is null) return await Refuse("field");
             var masked = await sessions.MaskSessionTextsAsync(session.Id, [field.Site, field.Label, ..parts.Select(p => p.Name)], ct);
             // Never ask the owner to approve an obscured destination.
@@ -85,7 +86,7 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
             // Keep only display names. Sending an unmasked name would also disclose it to the website.
             var manifest = parts.Select((p, i) => p with { Name = items[i].Name }).ToArray();
             id = await store.BeginAsync(session, lease, new(request.ClientId, field.Ticket, field.Site, manifest), label, items, ct, request.Id, run);
-            if (id is null) return await Refuse("busy");
+            if (id is null) return await Refuse(run is null ? "busy" : "routine");
         }
         var state = await store.StatusAsync(session, id, ct, run);
         if (state != "pending") return new { id, state };
