@@ -150,13 +150,28 @@ test('claude: an interrupted reminder leaves the answer', () => {
   assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: R });
 });
 
-test('a long answer keeps its last line for the notice of a run and is cut for a chat', () => {
-  const long = 'x'.repeat(11_999) + '😀' + 'y'.repeat(20_000) + '\nAll 12 services are up.';
-  const w = world(claude, { answer: long });
+test('long answers leave the pod whole, and one no chat could carry as a sentence', () => {
+  const long = 'x'.repeat(40_000) + '\nAll 12 services are up.';
+  for (const [answer, sent] of [[long, long], ['y'.repeat(256 * 1024 + 1), 'The answer is too long for chat. Read it in the session.']]) {
+    const w = world(claude, { answer });
+    w.ask();
+    w.write(claude.reminder, claude.answer(N));
+    assert.equal(reminderTurn.runSummary(w.env), sent);
+    assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: sent });
+  }
+});
+
+for (const [name, cli] of Object.entries({ claude, codex })) test(`${name}: an answer after other input is not replaced, also when the reminder itself is not recognised`, () => {
+  const w = world(cli);
   w.ask();
-  w.write(claude.reminder, claude.answer(N));
-  assert.equal(reminderTurn.runSummary(w.env), long);
-  assert.equal(reminderTurn.idleMessage(w.payload, w.env).message, 'x'.repeat(11_999));
+  const prompt = Object.values(cli.inputs).at(0);
+  w.write(prompt, cli.answer('All tests passed.'));
+  assert.deepEqual(reminderTurn.idleMessage(w.payload, w.env), { message: 'All tests passed.', earlier: R });
+  assert.equal(reminderTurn.isReminderTurn(w.end('All tests passed.'), w.env), false);
+  const unknown = world(cli);
+  unknown.ask();
+  unknown.write(cli.answer('A text nobody asked for in this transcript.'));
+  assert.equal(reminderTurn.idleMessage(unknown.payload, unknown.env), null, 'then the notice says what it always did');
 });
 
 test('codex: the reminder and a message from another agent arrive in one item', () => {

@@ -348,8 +348,7 @@ public sealed class InternalController : AgentResponseController
         // the agent just read; the relays post it to a chat that outlives the session.
         var message = string.IsNullOrWhiteSpace(body.Message)
             ? "The agent is waiting for your reply."
-            : await _svc.MaskSessionSecretsAsync(id, body.Message, ct);
-        // Masked before it is shortened: half a secret no longer matches the mask.
+            : ChatFormatting.ShortenAnswer(await _svc.MaskSessionSecretsAsync(id, body.Message, ct));
         if (!string.IsNullOrWhiteSpace(body.Earlier))
             message = ChatFormatting.WithEarlier(await _svc.MaskSessionSecretsAsync(id, body.Earlier, ct), message);
         await NotifyAllAsync(rec, body.Event ?? "question", message, ct, skipChat: completion,

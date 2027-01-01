@@ -23,8 +23,9 @@ const REMINDER =
   + 'go through your context) and mention it in one line. If not, say so in one line and stop.';
 
 const PREFIX = '.agenthub-reminder-turn-';
-// What one notification may carry; the relays split the text further.
-const MAX_ANSWER_CHARS = 12_000;
+// Long answers are shortened in the hub. Here is only a bound for what no chat could carry anyway.
+const MAX_SENT_BYTES = 256 * 1024;
+const TOO_LONG = 'The answer is too long for chat. Read it in the session.';
 const MAX_NOTE_BYTES = 1024 * 1024;
 const MAX_TAIL_BYTES = 8 * 1024 * 1024;
 
@@ -48,9 +49,9 @@ function noteFile(conversation, env) {
   return path.join(directory(env), PREFIX + crypto.createHash('sha256').update(conversation).digest('hex').slice(0, 16));
 }
 
-/** Cut without leaving half a surrogate pair, which cannot be encoded as UTF-8. */
-function clip(text) {
-  return text.slice(0, MAX_ANSWER_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+/** The text as a hook sends it: whole, or the sentence that says where to read it. */
+function whole(text) {
+  return Buffer.byteLength(text) > MAX_SENT_BYTES ? TOO_LONG : text;
 }
 
 /**
@@ -127,7 +128,6 @@ function remember(payload, answer, env = process.env, fsImpl = fs) {
   let offset = null;
   try { if (transcript) offset = fsImpl.statSync(transcript).size; } catch { /* then nothing can be compared later */ }
   const note = { conversation, turn: turnOf(payload), transcript, offset,
-    // Whole: the notice of a run shows the last line, and a cut here could leave half a secret in it.
     answer: typeof answer === 'string' ? answer.trim() : '' };
   const file = noteFile(conversation, env);
   const part = file + '.' + crypto.randomBytes(6).toString('hex');
@@ -245,10 +245,12 @@ function since(note, env = process.env, fsImpl = fs) {
     try { row = readRow(JSON.parse(line)); } catch { other = true; continue; }
     if (row?.kind === 'reminder') asked = true;
     else if (row?.kind === 'input') other = true;
-    // The answer before the reminder can reach the file after the hook measured it.
-    else if (row?.kind === 'answer' && asked && row.text) { text = row.text; error = row.error === true; }
+    // Without any input before it, a text can be the answer before the reminder, which reached the
+    // file after the hook measured it.
+    else if (row?.kind === 'answer' && (asked || other) && row.text) { text = row.text; error = row.error === true; }
   }
-  return { only: asked && !other, text, error };
+  // Neither the reminder nor anything else was asked: the transcript is not the one we expect.
+  return asked || other ? { only: asked && !other, text, error } : null;
 }
 
 /** A text that ends in a question mark, closing quotes and Markdown aside. It only ever adds a
@@ -280,15 +282,15 @@ function idleMessage(payload, env = process.env, fsImpl = fs) {
   if (!note || !note.answer) return null;
   const turn = since(note, env, fsImpl);
   if (!turn) return null;
-  if (!turn.text || (turn.only && !turn.error && !asks(turn.text))) return { message: clip(note.answer) };
-  return { message: clip(turn.text), earlier: clip(note.answer) };
+  if (!turn.text || turn.text === note.answer || (turn.only && !turn.error && !asks(turn.text))) return { message: whole(note.answer) };
+  return { message: whole(turn.text), earlier: whole(note.answer) };
 }
 
 /** The answer of an unattended run whose last turn was the reminder's, or null. */
 function runSummary(env = process.env, fsImpl = fs) {
   const note = onlyNote(env, fsImpl);
   const turn = note && note.answer ? since(note, env, fsImpl) : null;
-  return turn && turn.only && !turn.error && turn.text && !asks(turn.text) ? note.answer : null;
+  return turn && turn.only && !turn.error && turn.text && !asks(turn.text) ? whole(note.answer) : null;
 }
 
-module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome };
+module.exports = { REMINDER, asks, forget, idleMessage, isReminderTurn, promptSubmitted, remember, runSummary, transcriptInHome, whole };

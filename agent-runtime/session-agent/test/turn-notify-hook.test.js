@@ -223,12 +223,11 @@ test('only a transcript under $CODEX_HOME or $HOME is read; links and dot-segmen
   assert.match(body.message, /waiting for your reply/);
 });
 
-test('the message is clipped like the Claude hook clips it, never on a split surrogate pair', async () => {
+test('long answers leave the hook whole, and one no chat could carry as a sentence', async () => {
   const { decide } = await import('../../common/turn-notify-hook.mjs');
-  const long = 'x'.repeat(11_999) + '😀' + 'y'.repeat(100);
-  const body = decide({ ...codexStop, last_assistant_message: long }, interactive);
-  assert.equal(body.message.length, 11_999);
-  assert.ok(!/[\uD800-\uDBFF]$/.test(body.message));
+  const long = 'x'.repeat(40_000) + '😀';
+  assert.equal(decide({ ...codexStop, last_assistant_message: long }, interactive).message, long);
+  assert.match(decide({ ...codexStop, last_assistant_message: 'é'.repeat(128 * 1024 + 1) }, interactive).message, /^The answer is too long for chat\./);
 });
 
 test('run as a command in interactive mode it POSTs the question to /notify', async () => {
