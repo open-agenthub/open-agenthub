@@ -1,13 +1,15 @@
 // Messages between agents through the real hub, a real API server and PostgreSQL. See README.md.
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const { HUB = 'http://127.0.0.1:8080', WEBHOOK_PORT = '8699', PSQL, RUNTIME, SECRETS_OFF, SECRETS_ON, COUNT = '200' } = process.env;
+const { HUB = 'http://127.0.0.1:8080', WEBHOOK_PORT = '8699', RUNTIME, OUTAGE, COUNT = '200' } = process.env;
 const VALUE = 'proof-value-0123456789', OTHER = 'other-value-9876543210';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+// PGHOST, PGDATABASE and the like, and KUBECONFIG, say where.
+const sql = query => execFileSync('psql', ['-qAt', '-c', query], { encoding: 'utf8' }).trim();
+const known = id => { if (!/^[a-z0-9-]+$/.test(id)) throw new Error('not an id of a session'); return id; };
 let failed = 0;
 const check = (ok, what, detail = '') => { if (!ok) failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail && ` | ${detail}`}`); };
 
@@ -30,7 +32,7 @@ const secret = async (name, value) => {
 const session = async (title, secretIds) => {
   const made = await call('POST', '/api/sessions', { title, mode: 'Interactive', agent: 'Claude', authMode: 'ApiKey', projectId, secretIds });
   if (!made.body?.id) throw new Error(`session: ${made.status} ${JSON.stringify(made.body)}`);
-  const token = execFileSync('sh', ['-c', `${PSQL} -c "select callback_token from sessions where id='${made.body.id}'"`], { encoding: 'utf8' }).trim();
+  const token = sql(`select callback_token from sessions where id='${known(made.body.id)}'`);
   return { id: made.body.id, token };
 };
 const run = Date.now().toString(36).toUpperCase();
@@ -71,23 +73,25 @@ for (let i = 0; i < Number(COUNT); i++) { const at = performance.now(); await se
 times.sort((a, b) => a - b);
 console.log(`time of a send, ${COUNT} in a row: median ${times[times.length >> 1].toFixed(1)} ms, p95 ${times[Math.floor(times.length * .95)].toFixed(1)} ms`);
 
-if (SECRETS_OFF) {
-  const sh = command => execFileSync('sh', ['-c', command], { encoding: 'utf8' });
-  const count = () => Number(sh(`${PSQL} -c "select count(*) from session_messages where to_session_id='${receiver.id}'"`));
+if (OUTAGE) {
+  const mayReadSecrets = yes => execFileSync('kubectl', yes
+    ? ['create', 'clusterrolebinding', 'hub-secrets', '--clusterrole=hub-secrets', '--serviceaccount=default:hub']
+    : ['delete', 'clusterrolebinding', 'hub-secrets']);
+  const count = () => Number(sql(`select count(*) from session_messages where to_session_id='${known(receiver.id)}'`));
   // The notice of the last message above can arrive after its answer.
   await sleep(1000);
   const before = count(), noticed = notices.length;
   let refused;
-  sh(SECRETS_OFF);
-  try { await sleep(1500); refused = await tool(`During the outage ${VALUE}`); } finally { sh(SECRETS_ON); }
+  mayReadSecrets(false);
+  try { await sleep(1500); refused = await tool(`During the outage ${VALUE}`); } finally { mayReadSecrets(true); }
   check(refused.isError && /the message was not sent.*half a minute/s.test(refused.text), 'without the secrets the message is refused', refused.text);
   const events = notices.slice(noticed).map(n => n.event);
   check(count() === before && !events.includes('agent-message'), 'nothing is kept or announced', `${count() - before} new rows, notices: ${JSON.stringify(notices.slice(noticed).map(n => [n.event, n.message]))}, before: ${noticed}`);
-  const sessions = () => Number(sh(`${PSQL} -c "select count(*) from sessions"`)), had = sessions();
+  const sessions = () => Number(sql('select count(*) from sessions')), had = sessions();
   // The binding is back after the refusals, so this needs a second outage.
-  sh(SECRETS_OFF);
+  mayReadSecrets(false);
   let notCreated;
-  try { await sleep(1500); notCreated = (await client.callTool({ name: 'session_create', arguments: { title: 'x', prompt: VALUE } })).content[0].text; } finally { sh(SECRETS_ON); }
+  try { await sleep(1500); notCreated = (await client.callTool({ name: 'session_create', arguments: { title: 'x', prompt: VALUE } })).content[0].text; } finally { mayReadSecrets(true); }
   check(/no session was created.*half a minute/s.test(notCreated) && sessions() === had, 'without the secrets no session is created', notCreated);
   await sleep(1500);
   const again = await tool(`During the outage ${VALUE}`);
