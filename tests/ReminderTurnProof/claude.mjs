@@ -11,6 +11,7 @@
 // fleet     a message from another agent continues the turn together with the reminder
 // fleetlate the message arrives during the reminder's turn and continues that one
 // personmid a person writes while the reminder's turn still has a tool call to make
+// skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
 import { execFileSync, spawn } from 'node:child_process'
@@ -89,14 +90,16 @@ const model = http.createServer(async (request, response) => {
     kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
     if (person) blocks = [{ type: 'text', text: 'ANSWER TO THE PERSON' }]
     else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
+    else if (reminder && asked.includes('tool_result')) blocks = [{ type: 'text', text: 'Nothing new for the library.' }]
     else if (reminder) {
       reminderRequested = true
       if (['person', 'personmid', 'priority'].includes(scenario)) await new Promise(resolve => { releaseReminder = resolve })
       if (scenario === 'error') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
         return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
-      if (['personmid', 'priority'].includes(scenario)) blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'sleep 4', description: 'Wait' } }]
+      if (scenario === 'skill') blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Skill', input: { skill: 'proof-skill' } }]
+      else if (['personmid', 'priority'].includes(scenario)) blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'sleep 4', description: 'Wait' } }]
       else blocks = [{ type: 'text', text: scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.' }]
-    } else if (asked.includes('tool_result')) blocks = [{ type: 'text', text: 'THE REAL ANSWER' }]
+    } else if (asked.includes('tool_result')) blocks = [{ type: 'text', text: reminderRequested ? 'Nothing new for the library.' : 'THE REAL ANSWER' }]
     else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'touch made-by-agent', description: 'Create a file' } }]
   }
   if (!side) log('model', kind, '->', blocks[0].text || blocks[0].name)
@@ -121,6 +124,8 @@ const home = fs.mkdtempSync(path.join(process.env.PROOF_TMP || os.tmpdir(), 'rem
 const work = path.join(home, 'work')
 const tmp = path.join(home, 'tmp')
 fs.mkdirSync(work); fs.mkdirSync(tmp)
+fs.mkdirSync(path.join(home, 'skills', 'proof-skill'), { recursive: true })
+fs.writeFileSync(path.join(home, 'skills', 'proof-skill', 'SKILL.md'), '---\nname: proof-skill\ndescription: Proof\n---\nSKILL TEXT\n')
 const key = 'sk-ant-api03-' + 'x'.repeat(80)
 fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark',
   // The CLI's own setting; a minute by default.
@@ -150,7 +155,7 @@ const inherited = Object.fromEntries(Object.entries(process.env).filter(([name])
 const job = scenario === 'unattended' && process.env.FORWARD
 const sessionId = crypto.randomUUID()
 const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} claude --session-id ${sessionId}` : process.env.CLAUDE_BIN || 'claude'
-const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
+const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash,Skill${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp, TERM: 'xterm-256color', ANTHROPIC_API_KEY: key,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
@@ -190,7 +195,7 @@ console.log('\ntranscript rows:')
 for (const line of fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean)) {
   const row = JSON.parse(line)
   if (['user', 'assistant', 'attachment', 'system', 'queue-operation'].includes(row.type))
-    console.log('  ', row.type, JSON.stringify({ meta: row.isMeta, sub: row.subtype, op: row.operation, origin: row.origin, apiError: row.isApiErrorMessage, promptId: row.promptId, body: row.message?.content ?? row.attachment ?? row.content }).slice(0, 330))
+    console.log('  ', row.type, JSON.stringify({ meta: row.isMeta, sub: row.subtype, op: row.operation, origin: row.origin, sourceToolUseID: row.sourceToolUseID, apiError: row.isApiErrorMessage, promptId: row.promptId, body: row.message?.content ?? row.attachment ?? row.content }).slice(0, 330))
 }
 hub.closeAllConnections(); hub.close(); model.closeAllConnections(); model.close()
 process.exit(0)

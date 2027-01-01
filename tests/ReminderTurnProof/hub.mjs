@@ -9,7 +9,7 @@ import path from 'node:path'
 const hub = process.env.FORWARD
 const R = 'THE REAL ANSWER', N = 'Nothing new for the library.', P = 'ANSWER TO THE PERSON', A = 'ANSWER TO THE AGENT', Q = 'Shall I save it as a skill?'
 const expected = {
-  claude: { plain: [[R]], person: [[P]], personmid: [[R, P]], question: [[R, Q]], error: [[R, 'MODEL FAILED']], fleet: [[R, A]], fleetlate: [[R, A]], priority: [[R, A]], unattended: [[R]] },
+  claude: { plain: [[R]], person: [[P]], personmid: [[R, P]], question: [[R, Q]], error: [[R, 'MODEL FAILED']], fleet: [[R, A]], fleetlate: [[R, A]], priority: [[R, A]], skill: [[R]], unattended: [[R]] },
   codex: { plain: [[R]], person: [[R], [P]], personmid: [[R], [P]], question: [[R], [Q]], error: [[R]], fleet: [[R], [A]], fleetlate: [[R], [A]], unattended: [[R]] }
 }
 const [only, ...names] = process.argv.slice(2)
