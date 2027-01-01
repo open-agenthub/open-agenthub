@@ -167,3 +167,11 @@ same start. An exhausted recovery is a separate outcome. The interruption record
 supplies the time for both list and detail. Writing that record marks the paused
 session for a single notice. Looking only at the phase would confuse a failed
 recovery with an intentional pause. The tools omit the interruption diagnostic.
+
+The two minutes start when the capacity warning appears. Clearing that warning
+resets its clock even if another problem is still open. This keeps the original
+incident time useful without counting a previous image delay as a capacity wait.
+
+During a rolling update an older hub treats an explicit resume like an automatic
+retry, so a second failure before the agent reports Running may produce no new
+parent notice. The current state remains available through the session tools.

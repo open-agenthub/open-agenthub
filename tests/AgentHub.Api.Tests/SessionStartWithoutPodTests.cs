@@ -131,7 +131,7 @@ public class SessionStartWithoutPodTests
         await recovery.RunOnceAsync(default);
         Assert.NotNull((await scene.RowAsync()).StartProblemAt);
         Assert.Equal(0, delivery.Attempts);
-        await scene.SqlAsync("UPDATE sessions SET start_problem_at = now() - interval '3 minutes' WHERE id = 'sid'");
+        await scene.SqlAsync("UPDATE sessions SET capacity_wait_at = now() - interval '3 minutes' WHERE id = 'sid'");
         await recovery.RunOnceAsync(default);
         await recovery.RunOnceAsync(default);
         Assert.Equal(1, delivery.Attempts);

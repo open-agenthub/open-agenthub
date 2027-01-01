@@ -36,6 +36,20 @@ public class ExternalSessionsMcpPostgresTests
         Assert.Equal("clone", entry.StartProblem!.Code);
         var detail = await tools.GetSession("child");
         Assert.Equal(entry.StartProblem, detail.StartProblem);
+        foreach (var method in typeof(AgentHubMcpTools).GetMethods().Where(m => m.ReturnType == typeof(Task<SessionInfo>)))
+        {
+            var args = method.GetParameters().Select(p => p.Name switch
+            {
+                "id" or "sessionId" => "child",
+                "credentialId" => "login",
+                _ => p.DefaultValue
+            }).ToArray();
+            var response = await (Task<SessionInfo>)method.Invoke(tools, args)!;
+            Assert.Equal(entry.StartProblem, response.StartProblem);
+            Assert.Equal(entry.StartProblem.Message, response.FailureReason);
+        }
+        Assert.Equal(detail.FailureReason, Assert.Single(await tools.ListSessions()).FailureReason);
+        Assert.StartsWith("clone:", (await db.Sessions.GetByIdAsync("child"))!.FailureReason);
         Assert.Equal(entry.StartProblem.Message, detail.FailureReason);
         var external = Assert.IsType<SessionInfo>(Assert.IsType<OkObjectResult>((await remote.Get("child", default)).Result).Value);
         Assert.Equal(detail.FailureReason, external.FailureReason);
@@ -188,6 +202,9 @@ public class ExternalSessionsMcpPostgresTests
         {
             nameof(ISessionService.ListSessionsAsync) => List((string)args![0]!),
             nameof(ISessionService.GetSessionAsync) => Get((string)args![0]!, (string)args[1]!),
+            nameof(ISessionService.CreateSessionAsync) or nameof(ISessionService.UpdateSessionAsync)
+                or nameof(ISessionService.SwitchSessionCredentialAsync) or nameof(ISessionService.ConvertSessionAsync)
+                => Get((string)args![0]!, "child"),
             nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
             nameof(ISessionService.GetConversationAsync) => Task.FromResult<IReadOnlyList<TranscriptEntry>?>(null),
             nameof(ISessionService.GetTranscriptAsync) => Task.FromResult<string?>("history"),

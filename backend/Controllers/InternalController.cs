@@ -24,7 +24,7 @@ namespace AgentHub.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("internal/sessions/{id}")]
-public sealed class InternalController : ControllerBase
+public sealed class InternalController : AgentResponseController
 {
     private readonly IProviderSwitchStore? _providerSwitches;
     private readonly ISessionExecutionStore? _executions;
@@ -1192,7 +1192,7 @@ public sealed class InternalController : ControllerBase
 
         var all = await _svc.ListSessionsAsync(rec.Owner, ct);
         var indices = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
-        return Ok(all.Where(s => s.ParentSessionId == id).Select(s => StartProblem.ForAgent(indices ? s with { QuestionTitle = null } : s)).ToList());
+        return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
     }
 
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
@@ -1206,7 +1206,6 @@ public sealed class InternalController : ControllerBase
         {
             var info = await _svc.GetSessionAsync(rec.Owner, childId, ct);
             if (info is null) return NotFound();
-            info = StartProblem.ForAgent(info);
             return Ok(info.QuestionTitle is not null && (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
                 .Any(s => s.Delivery == SessionSecretDelivery.Browser) ? info with { QuestionTitle = null } : info);
         }
