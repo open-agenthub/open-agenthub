@@ -664,7 +664,7 @@ async function submit() {
         <div class="card sect" data-new-repositories>
           <h3>Repositories</h3>
           <RepoPicker v-model="repos" @connected="connected = $event" @listed="listedRepos.push($event)" />
-          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" />
+          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" :agent="form.agent" />
         </div>
         <div class="card sect" data-new-git>
           <h3>Git access</h3>
