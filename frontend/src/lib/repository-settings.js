@@ -54,31 +54,26 @@ export function couldNotLeaveOut(session) {
 }
 
 /**
- * The person's last choices, and whether the administrator leaves the settings out unless somebody chooses them. A late or
- * failed answer must not bring the settings in, so whoever is about to send waits for it, and asks again after a failure,
- * but not for long: the page also works without an answer, and then leaves them out. Read again for every other repository:
- * a page can stay open for days, and the administrator may have changed the default since.
+ * The person's last choices, and whether the administrator leaves the settings out unless somebody chooses them. Read for
+ * every repository that is picked and once more by whoever is about to send: a page can stay open for days, and the
+ * administrator may have changed the default since. A read that fails or takes too long also ends what an earlier one
+ * said. Everything nobody chose in the dialog is then left out, and the box shows that.
  */
-export function useRepositoryChoices(loadChoices, loadDefaults) {
+export function useRepositoryChoices(loadChoices, loadDefaults, limit = 3000) {
   const choices = ref({}), offUnlessChosen = ref(false)
-  let loaded = false, pending = null
+  let pending = null
   function read() {
-    pending ??= Promise.all([Promise.resolve().then(loadChoices), Promise.resolve().then(loadDefaults)]).then(([found, defaults]) => {
+    let timer
+    return pending ??= Promise.race([
+      Promise.all([Promise.resolve().then(loadChoices), Promise.resolve().then(loadDefaults)]),
+      new Promise((_, reject) => { timer = setTimeout(reject, limit) })
+    ]).then(([found, defaults]) => {
       choices.value = found || {}
       // Any value this page does not know leaves more out than "as today". An older hub has none.
       offUnlessChosen.value = (defaults?.repositorySettings ?? 'AsToday') !== 'AsToday'
-      loaded = true
-    }, () => {}).finally(() => { pending = null })
-    return pending
+    }, () => { choices.value = {}; offUnlessChosen.value = true }).finally(() => { clearTimeout(timer); pending = null })
   }
-  async function ready(limit = 3000) {
-    if (loaded && !pending) return
-    let timer
-    await Promise.race([read(), new Promise(resolve => { timer = setTimeout(resolve, limit) })])
-    clearTimeout(timer)
-    if (!loaded) offUnlessChosen.value = true
-  }
-  return { choices, offUnlessChosen, read, ready }
+  return { choices, offUnlessChosen, read }
 }
 
 export function fileList(files, limit = 5) {

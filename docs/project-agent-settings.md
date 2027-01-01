@@ -59,15 +59,16 @@ local changes, and a session that did not confirm the choice, are among its prob
 
 An administrator sets on the page "Session defaults" what happens when nobody chooses, for both editions:
 
-- **As today**: what is described above.
-- **Off unless chosen**: left out, also for a repository of a connected account and for a request without the field. The answer then has
+- **On for connected accounts** (`AsToday`): what is described above.
+- **Off unless chosen** (`OffUnlessChosen`): left out, also for a repository of a connected account and for a request without the field. The answer then has
   `repositorySettings: false` and the reason.
 
 It is only a default. A value in the request and what the person chose for the repository before come first. It applies to what is created
 from then on. Existing sessions, routines and webhooks keep what they do, also those without a stored value, and a copy does what its
 source does. A child session follows the rule below and never this default alone. The first repository that is added to a session without one counts as new.
 
-When the page cannot read the default or the person's choices within three seconds, it leaves the settings out.
+The page asks for the default and the person's choices when a repository is picked and again when it sends. When there is no answer within
+three seconds, it leaves the settings out, whatever it read before, unless the person ticked the box in this dialog.
 
 - **"Never"**, which nobody can change, waits until somebody needs it. It would have to reach every existing routine, and it would still be no
   isolation, although the name sounds like it. The design is in issue #1028. The value is stored by name, so that one can be added, and a version that

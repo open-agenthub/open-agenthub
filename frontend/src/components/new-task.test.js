@@ -115,6 +115,42 @@ describe('a repository’s own agent settings (#1028)', () => {
     expect(sent().repositorySettings).toBe(false)
     wrapper.unmount()
   })
+  // The page knows an answer from before; the administrator has changed the default since.
+  for (const [name, choices] of [['a connected repository', {}], ['a remembered "used"', { 'example.com/a': true }]])
+    it(`does not send an old answer that it cannot confirm: ${name}`, async () => {
+      const wrapper = await open([{ url, providerId: 'p' }], choices)
+      mocks.api.sessionDefaults.mockRejectedValue(new Error('offline'))
+      await wrapper.get('[data-pick-repo]').trigger('click'); await flushPromises()
+      expect(box(wrapper).element.checked).toBe(false)
+      await submit(wrapper)
+      expect(sent().repositorySettings).toBe(false)
+      wrapper.unmount()
+      // A tick in this dialog still counts.
+      const ticked = await open([{ url, providerId: 'p' }], choices)
+      await ticked.get('[data-pick-repo]').trigger('click'); await flushPromises()
+      await box(ticked).setValue(true)
+      await submit(ticked)
+      expect(sent().repositorySettings).toBe(true)
+      ticked.unmount()
+    })
+  it('asks once more when it is sent, and waits three seconds at most', async () => {
+    for (const [answer, expected] of [[() => Promise.resolve({ repositorySettings: 'OffUnlessChosen' }), false], [() => new Promise(() => {}), false], [() => Promise.resolve({ repositorySettings: 'AsToday' }), true]]) {
+      mocks.api.sessionDefaults.mockReset().mockResolvedValue({ autoApprove: false, repositorySettings: 'AsToday' })
+      const wrapper = await open([{ url, providerId: 'p' }])
+      await wrapper.get('[data-pick-repo]').trigger('click'); await flushPromises()
+      expect(box(wrapper).element.checked).toBe(true)
+      mocks.api.sessionDefaults.mockImplementation(answer)
+      mocks.api.createSession.mockClear()
+      vi.useFakeTimers()
+      try {
+        await wrapper.get('[data-submit]').trigger('click')
+        await vi.advanceTimersByTimeAsync(3100)
+      } finally { vi.useRealTimers() }
+      await flushPromises()
+      expect(sent().repositorySettings).toBe(expected)
+      wrapper.unmount()
+    }
+  })
   it('never turns the box on after the click: what was shown is the limit', async () => {
     for (const late of ['stored on', 'listed']) {
       let answer

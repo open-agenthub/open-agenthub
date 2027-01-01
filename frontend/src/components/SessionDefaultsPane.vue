@@ -42,7 +42,7 @@ onMounted(() => update())
       <label>Without a choice
         <select :value="settings.repositorySettings" :disabled="busy" data-repository-settings-default
           @change="update($event.target.value, api.setRepositorySettingsDefault)">
-          <option value="AsToday">As today</option>
+          <option value="AsToday">On for connected accounts</option>
           <option value="OffUnlessChosen">Off unless chosen</option>
         </select>
       </label>

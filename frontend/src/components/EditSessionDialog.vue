@@ -60,9 +60,11 @@ const repos = ref([])
 // only ever to leave the settings out: what the session already does without is not switched on by a default.
 const settingsChoice = ref(null)
 const listedRepos = ref([])
-const { choices: settingsChoices, offUnlessChosen, read: readSettingsChoices, ready: settingsChoicesReady } = useRepositoryChoices(() => api.repositorySettings(), () => api.sessionDefaults())
+const { choices: settingsChoices, offUnlessChosen, read: readSettingsChoices } = useRepositoryChoices(() => api.repositorySettings(), () => api.sessionDefaults())
 const storedSettings = computed(() => props.session.repositorySettings ?? true)
 const addedRepos = computed(() => repos.value.filter(repo => !(props.session.repos || []).some(before => before.url === repo.url)))
+// Without a value the hub decides about the first repository by the administrator's default, so what the box shows has to be said.
+const firstRepository = computed(() => !scheduled.value && props.session.repositorySettings == null && !props.session.repos?.length && repos.value.length > 0)
 watch(() => addedRepos.value.length, count => { if (count) void readSettingsChoices() })
 const useSettings = computed({
   get: () => settingsChoice.value ?? (storedSettings.value && usedByDefault(addedRepos.value, settingsChoices.value, listedRepos.value, offUnlessChosen.value)),
@@ -248,7 +250,7 @@ async function save() {
     // What the page showed at the click is the limit: a late answer can leave the settings out, never bring them in, and
     // it must not add a restart that nobody was offered.
     const shown = useSettings.value, restart = offerRestart.value && restartNow.value
-    if (settingsChoice.value === null && storedSettings.value && addedRepos.value.length) await settingsChoicesReady()
+    if (settingsChoice.value === null && storedSettings.value && addedRepos.value.length) await readSettingsChoices()
     const newSettings = shown && useSettings.value
     const payload = scheduled.value
       // Auto approve and the auto-delete deadline are not part of the pod spec, so they are
@@ -277,7 +279,7 @@ async function save() {
           ...(ephemeralApiSources.length ? { ephemeralApiSources } : {}),
           projectId: f.value.projectId || null
         }
-    if (newSettings !== storedSettings.value) payload.repositorySettings = newSettings
+    if (firstRepository.value || newSettings !== storedSettings.value) payload.repositorySettings = newSettings
     if (!scheduled.value && f.value.authMode !== 'Auto') {
       Object.assign(payload, agentPayload(f.value))
     }

@@ -15,6 +15,7 @@ it('sets the default for a repository’s own agent settings, and shows what is 
   await flushPromises()
   const select = wrapper.get('[data-repository-settings-default]')
   expect(select.element.value).toBe('AsToday')
+  expect(select.findAll('option').map(option => option.text())).toEqual(['On for connected accounts', 'Off unless chosen'])
   expect(wrapper.text()).toContain('Existing ones keep their setting')
   await select.setValue('OffUnlessChosen'); await flushPromises()
   expect(api.setRepositorySettingsDefault).toHaveBeenCalledWith('OffUnlessChosen')
