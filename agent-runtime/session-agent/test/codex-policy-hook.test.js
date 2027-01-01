@@ -13,10 +13,19 @@ const unavailableReason = 'AgentHub approval unavailable; tool call denied. Retr
 const hookPath = path.join(__dirname, '..', '..', 'codex', 'policy-hook.js');
 const requirementsPath = path.join(__dirname, '..', '..', 'codex', 'requirements.toml');
 
+// The hub files a request once per nonce, so every request needs one of its own.
+function withoutNonce(text) {
+  const { nonce, ...body } = JSON.parse(text);
+  assert.match(nonce, /^[0-9a-f-]{36}$/);
+  return body;
+}
+
 function runHook(input, environment = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [hookPath], {
-      env: { ...process.env, AGENTHUB_CALLBACK_TOKEN: 'callback-secret', ...environment },
+      env: { ...process.env, AGENTHUB_CALLBACK_TOKEN: 'callback-secret',
+        // No wait for a hub that is away, unless a test is about that.
+        AGENTHUB_PERMISSION_RETRY_SECONDS: '0', ...environment },
       stdio: ['pipe', 'pipe', 'pipe']
     });
     let stdout = '';
@@ -242,7 +251,7 @@ test('permission request sends a fixed MCP descriptor without tool input', async
       tool_input: { query: secret, path: `/private/${secret}` }
     }, { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_MODE: 'interactive' });
     const permission = server.requests.find(request => request.path === '/permission');
-    assert.deepEqual(JSON.parse(permission.body), {
+    assert.deepEqual(withoutNonce(permission.body), {
       tool: 'mcp__docs__search', input: 'MCP tool request'
     });
     assert.doesNotMatch(permission.body, new RegExp(secret));
@@ -439,7 +448,7 @@ test('PermissionRequest polls approval, redacts Bash input, rechecks policy, and
       '/agent-policy', '/permission', '/permission/request-1', '/permission/request-1', '/agent-policy'
     ]);
     const permission = server.requests.find(request => request.path === '/permission');
-    assert.deepEqual(JSON.parse(permission.body), { tool: 'Bash', input: 'Bash command' });
+    assert.deepEqual(withoutNonce(permission.body), { tool: 'Bash', input: 'Bash command' });
     assert.doesNotMatch(permission.body, new RegExp(secret));
     assert.doesNotMatch(result.stdout + result.stderr, new RegExp(secret));
   } finally {
@@ -560,13 +569,38 @@ for (const mode of ['interactive', 'autonomous']) {
       { body: '{"decision":"ask"}' }
     ]);
     try {
-      const result = await runHook(preTool(), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_MODE: mode });
+      const result = await runHook(preTool(), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_MODE: mode, AGENTHUB_PERMISSION_RETRY_SECONDS: '10' });
       assert.equal(result.stdout, '');
       assert.deepEqual(server.requests.map(request => request.path),
         ['/agent-policy', '/agent-policy', '/permission', '/agent-policy']);
     } finally { await server.close(); }
   });
 }
+
+test('a permission request whose answer was lost is repeated as the same one', async () => {
+  const server = await startServer([
+    { body: '{"decision":"ask"}' }, { status: 502, body: '{}' }, { body: '{"decision":"deny"}' }
+  ]);
+  try {
+    const result = await runHook(preTool(), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_PERMISSION_RETRY_SECONDS: '10' });
+    assert.equal(result.output.hookSpecificOutput.permissionDecision, 'deny');
+    const [, first, second] = server.requests;
+    assert.equal(first.path, '/permission');
+    assert.equal(second.body, first.body);
+    withoutNonce(first.body);
+  } finally { await server.close(); }
+});
+
+test('a refusal is not repeated, a redirect included', async () => {
+  for (const status of [302, 401, 404]) {
+    const server = await startServer([{ status, body: '{}' }]);
+    try {
+      const result = await runHook(preTool(), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_PERMISSION_RETRY_SECONDS: '10' });
+      assert.equal(result.output.hookSpecificOutput.permissionDecision, 'deny');
+      assert.equal(server.requests.length, 1);
+    } finally { await server.close(); }
+  }
+});
 
 test('approval polling recovers after backend restart without creating a second card', async () => {
   const server = await startServer([
@@ -670,7 +704,7 @@ test('an approval request names the server of a resource tool, and of no other t
     const server = await startServer([{ body: '{"decision":"ask"}' }, { body: '{"decision":"deny"}' }]);
     try {
       await runHook(preTool(tool, input), { AGENTHUB_CALLBACK_URL: server.url, AGENTHUB_MODE: 'interactive' });
-      assert.deepEqual(JSON.parse(server.requests.find(r => r.path === '/permission').body), body);
+      assert.deepEqual(withoutNonce(server.requests.find(r => r.path === '/permission').body), body);
     } finally { await server.close(); }
   }
 });
