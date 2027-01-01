@@ -360,6 +360,11 @@ Rejected: taking back all requests of the session when its turn ends. An agent i
 for its answer, and requests for network ports are in the same table. Not kept over a restart of the session
 agent: then the hub expires the request after 35 minutes, as before.
 
+Two gaps remain, and in both the card stays until it expires. The call can be interrupted while its request is being
+filed: if the hook ends before it has the answer, or in OpenCode that answer is lost, nobody knows the request's id.
+And the hook's report to the session agent can fail; the hook gives it one second and does not repeat it, so that
+an approval never waits for it.
+
 **An open question is settled once the hub answers (#1089).** After five minutes without the hub,
 Claude Code shows its own question, and the hook that had asked the hub has ended. The question stayed, although
 auto-approve, a rule or a person elsewhere could have answered a moment later. A second hook
