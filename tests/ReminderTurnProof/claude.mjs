@@ -1,0 +1,181 @@
+// What the real Claude Code reports to the hub around the skill reminder's turn (#1090).
+// The CLI runs in a PTY with the runtime's own hook settings, a stand-in Messages API and a
+// stand-in hub that records every call. A recorder hook beside them prints each raw payload.
+//
+//   node claude.mjs <scenario>
+//
+// plain     work, answer, reminder turn, then the idle notification
+// person    a person writes into the terminal while the reminder's turn runs
+// question  the reminder's turn ends in a written question
+// error     the reminder's turn fails at the model
+// fleet     a message from another agent continues the turn together with the reminder
+// fleetlate the message arrives during the reminder's turn and continues that one
+// personmid a person writes while the reminder's turn still has a tool call to make
+// unattended  an autonomous run (claude -p): which text is the last one of the run
+// priority  another agent's priority message is appended to the reminder's turn by the fleet mod
+import { execFileSync, spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+
+const scenario = process.argv[2] || 'plain'
+const root = path.resolve(import.meta.dirname, '..', '..')
+const runtime = process.env.RUNTIME_SOURCE || path.join(root, 'agent-runtime')
+const started = Date.now()
+const log = (...parts) => console.log(((Date.now() - started) / 1000).toFixed(1).padStart(6), ...parts)
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
+const until = async (condition, ms) => { const end = Date.now() + ms; while (!condition() && Date.now() < end) await wait(100) }
+const body = async request => { const parts = []; for await (const part of request) parts.push(part); return Buffer.concat(parts).toString() }
+const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
+
+const events = []
+const calls = []
+let stops = 0
+const inbox = []
+const hub = http.createServer(async (request, response) => {
+  const raw = await body(request)
+  const data = raw ? JSON.parse(raw) : {}
+  response.setHeader('content-type', 'application/json')
+  if (request.url === '/record') {
+    events.push(data)
+    log('hook ', data.hook_event_name, JSON.stringify({ stop_hook_active: data.stop_hook_active, type: data.notification_type,
+      last: data.last_assistant_message, prompt: data.prompt, error: data.error, prompt_id: data.prompt_id, tasks: data.background_tasks?.length }))
+    return response.end('{}')
+  }
+  if (request.url.startsWith('/agenthub/mod/')) {
+    if (request.url.endsWith('/inbox')) return response.end(JSON.stringify({ messages: inbox.splice(0) }))
+    if (request.url.endsWith('/ack')) { log('hub  ', request.url, raw); return response.end(JSON.stringify({ accepted: data.results.map(entry => entry.id) })) }
+    return response.end('{"messages":[]}')
+  }
+  calls.push({ url: request.url, data })
+  log('hub  ', request.url, raw)
+  // The session agent's answer to a Stop: waiting messages become the continuation.
+  if (request.url === '/agenthub/turn' && data.event === 'stop') {
+    stops++
+    if ((scenario === 'fleet' && stops === 1) || (scenario === 'fleetlate' && stops === 2))
+      return response.end(JSON.stringify({ text: '[AgentHub: messages from other sessions arrived] FLEET please report' }))
+  }
+  response.end('{}')
+})
+const hubPort = await listen(hub)
+
+let releaseReminder
+let reminderRequested = false
+const model = http.createServer(async (request, response) => {
+  const raw = await body(request)
+  if (!request.url.startsWith('/v1/messages') || request.url.includes('count_tokens')) {
+    response.setHeader('content-type', 'application/json')
+    return response.end(JSON.stringify({ input_tokens: 10 }))
+  }
+  const data = JSON.parse(raw)
+  // Everything after the last assistant message is what this request answers.
+  const messages = data.messages
+  let from = messages.length
+  while (from > 0 && messages[from - 1].role !== 'assistant') from--
+  const asked = JSON.stringify(messages.slice(from))
+  const side = !data.tools?.length || asked.includes('ONLY the suggestion')
+  const reminder = asked.includes('Before you finish: is there a reusable')
+  let blocks = [{ type: 'text', text: 'side answer' }]
+  let kind = 'side'
+  if (!side) {
+    const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
+    kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
+    if (person) blocks = [{ type: 'text', text: 'ANSWER TO THE PERSON' }]
+    else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
+    else if (reminder) {
+      reminderRequested = true
+      if (['person', 'personmid', 'priority'].includes(scenario)) await new Promise(resolve => { releaseReminder = resolve })
+      if (scenario === 'error') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
+        return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
+      if (['personmid', 'priority'].includes(scenario)) blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'sleep 4', description: 'Wait' } }]
+      else blocks = [{ type: 'text', text: scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.' }]
+    } else if (asked.includes('tool_result')) blocks = [{ type: 'text', text: 'THE REAL ANSWER' }]
+    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'touch made-by-agent', description: 'Create a file' } }]
+  }
+  if (!side) log('model', kind, '->', blocks[0].text || blocks[0].name)
+  const message = { id: 'msg_' + Date.now(), type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } }
+  const reason = blocks[0].type === 'tool_use' ? 'tool_use' : 'end_turn'
+  if (!data.stream) { response.setHeader('content-type', 'application/json'); return response.end(JSON.stringify({ ...message, content: blocks, stop_reason: reason })) }
+  response.setHeader('content-type', 'text/event-stream')
+  const event = (type, fields) => response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`)
+  event('message_start', { message })
+  blocks.forEach((block, index) => {
+    event('content_block_start', { index, content_block: block.type === 'text' ? { type: 'text', text: '' } : { ...block, input: {} } })
+    event('content_block_delta', { index, delta: block.type === 'text' ? { type: 'text_delta', text: block.text } : { type: 'input_json_delta', partial_json: JSON.stringify(block.input) } })
+    event('content_block_stop', { index })
+  })
+  event('message_delta', { delta: { stop_reason: reason, stop_sequence: null }, usage: { output_tokens: 5 } })
+  event('message_stop', {})
+  response.end()
+})
+const modelPort = await listen(model)
+
+const home = fs.mkdtempSync(path.join(process.env.PROOF_TMP || os.tmpdir(), 'reminder-claude-'))
+const work = path.join(home, 'work')
+const tmp = path.join(home, 'tmp')
+fs.mkdirSync(work); fs.mkdirSync(tmp)
+const key = 'sk-ant-api03-' + 'x'.repeat(80)
+fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark',
+  customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] },
+  projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }))
+
+const hooksDir = path.join(runtime, 'claude', 'hooks')
+const settings = JSON.parse(execFileSync('bash', [path.join(hooksDir, 'mcp-policy-hook.sh'), '--settings'],
+  { env: { PATH: process.env.PATH, RUNTIME: runtime, AGENTHUB_RUNTIME: hooksDir }, encoding: 'utf8' }))
+// Approvals are not under test here; --allowedTools answers them.
+delete settings.hooks.PreToolUse
+// The image sets the execute bit (claude/Dockerfile); a checkout does not have it.
+for (const entry of settings.hooks.Notification) for (const hook of entry.hooks) hook.command = `bash '${hook.command}'`
+const recorder = `curl -s -X POST -H 'Content-Type: application/json' --data-binary @- http://127.0.0.1:${hubPort}/record >/dev/null`
+for (const name of ['UserPromptSubmit', 'Stop', 'StopFailure', 'Notification'])
+  (settings.hooks[name] ||= []).unshift({ hooks: [{ type: 'command', command: recorder }] })
+const mod = path.join(home, 'agenthub-fleet')
+fs.cpSync(path.join(runtime, 'claude', 'mods', 'agenthub-fleet'), mod, { recursive: true })
+const register = path.join(mod, 'hooks', 'register.js')
+fs.writeFileSync(register, fs.readFileSync(register, 'utf8').replaceAll('127.0.0.1:7681', '127.0.0.1:' + hubPort))
+const settingsFile = path.join(home, 'runtime-settings.json')
+fs.writeFileSync(settingsFile, JSON.stringify(settings))
+
+const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(CLAUDE|AGENTHUB|ANTHROPIC)/.test(name)))
+const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${process.env.CLAUDE_BIN || 'claude'} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
+  cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
+  env: { ...inherited, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp, TERM: 'xterm-256color', ANTHROPIC_API_KEY: key,
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
+    AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof' } })
+let screen = ''
+cli.stdout.on('data', data => { screen += data })
+const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }
+
+try {
+  if (scenario === 'unattended') await new Promise(resolve => cli.on('exit', resolve))
+  else {
+  await until(() => /\? for shortcuts|❯/.test(screen), 40000)
+  await wait(2500)
+  await type('please do the work')
+  await until(() => reminderRequested || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  if (scenario === 'priority') {
+    await wait(300)
+    inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: true, interrupt: false })
+    releaseReminder()
+  }
+  if (scenario.startsWith('person')) { await wait(500); log('person types'); await type('PERSON has a question'); await wait(1500); releaseReminder() }
+  const idle = () => events.some(event => event.hook_event_name === 'Notification')
+  await until(idle, 90000)
+  await wait(3000)
+  }
+} finally {
+  try { process.kill(-cli.pid, 'SIGKILL') } catch {}
+  fs.writeFileSync(path.join(process.env.PROOF_TMP || os.tmpdir(), `claude-${scenario}-screen.txt`), screen)
+}
+console.log('\nsent to the hub as messages:')
+for (const call of calls.filter(call => call.url === '/notify')) console.log('  ', JSON.stringify(call.data))
+const transcript = events.find(event => event.transcript_path)?.transcript_path
+console.log('\ntranscript rows:')
+for (const line of fs.readFileSync(transcript, 'utf8').split('\n').filter(Boolean)) {
+  const row = JSON.parse(line)
+  if (['user', 'assistant', 'attachment', 'system', 'queue-operation'].includes(row.type))
+    console.log('  ', row.type, JSON.stringify({ meta: row.isMeta, sub: row.subtype, op: row.operation, origin: row.origin, apiError: row.isApiErrorMessage, promptId: row.promptId, body: row.message?.content ?? row.attachment ?? row.content }).slice(0, 330))
+}
+hub.closeAllConnections(); hub.close(); model.closeAllConnections(); model.close()
+process.exit(0)
