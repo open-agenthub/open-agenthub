@@ -123,13 +123,36 @@ const baseVersion = ref(null)
 const conflict = ref(null)
 const gone = ref(false)
 const notice = ref(null)
+// The skill that waits for an answer, because the form still has unsaved text: the arguments of show().
+const waiting = ref(null)
+const question = ref(null), nameField = ref(null), contentField = ref(null)
+
+// What the form held when it was opened; null = text that exists nowhere else. And the last form somebody asked for:
+// a skill that is still loading must not replace the form that was opened after it.
+let untouched = null, asked = 0
+const dirty = () => formOpen.value && (gone.value || JSON.stringify(form.value) !== untouched)
+function show(values, files, version, id) {
+  editingId.value = id
+  form.value = values
+  formFiles.value = files
+  baseVersion.value = version
+  untouched = JSON.stringify(values)
+  saving.value = false
+  resetNotices()
+  waiting.value = null
+  formOpen.value = true
+}
+function cancel() { asked++; formOpen.value = false }
 
 function resetNotices() { formError.value = ''; conflict.value = null; gone.value = false }
-async function showNotice() {
+// A notice and its buttons come and go, so the focus is moved along; otherwise it falls back to the page.
+async function focusOn(target) {
   await nextTick()
-  notice.value?.scrollIntoView?.({ block: 'center' })
-  notice.value?.focus({ preventScroll: true })
+  target.value?.scrollIntoView?.({ block: 'center' })
+  target.value?.focus({ preventScroll: true })
 }
+async function discard() { show(...waiting.value); await focusOn(contentField) }
+async function keepEditing() { waiting.value = null; await focusOn(contentField) }
 
 function fileChanges(before, after) {
   const old = new Map(before.map(f => [f.path, f.content])), now = new Map(after.map(f => [f.path, f.content]))
@@ -158,7 +181,7 @@ async function showNewer(id, stillHere) {
     }
     gone.value = true
   }
-  await showNotice()
+  await focusOn(notice)
 }
 
 // Either way the files stay as they are in the newer version: this form cannot change them.
@@ -166,45 +189,44 @@ function rebase() {
   baseVersion.value = conflict.value.version
   formFiles.value = conflict.value.files
   conflict.value = null
+  return focusOn(contentField)
 }
 function useSaved() {
   const { name, description, content } = conflict.value
   Object.assign(form.value, { name, description, content, comment: '' })
-  rebase()
+  untouched = JSON.stringify(form.value)
+  return rebase()
 }
 // Saves nothing by itself. The next save is compared with the version that was just shown.
-function keepMine() { rebase() }
+const keepMine = rebase
 // The files go with it: nobody else has them any more.
-function saveAsNew() { editingId.value = null; baseVersion.value = null; gone.value = false }
+function saveAsNew() { editingId.value = null; baseVersion.value = null; gone.value = false; untouched = null; return focusOn(nameField) }
 
 function openCreate() {
-  editingId.value = null
-  baseVersion.value = null
-  form.value = { name: '', description: '', content: SKILL_TEMPLATE, projectId: '', comment: '' }
-  formFiles.value = []
-  resetNotices()
-  formOpen.value = true
+  asked++
+  show({ name: '', description: '', content: SKILL_TEMPLATE, projectId: '', comment: '' }, [], null, null)
 }
 
 const GONE = 'This skill was deleted, or you can no longer open it.'
 
 async function openEdit(item) {
   error.value = ''
+  const mine = ++asked
   try {
     const full = await api.skill(item.id) // list rows carry no content
-    editingId.value = item.id
-    form.value = {
+    // Asked now and not at the click, so that it also counts what was typed while this was loading.
+    if (mine !== asked) return
+    const next = [{
       name: full.name,
       description: full.description || '',
       content: full.content || '',
       projectId: full.projectId || '',
       comment: ''
-    }
-    formFiles.value = full.files || []
-    baseVersion.value = full.version ?? null
-    resetNotices()
-    formOpen.value = true
-  } catch (e) { error.value = e.status === 404 ? GONE : String(e.message || e) }
+    }, full.files || [], full.version ?? null, item.id]
+    if (!dirty()) return show(...next)
+    waiting.value = next
+    await focusOn(question)
+  } catch (e) { if (mine === asked) error.value = e.status === 404 ? GONE : String(e.message || e) }
 }
 
 async function save() {
@@ -214,6 +236,7 @@ async function save() {
     formError.value = 'Name must be kebab-case: lowercase letters, digits and hyphens (e.g. review-checklist).'
     return
   }
+  // The fields are read-only from here: whatever was typed after this point would not be in what is saved.
   saving.value = true
   const mine = form.value, id = editingId.value
   const stillHere = () => formOpen.value && form.value === mine
@@ -232,9 +255,9 @@ async function save() {
   } catch (e) {
     if (!stillHere()) return
     if (id && e.code === 'skill_changed') await showNewer(id, stillHere)
-    else if (id && e.status === 404) { gone.value = true; await showNotice() }
+    else if (id && e.status === 404) { gone.value = true; await focusOn(notice) }
     else formError.value = String(e.message || e)
-  } finally { saving.value = false }
+  } finally { if (form.value === mine) saving.value = false }
 }
 
 async function remove(item) {
@@ -316,11 +339,11 @@ function scopeLabel(item) {
       </div>
       <div v-if="formOpen" class="card form-card" data-skill-form>
         <h4>{{ editingId ? 'Edit skill' : 'New skill' }}</h4>
-        <div class="field"><label>Name <span class="dim">— kebab-case: lowercase letters, digits, hyphens</span></label><input v-model="form.name" data-skill-name placeholder="review-checklist" class="mono" /></div>
-        <div class="field"><label>Description <span class="dim">— optional</span></label><input v-model="form.description" data-skill-desc placeholder="When should the agent use it?" /></div>
+        <div class="field"><label>Name <span class="dim">— kebab-case: lowercase letters, digits, hyphens</span></label><input ref="nameField" v-model="form.name" :readonly="saving" data-skill-name placeholder="review-checklist" class="mono" /></div>
+        <div class="field"><label>Description <span class="dim">— optional</span></label><input v-model="form.description" :readonly="saving" data-skill-desc placeholder="When should the agent use it?" /></div>
         <div v-if="!editingId && projects.length" class="field">
           <label>Scope <span class="dim">— a project skill is only loaded into that project’s sessions</span></label>
-          <select v-model="form.projectId" data-skill-project>
+          <select v-model="form.projectId" :disabled="saving" data-skill-project>
             <option value="">Personal (all my sessions)</option>
             <option v-for="p in projects" :key="p.id" :value="p.id">Project: {{ p.name }}</option>
           </select>
@@ -328,7 +351,7 @@ function scopeLabel(item) {
         <div class="field">
           <label>Content <span class="dim">— SKILL.md markdown</span></label>
           <div :class="{ compare: conflict }">
-            <textarea v-model="form.content" data-skill-content class="content" aria-label="Content" :placeholder="SKILL_TEMPLATE"></textarea>
+            <textarea ref="contentField" v-model="form.content" :readonly="saving" data-skill-content class="content" aria-label="Content" :placeholder="SKILL_TEMPLATE"></textarea>
             <div v-if="conflict" class="saved">
               <strong>Saved as version {{ conflict.version }}</strong>
               <pre class="preview mono" tabindex="0" data-skill-saved-content>{{ conflict.content }}</pre>
@@ -361,12 +384,19 @@ function scopeLabel(item) {
         </div>
         <div v-if="editingId" class="field">
           <label>Change note <span class="dim">— optional, shown in the version history</span></label>
-          <input v-model="form.comment" data-skill-comment placeholder="What changed and why?" />
+          <input v-model="form.comment" :readonly="saving" data-skill-comment placeholder="What changed and why?" />
+        </div>
+        <div v-if="waiting" ref="question" tabindex="-1" class="conflict" role="alert" data-skill-discard-question>
+          <p><strong>Discard your changes?</strong> They are not saved. <span class="mono">{{ waiting[0].name }}</span> opens instead.</p>
+          <div class="conflict-actions">
+            <button type="button" data-skill-discard @click="discard">Discard</button>
+            <button type="button" data-skill-keep-editing @click="keepEditing">Keep editing</button>
+          </div>
         </div>
         <p v-if="formError" class="err" data-skill-form-error>{{ formError }}</p>
         <div class="row">
-          <button @click="formOpen = false">Cancel</button>
-          <button class="primary" data-skill-save :disabled="saving || !!conflict || gone || !form.name.trim()" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
+          <button data-skill-cancel @click="cancel">Cancel</button>
+          <button class="primary" data-skill-save :disabled="saving || !!conflict || gone || !!waiting || !form.name.trim()" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
         </div>
       </div>
 

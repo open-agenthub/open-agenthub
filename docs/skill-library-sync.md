@@ -253,6 +253,11 @@ on. The notice names the files that differ. Only when the skill was deleted do
 the files that were loaded with the form go into the new skill, because nobody
 has them any more. The form never makes that new skill by itself.
 
+The fields are read-only while a save is running, because a line typed then
+would be in the form but not in what is saved. A skill that is still loading
+opens only when nothing else was opened after it, and the page asks before it
+replaces unsaved text.
+
 - **No `baseVersion`** saves as before. Refusing would break open pages and
   scripts during an update, and the history still has every version.
 - **Restore** is not compared. The person names one exact version, and what was

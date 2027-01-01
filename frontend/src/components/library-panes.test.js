@@ -393,6 +393,7 @@ describe('SkillsPane', () => {
     mocks.api.eeListGroups.mockResolvedValue([])
     mocks.api.libraryUsers.mockResolvedValue([])
     mocks.api.createSkill.mockResolvedValue({ id: 'new' })
+    mocks.api.updateSkill.mockReset().mockResolvedValue({})
     mocks.api.listProjects.mockResolvedValue([{ id: 'p1', name: 'Webshop' }])
     mocks.api.searchSkills.mockResolvedValue([])
     mocks.api.skillVersions.mockResolvedValue([])
@@ -547,10 +548,10 @@ describe('SkillsPane', () => {
     const newer = { ...opened, content: '# theirs', version: 3, files: [file('a.sh'), file('b.sh', 'y'), file('d.sh')] }
     const changed = () => Object.assign(new Error('changed'), { status: 409, code: 'skill_changed' })
     const missing = () => Object.assign(new Error('Not found'), { status: 404 })
-    const edit = async () => {
+    const edit = async attachTo => {
       mocks.api.skill.mockReset().mockResolvedValueOnce(opened).mockResolvedValue(newer)
       mocks.api.skillVersions.mockResolvedValue([{ version: 3, createdBy: 'session:s1', comment: 'shorter', createdAt: '2026-08-01T10:00:00Z' }])
-      const wrapper = mount(SkillsPane, { props: { isAdmin: false } })
+      const wrapper = mount(SkillsPane, { props: { isAdmin: false }, attachTo })
       await flushPromises()
       await wrapper.findAll('[data-skill-row]').find(r => r.text().includes('review-checklist')).get('[data-skill-edit]').trigger('click')
       await flushPromises()
@@ -626,6 +627,79 @@ describe('SkillsPane', () => {
       refuse(changed()); await flushPromises()
       expect(wrapper.find('[data-skill-conflict]').exists()).toBe(false)
       expect(text(wrapper)).toContain('my-skill')
+    })
+    it('takes no more text while it saves, and only then', async () => {
+      let answer
+      mocks.api.updateSkill.mockReset().mockImplementation(() => new Promise(resolve => { answer = resolve }))
+      const wrapper = await edit(), locked = () => ['name', 'desc', 'content', 'comment'].map(field => wrapper.get(`[data-skill-${field}]`).element.readOnly)
+      expect(locked()).toEqual([false, false, false, false])
+      await wrapper.get('[data-skill-save]').trigger('click')
+      expect(locked()).toEqual([true, true, true, true])
+      // Cancel still works, and the next form does not wait for the old answer.
+      await wrapper.get('[data-skill-cancel]').trigger('click')
+      await wrapper.get('[data-skill-add]').trigger('click')
+      expect(wrapper.get('[data-skill-content]').element.readOnly).toBe(false)
+      await wrapper.get('[data-skill-content]').setValue('# a new one')
+      answer({}); await flushPromises()
+      expect(text(wrapper)).toBe('# a new one')
+      wrapper.unmount()
+      mocks.api.updateSkill.mockReset().mockRejectedValue(new Error('offline'))
+      const second = await edit()
+      await save(second)
+      expect([second.get('[data-skill-content]').element.readOnly, text(second)]).toEqual([false, '# mine'])
+    })
+    it('opens only the form that was asked for last', async () => {
+      const answers = []
+      mocks.api.skill.mockReset().mockImplementation(() => new Promise(resolve => answers.push(resolve)))
+      const wrapper = mount(SkillsPane, { props: { isAdmin: false } })
+      await flushPromises()
+      const openRow = () => wrapper.get('[data-skill-edit]').trigger('click')
+      await openRow()
+      await wrapper.get('[data-skill-add]').trigger('click')
+      await wrapper.get('[data-skill-content]').setValue('# draft')
+      answers[0](opened); await flushPromises()
+      expect(text(wrapper)).toBe('# draft')
+      await wrapper.get('[data-skill-cancel]').trigger('click')
+      await openRow(); await openRow()
+      answers[2](newer); await flushPromises(); answers[1](opened); await flushPromises()
+      expect(text(wrapper)).toBe('# theirs')
+      await openRow(); await wrapper.get('[data-skill-cancel]').trigger('click')
+      answers[3](opened); await flushPromises()
+      expect(wrapper.find('[data-skill-form]').exists()).toBe(false)
+    })
+    it('asks before another skill replaces typed text, and not without any', async () => {
+      const wrapper = await edit(), question = () => wrapper.find('[data-skill-discard-question]')
+      const openRow = async () => { await wrapper.get('[data-skill-edit]').trigger('click'); await flushPromises() }
+      await openRow()
+      expect([question().exists(), text(wrapper), wrapper.get('[data-skill-save]').element.disabled]).toEqual([true, '# mine', true])
+      await wrapper.get('[data-skill-keep-editing]').trigger('click')
+      expect([question().exists(), text(wrapper), wrapper.get('[data-skill-save]').element.disabled]).toEqual([false, '# mine', false])
+      await openRow()
+      await wrapper.get('[data-skill-discard]').trigger('click')
+      expect([question().exists(), text(wrapper)]).toEqual([false, '# theirs'])
+      await openRow()
+      expect(question().exists()).toBe(false)
+      // Text of a deleted skill is nowhere else, also when nobody changed it.
+      mocks.api.updateSkill.mockReset().mockRejectedValue(missing())
+      await save(wrapper); await wrapper.get('[data-skill-as-new]').trigger('click')
+      await openRow()
+      expect(question().exists()).toBe(true)
+    })
+    it('keeps the focus in the form when a notice comes and goes', async () => {
+      const host = document.body.appendChild(document.createElement('div'))
+      const focused = () => document.activeElement.getAttributeNames().find(name => name.startsWith('data-skill-'))
+      const click = async (wrapper, name) => { const button = wrapper.get(`[${name}]`); button.element.focus(); await button.trigger('click'); await flushPromises() }
+      for (const [refused, notice, choice, then] of [[changed(), 'data-skill-conflict', 'data-skill-keep', 'data-skill-content'], [changed(), 'data-skill-conflict', 'data-skill-take', 'data-skill-content'],
+        [missing(), 'data-skill-gone', 'data-skill-as-new', 'data-skill-name'], [null, 'data-skill-discard-question', 'data-skill-keep-editing', 'data-skill-content'], [null, 'data-skill-discard-question', 'data-skill-discard', 'data-skill-content']]) {
+        mocks.api.updateSkill.mockReset().mockRejectedValue(refused)
+        const wrapper = await edit(host)
+        await click(wrapper, refused ? 'data-skill-save' : 'data-skill-edit')
+        expect(focused()).toBe(notice)
+        await click(wrapper, choice)
+        expect([choice, focused()]).toEqual([choice, then])
+        wrapper.unmount()
+      }
+      host.remove()
     })
     it('says that a skill is gone when a version is restored', async () => {
       mocks.api.skillVersions.mockResolvedValue([{ version: 1, createdBy: 'me', comment: '', createdAt: '2026-07-01T10:00:00Z' }])
