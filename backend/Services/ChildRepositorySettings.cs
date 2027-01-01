@@ -13,9 +13,10 @@ public static class ChildRepositorySettings
     public static (bool? Value, string? Reason) Decide(bool? parentValue, IEnumerable<RepoRef> parentRepos, IEnumerable<RepoRef> repos,
         bool? asked, IReadOnlyDictionary<string, bool> choices)
     {
-        if (asked == false) return (false, null);
+        // First, so that the agent is told even when it asked for the same.
         if (parentValue == false)
             return (false, "The repository's own agent settings are left out, because the session that started this one leaves them out.");
+        if (asked == false) return (false, null);
         var known = parentRepos.Select(repo => RepositorySettingsChoices.Key(repo.Url)).Where(key => key.Length > 0).ToHashSet();
         // An address without a name cannot be compared, so nobody can have allowed it. It may also hold a credential.
         var missing = repos.Select(repo => RepositorySettingsChoices.Key(repo.Url))

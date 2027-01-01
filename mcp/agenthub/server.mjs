@@ -49,6 +49,8 @@ const createSchema = z.object({
     // 16 to match the backend's own cap. The old 32 was the only limit anywhere and did not
     // apply to the REST API, so it described nothing the server actually enforced.
   })).max(16).optional(),
+  // Left out of the schema it would be dropped before the hub sees it, and a "false" would start them after all.
+  repositorySettings: z.boolean().optional(),
   projectId: z.string().max(128).optional(),
   parentSessionId: z.string().max(128).optional(),
   schedule: z.string().max(128).optional(),
@@ -96,7 +98,10 @@ register('session_create', {
     + 'secretIds (comma-separated, "none" for none) the stored secrets it gets as variables or files; '
     + 'secret_conflict means two of them share a name and delivery, and one session can hold only one. '
     + 'accountFailover "off" keeps the session on its account when that hits a usage limit; the '
-    + 'default "auto" moves it to another available one.',
+    + 'default "auto" moves it to another available one. '
+    + 'repositorySettings false starts without the MCP servers, hooks, plugins and skills the repository brings; AGENTS.md and '
+    + 'CLAUDE.md are always read. With parentSessionId they start only if the parent has them, and for a repository the parent does '
+    + 'not have only if the owner allowed them for it; repositorySettingsReason in the response says why not.',
   inputSchema: createSchema
 }, async (body) => text(sanitizeSession(await client.create(withCredentialSelection(withExpiry(body))))));
 
