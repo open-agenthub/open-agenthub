@@ -167,8 +167,11 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
         // server, and with the files of the parallel suite one took longer than the command's 30 s.
         var role = "pool_peak_" + Guid.NewGuid().ToString("N")[..12];
         await using var admin = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString);
+        // By name: a connection string without a database means the one called like its user.
+        await using var current = admin.CreateCommand("SELECT current_database()");
+        var database = (string)(await current.ExecuteScalarAsync())!;
+        var configuration = Config(new NpgsqlConnectionStringBuilder(baseConnectionString) { Username = role, Password = role, Database = database }.ConnectionString);
         await using (var create = admin.CreateCommand($"CREATE ROLE {role} LOGIN PASSWORD '{role}'")) await create.ExecuteNonQueryAsync();
-        var configuration = Config(new NpgsqlConnectionStringBuilder(baseConnectionString) { Username = role, Password = role }.ConnectionString);
         try
         {
             var locks = new PostgresBrowserSessionLock(configuration);
