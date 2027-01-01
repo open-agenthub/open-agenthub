@@ -320,7 +320,7 @@ public sealed class SlackSocketModeService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(user.Owner, new CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(user.Owner, rest, ct)),
                 Mode = SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()

@@ -304,7 +304,7 @@ public sealed class SignalReceiveService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(user.Owner, new Models.CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(user.Owner, rest, ct)),
                 Mode = Models.SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()
