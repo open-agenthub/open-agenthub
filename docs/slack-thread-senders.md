@@ -2,9 +2,8 @@
 
 A session's Slack thread is not always a DM. With a channel override, the instance fallback
 channel (`Ee:Slack:Channel`) or `!new` typed in a channel, the thread lives where every member of
-the channel can post in it and press its buttons. Since #436 the hub accepts thread replies,
-`!status` and permission-button clicks only from the session's owner, or a Collaborator of a
-shared session. Everyone else is refused without their input reaching the session.
+the channel can post in it and press its buttons. The owner and Collaborators can reply
+and use `!status` (#436). Only the owner can answer permission requests (#1008).
 
 ## Identity: the same email mapping as `!new`
 
@@ -36,11 +35,20 @@ thread's.
 
 `!status` is gated too: it shows the pending tool, which is the owner's information.
 
-Button clicks carry only the permission request id. The hub reads the request (session, owner)
-and checks the clicker before resolving it, and before the "Already decided" rewrite: a refused
-click changes nothing about the owner's prompt.
+## Command and network approvals (#1008)
 
-## Refusing
+Slack follows the web app. After matching the prompt, the hub compares the verified
+account with the permission request's owner before recording a decision or editing a
+message. A Collaborator who presses a button gets a private explanation on each click.
+The buttons stay available to the owner, even when the thread is in a channel.
+
+Giving every terminal writer approval rights would also let them change the owner's
+rules for the rest of the run with **Allow (don't ask again)**. A per-session switch
+would introduce another permission to track on every share. Teams that want joint
+approval are better served by an explicit co-owner role, proposed in #832. This
+decision leaves ordinary questions, decisions and typing in the terminal unchanged.
+
+## Refusing other senders
 
 A refused sender gets one `chat.postEphemeral` notice — visible to them only — per session (or,
 for an unknown Slack user, once in total, with a hint how the mapping works). It never quotes
