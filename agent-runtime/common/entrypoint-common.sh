@@ -79,6 +79,10 @@ fi
 # own user.name/user.email above, so for a remote on that host the token's identity wins.
 node "$RUNTIME/common/git-identity.js" /secrets/gitcreds/authors || echo "[entrypoint] WARN: git author setup failed"
 
+# The agent settings a repository brings (docs/project-agent-settings.md). Before anything reads the
+# repository. Not guarded: a session that should run without them must not start with them.
+node "$RUNTIME/common/project-settings.js" "${AGENTHUB_STATE_DIR#.}"
+
 export AGENTHUB_STATE_RESTORED=0
 if [ "${AGENTHUB_RESUME:-0}" = "1" ] && [ -n "${AGENTHUB_STATE_GET_URL:-}" ]; then
   echo "[entrypoint] Downloading session state from S3 …"

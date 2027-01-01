@@ -1,0 +1,50 @@
+# A repository's own agent settings: used or left out
+
+A repository can bring settings for the agent: MCP servers, hooks, plugins, skills. With `AGENTHUB_PROJECT_SETTINGS=0` a session
+starts without them. Anything else, also no value, means they are used as before, so a session from before this
+setting does not change. The choice in the web app and the API follow in a second step (#1028).
+
+Instructions stay: `AGENTS.md`, `CLAUDE.md` in every folder, and the rules in `.claude/rules` and `.cursor/rules`.
+
+| Agent | Left out, at any depth, as a file, a folder or a link |
+|---|---|
+| Claude Code | `.mcp.json` and everything in `.claude` except `CLAUDE.md`, `AGENTS.md` and `rules` |
+| Codex | `.codex` |
+| Cursor | `.cursor/hooks.json`, `.cursor/mcp.json`, `.cursor/cli.json`, `.claude/settings.json`, `.claude/settings.local.json` |
+| OpenCode | `opencode.json`, `opencode.jsonc`, `.opencode` |
+| OpenClaw | Nothing. It loads none of them. Variables of a `.env` file in the start folder still reach the agent's commands |
+
+Skills outside these folders, for example `.agents/skills`, and the ones OpenCode finds in `.claude/skills` stay. They are
+text the model can read, and it can read the repository anyway.
+
+## How
+
+`common/project-settings.js` runs at every start, before anything reads the repository. It uses `git sparse-checkout`: the files
+stay in the repository and in its index, and Git does not write them into the folder. They stay away after a pull, a branch
+switch, a reset, a stash and in a new worktree. `git status` is clean and a commit keeps them. If it fails, the session does
+not start, because it would otherwise start with the settings.
+
+A repository that already uses sparse-checkout keeps its selection, and gets its own settings back when the agent settings are
+allowed again. The state before is kept in `.git/agenthub-sparse-checkout.json`.
+
+The agent is told which files are missing. Otherwise it takes them for deleted, and `git add` refuses a file outside the
+selection with a message about "sparse-checkout".
+
+## Limits
+
+- It is not isolation. The agent reads and runs the repository's code and can undo this with one command.
+- A settings file that the agent or a person writes into the folder during the session is used like any other.
+- A hidden file with local changes stays in place, and Git writes a hidden file when a merge has a conflict in it. Nothing is
+  overwritten. The log and the note to the agent name the file, and it is left out again at the first start without changes.
+- Submodules, and repositories that are cloned later by hand.
+
+## Rejected
+
+- **The CLIs' own switches.** Claude Code's `--setting-sources user` also drops an `AGENTS.md` that stands alone. Codex without trust
+  asks a question in the terminal and then drops `AGENTS.md`. OpenCode's `OPENCODE_DISABLE_PROJECT_CONFIG` is not complete for this purpose.
+  Cursor has none that we found.
+- **Deleting or editing the files.** The agent could commit that.
+- **A list of kinds to hide in `.claude`.** A later version can add one, so everything is hidden except the instructions.
+
+Checked with Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.18.35 and OpenClaw 2026.7.1-2 through the real entrypoints, Cursor
+2026.12.29 up to its start, and Git 2.39.5. 100,000 files took 0.2 to 0.3 seconds. Repeat it when a CLI is updated.

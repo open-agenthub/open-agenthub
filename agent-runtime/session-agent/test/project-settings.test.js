@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { bringBack, leaveOut } = require('../../common/project-settings');
+const { apply, bringBack, leaveOut, projectSettingsText } = require('../../common/project-settings');
 
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' };
@@ -105,4 +105,25 @@ test('reset, stash and a new worktree do not bring the files back', t => {
   const tree = path.join(clone, '../tree');
   assert.ok(has(tree, 'AGENTS.md') && !has(tree, '.codex') && !has(tree, 'sub/.codex'));
   assert.equal(git(tree, 'status', '--short'), '');
+});
+
+test('a start leaves the settings out only when it is told to, and a later one brings them back', t => {
+  const { clone } = repositories(t);
+  const report = path.join(clone, '../report.json');
+  const start = value => apply('codex', { AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value }, report);
+  start(undefined);
+  assert.ok(has(clone, '.codex/config.toml') && !fs.existsSync(report));
+  assert.equal(projectSettingsText(report), '');
+  start('0');
+  assert.ok(!has(clone, '.codex'));
+  assert.match(projectSettingsText(report), /left out .*: \.codex\/config\.toml, sub\/\.codex\/config\.toml\. They are in Git/);
+  start('1');
+  assert.ok(has(clone, '.codex/config.toml') && !fs.existsSync(report));
+});
+
+test('a session with several repositories leaves the settings of each out', t => {
+  const { clone } = repositories(t);
+  const workdir = path.dirname(clone);
+  assert.deepEqual(apply('codex', { AGENTHUB_WORKDIR: workdir, AGENTHUB_PROJECT_SETTINGS: '0' }, path.join(workdir, 'report.json')).leftOut.sort(),
+    ['clone/.codex/config.toml', 'clone/sub/.codex/config.toml', 'origin/.codex/config.toml', 'origin/sub/.codex/config.toml']);
 });

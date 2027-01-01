@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { plain } = require('./mcp-entries');
 
 /**
  * Leaves a repository's own agent settings out of a session, or brings them back (#1028).
@@ -96,4 +97,53 @@ function coneDirectories(text) {
   return lines.filter(line => line.startsWith('/') && line.endsWith('/') && !parents.has(line)).map(line => line.slice(1, -1)).join('\n') + '\n';
 }
 
-module.exports = { SETTINGS, bringBack, coneDirectories, covered, leaveOut };
+/** The repository the session starts in, or with several of them those in its folder. */
+function repositoriesOf(workdir) {
+  try { return [git(workdir, ['rev-parse', '--show-toplevel']).trim()]; } catch {}
+  let entries = [];
+  try { entries = fs.readdirSync(workdir, { withFileTypes: true }); } catch {}
+  return entries.filter(entry => entry.isDirectory() && exists(path.join(workdir, entry.name, '.git'))).map(entry => path.join(workdir, entry.name));
+}
+
+const REPORT = '/tmp/agenthub-project-settings.json';
+
+/** One start of a session: leaves the settings out, or brings back what an earlier start left out. */
+function apply(agent, env = process.env, report = REPORT) {
+  const workdir = env.AGENTHUB_WORKDIR || '/workspace';
+  const result = { leftOut: [], present: [] };
+  for (const dir of repositoriesOf(workdir)) {
+    if (env.AGENTHUB_PROJECT_SETTINGS !== '0') { bringBack(dir); continue; }
+    const one = leaveOut(dir, agent);
+    for (const key of ['leftOut', 'present']) result[key].push(...one[key].map(file => path.relative(workdir, path.join(dir, file))));
+  }
+  fs.rmSync(report, { force: true });
+  if (result.leftOut.length || result.present.length) fs.writeFileSync(report, JSON.stringify(result), { mode: 0o600, flag: 'wx' });
+  return result;
+}
+
+const MAX_NAMES = 10;
+function names(files) {
+  const list = files.filter(file => typeof file === 'string').map(file => plain(file, 120));
+  return list.slice(0, MAX_NAMES).join(', ') + (list.length > MAX_NAMES ? ` and ${list.length - MAX_NAMES} more` : '');
+}
+
+/** What the agent is told, or ''. Without it the agent takes the missing files for deleted ones. */
+function projectSettingsText(report = REPORT) {
+  let result;
+  try { result = JSON.parse(fs.readFileSync(report, 'utf8')); } catch { return ''; }
+  const { leftOut = [], present = [] } = result;
+  return [
+    ...(leftOut.length ? ['The session owner left out the agent settings that the repository brings: ' + names(leftOut) + '. They are in Git '
+      + '(`git show HEAD:<file>`) but not in the folder. Do not create or restore them; if the task needs one, tell the user to allow the '
+      + 'repository\'s agent settings for this session.'] : []),
+    ...(present.length ? ['Still in the folder because of local changes or a merge conflict: ' + names(present) + '.'] : [])
+  ].join('\n');
+}
+
+if (require.main === module) {
+  const { leftOut, present } = apply(process.argv[2]);
+  if (leftOut.length) console.log('[entrypoint] Repository agent settings left out: ' + names(leftOut));
+  if (present.length) console.log('[entrypoint] WARN: repository agent settings with local changes stay in place: ' + names(present));
+}
+
+module.exports = { apply, projectSettingsText, repositoriesOf, SETTINGS, bringBack, coneDirectories, covered, leaveOut };
