@@ -174,3 +174,22 @@ it.each([[false, null], [true, 'shared']])('leaves download controls out for vie
   expect(wrapper.find('[data-save-download]').exists()).toBe(false)
   wrapper.unmount()
 })
+
+it('identifies earlier failures and displays the effective file limit', async () => {
+  api.browserDownloads.mockResolvedValueOnce([
+    { transferId: 'limit', state: 'failed', reason: 'too_large', name: 'invoice.zip', limitBytes: 12345 },
+    { transferId: 'generated', state: 'failed', reason: 'page_generated_file' }
+  ])
+  const wrapper = mount(SessionWorkspace, {
+    props: { session: { id: 's1', browser: { phase: 'Stopped' } } },
+    slots: { default: DownloadLines }
+  })
+  await flushPromises()
+  expect(wrapper.get('summary').text()).toBe('1 earlier download, not saved')
+  expect(wrapper.text()).toContain('invoice.zip was not saved')
+  expect(wrapper.text()).toContain('12345 B limit for Files')
+  expect(wrapper.text()).toContain('This page creates the file itself.')
+  expect(wrapper.findAll('[data-download] svg.failed')).toHaveLength(2)
+  expect(wrapper.find('[data-download] button').exists()).toBe(false)
+  wrapper.unmount()
+})

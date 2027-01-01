@@ -121,7 +121,7 @@ register('browser_download_status', {
     }
     if (item.reason === 'page_generated_file')
       return { ...item, message: 'The page builds this file itself. This is not supported yet.' };
-    if (!['armed', 'saving'].includes(item.state) || attempt >= 5) return item;
+    if (!['armed', 'receiving', 'saving'].includes(item.state) || attempt >= 5) return item;
     await new Promise(resolve => setTimeout(resolve, 400));
   }
 });

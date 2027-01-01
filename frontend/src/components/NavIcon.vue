@@ -21,6 +21,7 @@ const PATHS = {
   files: 'M4 2h6l4 4v10H4zM10 2v4h4',
   changes: 'M5 3v6M2 6h6M10 13h6M13 3 5 15',
   terminal: 'm3 5 4 4-4 4M9 13h6',
+  warning: 'M9 2 17 16H1ZM9 7v3.5M9 13.5v.1',
   download: 'M9 2v9m-4-4 4 4 4-4M3 11v4h12v-4',
   pause: 'M6 4v10M12 4v10',
   play: 'M6 3.500v11l8-5.500z',

@@ -29,7 +29,7 @@ public class BrowserDownloadTests
         BrowserDownloads Hub() => new(db.Configuration, new SessionAccessService(db.Shares, new FakeEnterpriseLicense(true)),
             new SessionFileService(registry, artifacts, DispatchProxy.Create<IAgentFileClient, Unused>(),
                 DispatchProxy.Create<ISessionService, Unused>(), new SessionFileOptions()),
-            artifacts, DispatchProxy.Create<IBrowserRuntimeClient, Unused>());
+            artifacts, DispatchProxy.Create<IBrowserRuntimeClient, Unused>(), new SessionFileOptions { MaxImageBytes = 12345 });
         var first = Hub();
         var second = Hub();
         async Task<string> Arm(string who) => (await first.BeginAsync(session, "lease", who, who != "alice", default))!;
@@ -39,10 +39,19 @@ public class BrowserDownloadTests
         async Task<BrowserDownload> Status(string id) =>
             Assert.Single(await second.RecentAsync(session, null, id, default));
 
+        var large = await Arm("alice");
+        await first.StartedAsync(session, "lease", large, new("photo.png", 0, "https://example.com", 0), default);
+        Assert.Equal("receiving", (await Status(large)).State);
+        await second.FailAsync(session, "lease", large, "too_large", default);
+        var rejected = await Status(large);
+        Assert.Equal(12345L, rejected.LimitBytes);
+        Assert.Equal("photo.png", rejected.Name);
+        Assert.Equal("too_large", rejected.Reason);
+
         var one = await Arm("bob");
         Assert.Equal("armed", (await Status(one)).State);
         Assert.False(await Send(second, one, "old"));
-        Assert.Single((await Task.WhenAll(Send(first, one), Send(second, one))).Where(saved => saved));
+        Assert.Single(await Task.WhenAll(Send(first, one), Send(second, one)), saved => saved);
         var stored = await Status(one);
         Assert.Equal("complete", stored.State);
         Assert.Equal(1, stored.Discarded);

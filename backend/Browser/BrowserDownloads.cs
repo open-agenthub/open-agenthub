@@ -9,11 +9,11 @@ namespace AgentHub.Api.Browser;
 
 public sealed record DownloadInfo(string Name, long Size, string Site, int Discarded);
 public sealed record BrowserDownload(string TransferId, DateTime CreatedAt, bool Viewer, string State,
-    string? Reason, string? Site, int Discarded, string? FileId, string? Name, long? Size);
+    string? Reason, string? Site, int Discarded, string? FileId, string? Name, long? Size, long? LimitBytes);
 
 /// <summary>One ticket per click. The browser streams bytes, but only the hub chooses a Files ID.</summary>
 public sealed class BrowserDownloads(IConfiguration configuration, ISessionAccessService access,
-    ISessionFileService files, IArtifactStore artifacts, IBrowserRuntimeClient runtime)
+    ISessionFileService files, IArtifactStore artifacts, IBrowserRuntimeClient runtime, SessionFileOptions options)
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(configuration);
     public const long Limit = 50L * 1024 * 1024;
@@ -73,11 +73,27 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
         }
     }
 
+    private long Maximum(string name) => Math.Min(Limit, SessionFileValidator.MaximumBytes(options,
+        SessionFileValidator.MimeForName(name), artifacts.IsConfigured ? SessionFileStorageKind.S3 : SessionFileStorageKind.Pod));
+
+    public async Task StartedAsync(SessionRecord session, string lease, string id, DownloadInfo info, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE browser_downloads SET state='receiving',name=@name,site=@site,limit_bytes=@limit
+            WHERE id=@id AND session_id=@session AND owner=@owner AND lease_id=@lease AND state='armed'
+            """);
+        Bind(cmd, session, lease, id);
+        cmd.Parameters.AddWithValue("name", info.Name);
+        cmd.Parameters.AddWithValue("site", info.Site);
+        cmd.Parameters.AddWithValue("limit", Maximum(info.Name));
+        await cmd.ExecuteNonQueryAsync(ct);
+    }
+
     public async Task FailAsync(SessionRecord session, string lease, string id, string reason, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand("""
             UPDATE browser_downloads SET state='failed', reason=@reason WHERE id=@id AND session_id=@session
-              AND owner=@owner AND lease_id=@lease AND state IN ('armed','saving')
+              AND owner=@owner AND lease_id=@lease AND state IN ('armed','receiving','saving')
             """);
         Bind(cmd, session, lease, id);
         cmd.Parameters.AddWithValue("reason", reason);
@@ -90,10 +106,11 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
         await using var cmd = _db.CreateCommand("""
             SELECT d.id,d.created_at,d.viewer,
               CASE WHEN f.state='Ready' THEN 'complete'
+                   WHEN d.state='failed' THEN 'failed'
                    WHEN f.state IN ('Deleted','Expired') THEN 'removed'
-                   WHEN d.state IN ('armed','saving') AND (b.lease_id IS NULL OR d.created_at<now()-interval '4 minutes') THEN 'interrupted'
-                   ELSE d.state END,d.reason,d.site,d.discarded,
-              CASE WHEN f.state='Ready' THEN f.id END, f.name,f.size
+                   WHEN d.state IN ('armed','receiving','saving') AND (b.lease_id IS NULL OR d.created_at<now()-interval '4 minutes') THEN 'interrupted'
+                   ELSE d.state END,CASE WHEN f.state='Ready' THEN NULL ELSE d.reason END,d.site,d.discarded,
+              CASE WHEN f.state='Ready' THEN f.id END, COALESCE(f.name,d.name),f.size,d.limit_bytes
             FROM browser_downloads d LEFT JOIN browser_leases b ON b.lease_id=d.lease_id AND b.phase='Running'
               LEFT JOIN session_files f ON f.id=d.file_id AND f.owner=d.owner AND f.session_id=d.session_id
             WHERE d.session_id=@session AND d.owner=@owner AND (@lease='' OR d.lease_id=@lease)
@@ -106,7 +123,8 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
         string? Text(int i) => reader.IsDBNull(i) ? null : reader.GetString(i);
         while (await reader.ReadAsync(ct))
             rows.Add(new(reader.GetString(0), reader.GetDateTime(1), reader.GetBoolean(2), reader.GetString(3),
-                Text(4), Text(5), reader.GetInt32(6), Text(7), Text(8), reader.IsDBNull(9) ? null : reader.GetInt64(9)));
+                Text(4), Text(5), reader.GetInt32(6), Text(7), Text(8), reader.IsDBNull(9) ? null : reader.GetInt64(9),
+                reader.IsDBNull(10) ? null : reader.GetInt64(10)));
         return rows;
     }
 
@@ -122,13 +140,15 @@ public sealed class BrowserDownloads(IConfiguration configuration, ISessionAcces
     {
         // Only one replica may reserve a file, even if a callback is repeated.
         await using var claim = _db.CreateCommand("""
-            UPDATE browser_downloads SET state='saving',site=@site,discarded=@discarded
-            WHERE id=@id AND session_id=@session AND owner=@owner AND lease_id=@lease AND state='armed'
+            UPDATE browser_downloads SET state='saving',site=@site,discarded=@discarded,name=@name,limit_bytes=@limit
+            WHERE id=@id AND session_id=@session AND owner=@owner AND lease_id=@lease AND state IN ('armed','receiving')
               AND created_at>now()-interval '4 minutes' AND EXISTS (
                 SELECT 1 FROM browser_leases WHERE session_id=@session AND lease_id=@lease AND phase='Running')
             RETURNING principal
             """);
         Bind(claim, session, lease, id);
+        claim.Parameters.AddWithValue("name", info.Name);
+        claim.Parameters.AddWithValue("limit", Maximum(info.Name));
         claim.Parameters.AddWithValue("site", info.Site);
         claim.Parameters.AddWithValue("discarded", info.Discarded);
         if (await claim.ExecuteScalarAsync(ct) is not string principal) return false;

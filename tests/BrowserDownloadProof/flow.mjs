@@ -29,7 +29,7 @@ try {
   const portal = createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('content-type', 'text/html')
-      res.end('<a target="_blank" href="/first">Invoice</a><form method="post" action="/slow"><button>Build</button></form>')
+      res.end('<a target="_blank" href="/first">Invoice</a><form method="post" action="/slow"><button>Build</button></form><a href="/export">Large</a>')
     } else if (req.url === '/first' || req.url === '/slow') {
       setTimeout(() => {
         res.setHeader('content-type', 'application/pdf')
@@ -37,6 +37,9 @@ try {
         res.write('%PDF-1.6\n')
         res.end(req.method + '\n%%EOF')
       }, req.url === '/slow' ? 11000 : 0)
+    } else if (req.url === '/export') {
+      res.setHeader('content-disposition', 'attachment; filename="invoice.zip"')
+      res.end(Buffer.alloc(1025))
     } else res.writeHead(404).end()
   })
   portal.listen(0, '127.0.0.1')
@@ -78,8 +81,17 @@ try {
     paths.add(result.localPath)
     console.log(method, 'saved in', Date.now() - start, 'ms')
   }
+  const { ref } = (await call('browser_snapshot')).elements.find(item => item.name === 'Large')
+  const { transferId } = await call('browser_click', { ref, download:true })
+  const failed = await call('browser_download_status', { transferId })
+  assert.equal(failed.state, 'failed')
+  assert.equal(failed.reason, 'file_too_large')
+  assert.equal(failed.name, 'invoice.zip')
+  assert.equal(failed.limitBytes, 1024)
+  assert.ok(!failed.fileId)
+  console.log('The configured 1024-byte limit refused 1025 bytes')
   assert.equal(paths.size, 2)
-  assert.equal((await call('browser_download_status')).downloads.length, 2)
+  assert.equal((await call('browser_download_status')).downloads.length, 3)
 } finally {
   for (const fn of cleanup.reverse()) await fn()
 }

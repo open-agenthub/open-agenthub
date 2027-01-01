@@ -281,7 +281,7 @@ onBeforeUnmount(() => {
   <section data-browser-pane class="browser-pane" :class="[`is-${phase.toLowerCase()}`, { standalone }]" :aria-label="statusLabel">
     <div v-if="!standalone" class="browser-strip">
       <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
-      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
+      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared' : 'The agent’s browser' }}<span v-if="canWrite" class="with-agent"> with the agent</span></span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
       <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
       <span class="strip-gap"></span>
@@ -334,8 +334,16 @@ onBeforeUnmount(() => {
   .browser-strip:has(.save-download) button { padding-inline: 8px; }
   .browser-strip .browser-state.is-notice { white-space: normal; }
 }
+@container (max-width: 820px) {
+  .browser-strip:has(.save-download) .browser-mark .long { display: none; }
+  .browser-strip:has(.save-download) .browser-mark .short { display: inline; }
+}
 @container (max-width: 530px) {
-  .browser-strip:has(.save-download[aria-pressed=true]) .browser-mark { display: none; }
+  .browser-strip:has(.save-download[aria-pressed=true]) { gap: 0 4px; padding-left: 6px; }
+  .browser-strip:has(.save-download[aria-pressed=true]) .with-agent { display: none; }
+}
+@container (max-width: 370px) {
+  .browser-strip:has(.save-download) .with-agent { display: none; }
 }
 @media (pointer: coarse), (max-width: 760px) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

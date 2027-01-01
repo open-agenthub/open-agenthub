@@ -42,7 +42,7 @@ try
     services.AddSingleton(DispatchProxy.Create<IProjectFileAccess, Local>());
     services.AddSingleton(DispatchProxy.Create<IAgentFileClient, Local>());
     services.AddSingleton<ISessionFileRegistry>(files);
-    services.AddSingleton(new SessionFileOptions());
+    services.AddSingleton(new SessionFileOptions { MaxDocumentBytes = 1024 });
     services.AddSingleton<IArtifactStore, Objects>();
     services.AddSingleton<ISessionFileService, SessionFileService>();
     services.AddSingleton<BrowserDownloads>();

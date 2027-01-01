@@ -19,7 +19,9 @@ try {
         await page.evaluate(() => document.fonts.ready)
         if (stage === 'after' && panel === 'viewer') {
           const button = page.locator('[data-save-download]')
+          const markFits = () => page.locator('.browser-mark').evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth)
           await button.waitFor()
+          assert.ok(await markFits(), 'the browser ownership label fits')
           await page.locator('[data-download]').waitFor()
           const controls = await page.locator('.browser-strip button:visible, [data-download] button').evaluateAll(elements =>
             elements.map(el => { const { width, height, bottom } = el.getBoundingClientRect(); return [el.textContent,width,height,bottom] }))
@@ -31,6 +33,7 @@ try {
           assert.equal(await button.evaluate(el => el.matches(':focus-visible')), true)
           await page.keyboard.press('Enter')
           await page.getByRole('button', { name: 'Saving next download · Cancel' }).waitFor()
+          assert.ok(await markFits(), 'the label fits when armed')
           await page.screenshot({path:join(out, ['954',stage,'armed',width,theme].join('-') + '.png')})
           await page.keyboard.press('Space')
           await page.getByRole('button', { name: 'Save next download' }).waitFor()

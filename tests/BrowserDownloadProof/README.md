@@ -39,3 +39,6 @@ An inline PDF in a separate tab and a form POST delayed by 11 seconds both
 use chunked responses. The proof checks the bytes at both returned paths,
 including distinct directories for identical names. It removes its temporary
 schema and files on exit.
+
+The proof sets a 1 KiB document limit. A 1,025-byte export must produce
+`file_too_large` with that exact configured limit and no Files ID.

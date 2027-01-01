@@ -31,7 +31,7 @@ const params = new URLSearchParams(location.search)
 document.documentElement.dataset.theme = params.get('theme') || 'light'
 const rows = [{ state:'complete', name:'invoice-127.pdf', size:36864, site:'https://example.com', fileId:'one', transferId:'first' }]
 if (params.has('errors')) rows.splice(0,1,
-  { transferId:'large', state:'failed', reason:'too_large' },
+  { transferId:'large', state:'failed', reason:'too_large', name:'invoice.zip', limitBytes:52428800 },
   { transferId:'generated', state:'failed', reason:'page_generated_file' })
 window.fetch = async (url, opts = {}) => {
   if (String(url).includes('/secret-requests/history')) return Response.json([{ id:'order', sessionId:'demo',

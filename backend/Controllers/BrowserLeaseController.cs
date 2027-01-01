@@ -11,10 +11,11 @@ namespace AgentHub.Api.Controllers;
 [Route("internal/browser-leases/{leaseId}/state")]
 public sealed class BrowserLeaseController(IBrowserService browsers) : ControllerBase
 {
+    [HttpPost("downloads/{id}/{stage}")]
     [HttpPost("downloads/{id}/fail/{reason}")]
     [HttpPost("downloads/{id}")]
     [RequestSizeLimit(BrowserDownloads.Limit)]
-    public async Task<IActionResult> Download(string leaseId, string id, [FromRoute] string? reason,
+    public async Task<IActionResult> Download(string leaseId, string id, [FromRoute] string? reason, [FromRoute] string? stage,
         [FromServices] BrowserDownloads downloads, CancellationToken ct)
     {
         if (!Request.Headers.TryGetValue("X-Browser-Token", out var token) || token.Count != 1 ||
@@ -33,7 +34,7 @@ public sealed class BrowserLeaseController(IBrowserService browsers) : Controlle
             await downloads.FailAsync(session, leaseId, id, reason, ct);
             return NoContent();
         }
-        if (Request.ContentLength is not (> 0 and <= BrowserDownloads.Limit) ||
+        if (Request.ContentLength is not (>= 0 and <= BrowserDownloads.Limit) ||
             !Request.Headers.TryGetValue("X-Download-Info", out var header) || header.Count != 1 ||
             header[0] is not { Length: > 0 and < 4096 } encoded) return BadRequest();
         DownloadInfo? info;
@@ -42,6 +43,12 @@ public sealed class BrowserLeaseController(IBrowserService browsers) : Controlle
         catch (JsonException) { return BadRequest(); }
         if (info is not { Name.Length: > 0 and <= 255, Site.Length: > 0 and <= 1024, Discarded: >= 0 } ||
             info.Size != Request.ContentLength || info.Name.Any(char.IsControl) || info.Site.Any(char.IsControl)) return BadRequest();
+        if (stage == "started")
+        {
+            await downloads.StartedAsync(session, leaseId, id, info, ct);
+            return NoContent();
+        }
+        if (stage is not null || info.Size == 0) return BadRequest();
         return await downloads.SaveAsync(session, leaseId, id, info, Request.Body, ct) ? NoContent() : Conflict();
     }
 

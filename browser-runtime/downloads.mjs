@@ -146,7 +146,7 @@ export class Download {
         }
       };
       try {
-        if (!this.claim(file.size)) return;
+        if (!this.claim(file)) return;
         // The original response preserves the signed-in request and POST body.
         const { stream } = await this.send('Fetch.takeResponseBodyAsStream', { requestId }, sessionId);
         const handle = await open(join(this.folder, randomUUID()), 'wx+', 0o600);
@@ -169,12 +169,13 @@ export class Download {
       } finally { await release(); }
     } else if (method === 'Browser.downloadWillBegin') {
       const { frameId, guid, suggestedFilename, url } = params;
-      if (!this.clicked || ![...this.targets.values()].includes(frameId) || !/^[a-f0-9-]{36}$/i.test(guid) || !this.claim(0)) {
+      const file = { name: filename(suggestedFilename, 'download'), site: /^https?:/.test(url) ? new URL(url).origin : this.site };
+      if (!this.clicked || ![...this.targets.values()].includes(frameId) || !/^[a-f0-9-]{36}$/i.test(guid) || !this.claim(file)) {
         return this.send('Browser.cancelDownload', { guid });
       }
       this.guid = guid;
       if (/^(blob|data):/.test(url)) return this.abort('page_generated_file');
-      this.file = { name: filename(suggestedFilename, 'download'), site: /^https?:/.test(url) ? new URL(url).origin : this.site };
+      this.file = file;
     } else if (method === 'Browser.downloadProgress' && params.guid === this.guid && this.guid) {
       if (params.totalBytes > this.limit || params.receivedBytes > this.limit) return this.abort('too_large');
       if (params.receivedBytes && !this.started) {
@@ -196,10 +197,11 @@ export class Download {
     }
   }
 
-  claim(size) {
+  claim(file) {
     if (this.claimed) { this.discarded++; return false; }
     this.claimed = true;
-    if (size > this.limit) { this.abort('too_large'); return false; }
+    this.onClaim?.(file);
+    if (file.size > this.limit) { this.abort('too_large'); return false; }
     return true;
   }
 
@@ -282,16 +284,23 @@ export class BrowserDownloads {
       await capture.close();
       if (active === this.active) this.active = undefined;
     };
+    let announced = Promise.resolve();
+    let metadata;
+    capture.onClaim = file => {
+      const mask = this.host.pageText.forOrigin(file.site);
+      const name = this.host.pageText.forOrigin(capture.site)(mask(file.name));
+      metadata = { name, site: mask(file.site, true) };
+      // The final callback is authoritative if this progress notification was lost.
+      announced = this.post(id + '/started', { ...metadata, size: 0, discarded: 0 }).catch(() => {});
+    };
     const failed = error => {
       controller.abort();
-      void this.post(id + '/fail/' + error.message).catch(() => {});
+      void announced.then(() => this.post(id + '/fail/' + error.message)).catch(() => {});
       void cleanup().catch(() => {});
     };
     const save = async (file, stream) => {
-      const mask = this.host.pageText.forOrigin(file.site);
-      const name = this.host.pageText.forOrigin(capture.site)(mask(file.name));
-      const site = mask(file.site, true);
-      await this.post(id, { ...file, name, site }, stream, controller.signal);
+      await announced;
+      await this.post(id, { ...file, ...metadata }, stream, controller.signal);
       // The response handler must release the file descriptor before cleanup.
       setImmediate(() => void cleanup().catch(() => {}));
     };

@@ -413,6 +413,8 @@ public sealed class PostgresSessionStore : ISessionStore
                 created_at timestamptz NOT NULL DEFAULT now(), state text NOT NULL, reason text,
                 site text, file_id text, discarded integer NOT NULL DEFAULT 0
             );
+            ALTER TABLE browser_downloads ADD COLUMN IF NOT EXISTS name text;
+            ALTER TABLE browser_downloads ADD COLUMN IF NOT EXISTS limit_bytes bigint;
             CREATE INDEX IF NOT EXISTS browser_download_history ON browser_downloads(session_id,created_at DESC);
             CREATE OR REPLACE FUNCTION clear_browser_downloads() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN

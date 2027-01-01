@@ -56,3 +56,10 @@ its previews. HTML stays opaque and SVG follows the Files image rules.
 - Saving every unsolicited download would let a background page fill Files.
 - Retrying a click after a failed local copy could duplicate a purchase or
   report. Retrying the Files lookup is sufficient.
+
+A progress callback carries the proposed name and origin once the browser
+recognizes a file. This lets the viewer leave the armed state even when a
+large body is still arriving. The hub records the smaller of the configured
+Files limit for that type and storage backend and the browser ceiling. A
+failure before storage can then explain the applicable limit. A lost
+progress message does not prevent the final stream from claiming the ticket.

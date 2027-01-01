@@ -5,12 +5,13 @@ import { useDownloads } from '../../lib/browser-downloads.js'
 const downloads = useDownloads()
 const rows = computed(() => downloads?.items.value.filter(row => row.state !== 'armed' && row.state !== 'missed'
   && row.reason !== 'cancelled') ?? [])
+const earlierFailed = computed(() => rows.value.slice(1).every(row => ['failed', 'interrupted'].includes(row.state)))
 </script>
 
 <template>
   <section v-if="rows.length" class="downloads" aria-label="Browser downloads">
     <details v-if="rows.length > 1">
-      <summary>{{ rows.length - 1 }} earlier {{ rows.length === 2 ? 'download' : 'downloads' }}</summary>
+      <summary>{{ rows.length - 1 }} earlier {{ rows.length === 2 ? 'download' : 'downloads' }}{{ earlierFailed ? ', not saved' : '' }}</summary>
       <p v-for="row in rows.slice(1).reverse()" :key="row.transferId" data-download>
         <DownloadLine :row="row" />
       </p>
