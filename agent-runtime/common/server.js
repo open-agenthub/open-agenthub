@@ -27,6 +27,8 @@ const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
 const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
+const { isPassingStatus } = require('./hub-wait');
+const { createRequestWatch } = require('./request-watch');
 const { normalizeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
@@ -569,6 +571,12 @@ function createCommonServer(options = {}) {
 
   // Activity is opt-in so older terminal viewers keep receiving only PTY bytes. Control frames
   // are never remembered: replaying an old working state would leave a finished turn spinning.
+  const requestWatch = createRequestWatch({ now, setIntervalImpl, clearIntervalImpl, withdraw: async id => {
+    const response = await fetchImpl(`${callback}/permission/${id}/expire?interrupted=true`, { method: 'POST', redirect: 'error',
+      headers: { ...hubHeaders, 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) });
+    // A refusal stays one; only a hub that is away is asked again.
+    return !isPassingStatus(response.status);
+  } });
   const activityClients = new Set();
   // Older hubs subscribe without a role. Only a positive grant includes command details.
   const detailClients = new WeakSet();
@@ -2518,6 +2526,12 @@ function createCommonServer(options = {}) {
       const exit = body.waiting && Number.isInteger(body.curlExit) && body.curlExit >= 0 && body.curlExit <= 255
         ? ' (curl exit ' + body.curlExit + ')' : '';
       console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's' + exit);
+      return sendJson(response, 200, {});
+    }
+    if (event === 'approval-request') {
+      if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) return fileError(response, 400, 'invalid_event');
+      if (body.done === true) requestWatch.done(body.id);
+      else if (Number.isSafeInteger(body.pid) && body.pid > 1) requestWatch.add(body.id, body.pid);
       return sendJson(response, 200, {});
     }
     // Autonomous runs have approval hooks too, but no interactive turn queue.

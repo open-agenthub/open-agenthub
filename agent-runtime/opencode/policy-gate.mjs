@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import hubWait from '../common/hub-wait.js';
 
-const { hubError, isPassingStatus, waitForHub } = hubWait;
+const { hubError, isPassingStatus, tellAgent, waitForHub } = hubWait;
 
 /**
  * The decision logic behind policy-plugin.mjs, kept apart so it can be tested on its own.
@@ -142,7 +142,14 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   // For as long as the hub may be away. The same POST can be repeated: its nonce lets the hub file it once.
-  const patient = (pathname, options) => waitForHub(() => request(pathname, options), { env, fetchImpl, sleep });
+  const patient = (pathname, options, turn) => waitForHub(() => {
+    if (turn?.over) throw new Error('interrupted');
+    return request(pathname, options);
+  }, { env, fetchImpl, sleep });
+
+  // The turn of each OpenCode session that waits for an answer. OpenCode does not end a waiting plugin when a person
+  // interrupts the turn, it only reports the session as idle (#1095). A sub-agent has a session of its own.
+  const turns = new Map();
 
   function decision(response, allowed) {
     if (!response || typeof response !== 'object' || !allowed.includes(response.decision)) {
@@ -151,8 +158,8 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     return response.decision;
   }
 
-  async function policy(name, input) {
-    return decision(await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }),
+  async function policy(name, input, turn) {
+    return decision(await patient('/agent-policy', { method: 'POST', body: { tool: name, input } }, turn),
       ['allow', 'deny', 'ask']);
   }
 
@@ -162,25 +169,40 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     return (await policy(name, input)) !== 'deny';
   }
 
-  async function askPermission(name, input) {
+  async function askPermission(name, input, turn) {
     const initial = await patient('/permission', {
       method: 'POST', body: { tool: name, input: approvalDescriptor(name), nonce: crypto.randomUUID(), ...resourceServer(name, input) }
-    });
+    }, turn);
     if (typeof initial.decision === 'string') {
       const answer = decision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
       return (answer === 'allow' || answer === 'allowAlways') && await approved(name, input);
     }
     if (typeof initial.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(initial.id)) return false;
 
+    // The session agent takes the request back should the whole CLI end.
+    await tellAgent({ event: 'approval-request', id: initial.id, pid: process.pid }, env, fetchImpl);
+    try {
+      return await waitForDecision(initial.id, name, input, turn);
+    } finally {
+      await tellAgent({ event: 'approval-request', id: initial.id, done: true }, env, fetchImpl);
+    }
+  }
+
+  async function waitForDecision(requestId, name, input, turn) {
     // Someone at the session can take their time; an unattended run that nobody answers should
     // not hold its pod for half an hour. Same windows as Claude's hook and Codex's, respectively.
     const interval = boundedInteger(env.AGENTHUB_APPROVAL_INTERVAL_MS, 2000, 10, 5000);
     const windowMs = isInteractive(env)
       ? boundedInteger(env.AGENTHUB_PERMISSION_POLL_SECONDS, 1740, 1, 1740) * 1000
       : boundedInteger(env.AGENTHUB_APPROVAL_POLLS, 120, 1, 120) * interval;
-    const id = encodeURIComponent(initial.id);
+    const id = encodeURIComponent(requestId);
     for (let waited = 0; waited < windowMs; waited += interval) {
-      await sleep(interval);
+      await Promise.race([sleep(interval), turn.ended]);
+      if (turn.over) {
+        // The call is gone, and so is the use of an answer.
+        await waitForHub(() => request('/permission/' + id + '/expire?interrupted=true', { method: 'POST' }), { env, fetchImpl, sleep }).catch(() => {});
+        return false;
+      }
       let answer;
       try {
         answer = decision(await request('/permission/' + id), ['allow', 'allowAlways', 'deny', 'pending', 'expired']);
@@ -204,15 +226,16 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
   }
 
   /** Resolves when the call may run; throws with the reason the model will see otherwise. */
-  return async function gate(tool, args) {
+  async function gate(tool, args, sessionID = '') {
     if (typeof tool !== 'string' || !tool || tool.length > 256) throw new Error(DENY_REASON);
     if (UNGATED.has(tool)) return;
     const { name, input } = hubTool(tool, args, serverNames);
+    const turn = turnOf(sessionID);
     // Every path without an answer ends in a denial. OpenCode's own rules are set to allow, so
     // there is no prompt behind this one to fall back on — not even in an interactive session.
     let verdict;
     try {
-      verdict = await policy(name, input);
+      verdict = await policy(name, input, turn);
     } catch {
       throw new Error(DENY_REASON + ' The approval service could not be reached.');
     }
@@ -220,10 +243,27 @@ export function createGate({ env = process.env, fetchImpl = globalThis.fetch,
     if (verdict === 'deny') throw new Error(DENY_REASON);
     let ok = false;
     try {
-      ok = await askPermission(name, input);
+      ok = await askPermission(name, input, turn);
     } catch {
       ok = false;
     }
     if (!ok) throw new Error(DENY_REASON + ' The request was not approved.');
+  }
+
+  function turnOf(sessionID) {
+    let turn = turns.get(sessionID);
+    if (!turn) {
+      turn = { over: false };
+      turn.ended = new Promise(resolve => { turn.end = () => { turn.over = true; resolve(); }; });
+      turns.set(sessionID, turn);
+    }
+    return turn;
+  }
+
+  /** No call of this session's turn waits any longer. The next one starts anew. */
+  gate.turnEnded = sessionID => {
+    turns.get(sessionID)?.end();
+    turns.delete(sessionID);
   };
+  return gate;
 }

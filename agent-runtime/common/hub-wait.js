@@ -23,19 +23,22 @@ function retryMs(env = process.env) {
   return Math.min(seconds, MAX_SECONDS) * 1000;
 }
 
-/** Tells the session agent, which writes the pod log. Nothing depends on it. */
-async function reportWait(waiting, seconds, env, fetchImpl) {
+/** Tells the session agent something about an approval. Nothing depends on it. */
+async function tellAgent(body, env = process.env, fetchImpl = fetch) {
   const port = /^\d{1,5}$/.test(env.AGENTHUB_PORT || '') ? env.AGENTHUB_PORT : '7681';
   try {
     await fetchImpl(`http://127.0.0.1:${port}/agenthub/turn`, {
       method: 'POST',
       headers: { 'X-Agent-Token': env.AGENTHUB_CALLBACK_TOKEN || '', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ event: 'permission-retry', waiting, seconds }),
+      body: JSON.stringify(body),
       redirect: 'error',
       signal: AbortSignal.timeout(1000)
     });
   } catch { /* an older session agent, or none */ }
 }
+
+/** For the pod log. */
+const reportWait = (waiting, seconds, env, fetchImpl) => tellAgent({ event: 'permission-retry', waiting, seconds }, env, fetchImpl);
 
 /**
  * Runs `call` until it answers, fails for good, or `retryMs` (and `until`, if given) has passed since
@@ -63,4 +66,4 @@ async function waitForHub(call, { env = process.env, fetchImpl = fetch, sleep = 
   }
 }
 
-module.exports = { hubError, isPassingStatus, waitForHub };
+module.exports = { hubError, isPassingStatus, tellAgent, waitForHub };

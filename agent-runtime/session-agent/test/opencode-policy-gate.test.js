@@ -21,17 +21,18 @@ function withoutNonce({ nonce, ...body }) {
 }
 
 function hub(routes) {
-  const calls = [];
+  const calls = [], told = [];
   const fetchImpl = async (url, init = {}) => {
     const pathname = new URL(url).pathname.replace('/internal/sessions/s1', '');
     const body = init.body ? JSON.parse(init.body) : undefined;
+    if (pathname === '/agenthub/turn') { told.push(body); return { ok: true }; }
     calls.push({ method: init.method, pathname, body });
     const handler = routes[pathname];
     if (!handler) return { ok: false, text: async () => '{}' };
     const value = typeof handler === 'function' ? handler(body) : handler;
     return { ok: true, text: async () => JSON.stringify(value) };
   };
-  return { calls, fetchImpl };
+  return { calls, told, fetchImpl };
 }
 
 async function gate(routes, env = ENV, servers = []) {
@@ -198,4 +199,43 @@ test('an approval request names the server of a resource tool, and of no other t
     { tool: 'list_mcp_resources', input: 'Tool request' },
     { tool: 'mcp__docs__search', input: 'MCP tool request' }
   ]);
+});
+
+test('an interrupted turn takes back its own requests at once, and no others (#1095)', async () => {
+  let number = 0, answer = { decision: 'pending' };
+  const h = hub(new Proxy({}, { get: (_, pathname) => pathname === '/agent-policy' ? { decision: 'ask' }
+    : pathname === '/permission' ? () => ({ id: 'r' + ++number }) : () => answer }));
+  const { createGate } = await gateModule;
+  const run = createGate({ env: { ...ENV, AGENTHUB_MODE: 'interactive' }, fetchImpl: h.fetchImpl, servers: [], sleep: () => new Promise(next => setTimeout(next, 5)) });
+  const wait = async until => { for (let i = 0; i < 1000 && !until(); i++) await new Promise(next => setTimeout(next, 2)); assert.ok(until()); };
+  const main = [run('bash', { command: 'a' }, 'main'), run('bash', { command: 'b' }, 'main')].map(call => assert.rejects(call, /not approved/));
+  const background = run('bash', { command: 'c' }, 'sub-agent');
+  await wait(() => number === 3);
+  run.turnEnded('main');
+  await Promise.all(main);
+  const withdrawn = () => h.calls.filter(c => c.pathname.endsWith('/expire')).map(c => c.pathname);
+  assert.deepEqual(withdrawn().sort(), ['/permission/r1/expire', '/permission/r2/expire']);
+  // The one in the background is still answered, and the next turn of the first session waits like any other.
+  const next = run('bash', { command: 'd' }, 'main');
+  await wait(() => number === 4);
+  answer = { decision: 'allow' };
+  await Promise.all([background, next]);
+  assert.equal(withdrawn().length, 2);
+  assert.deepEqual(h.told.filter(m => m.done).map(m => m.id).sort(), ['r1', 'r2', 'r3', 'r4']);
+  assert.ok(h.told.filter(m => m.pid).every(m => m.pid === process.pid));
+});
+
+test('a call interrupted while the hub is away files no request later', async () => {
+  const { createGate } = await gateModule;
+  const calls = [];
+  let run;
+  const fetchImpl = async url => {
+    const { pathname } = new URL(url);
+    if (pathname === '/agenthub/turn') return { ok: true };
+    calls.push(pathname.replace('/internal/sessions/s1', ''));
+    return { ok: false, status: 503 };
+  };
+  run = createGate({ env: ENV, fetchImpl, servers: [], sleep: async () => { if (calls.length === 2) run.turnEnded('main'); } });
+  await assert.rejects(run('bash', { command: 'a' }, 'main'));
+  assert.deepEqual(calls, ['/agent-policy', '/agent-policy']);
 });

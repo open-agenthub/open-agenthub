@@ -1,0 +1,85 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { createRequestWatch, startOf } = require('../../common/request-watch');
+
+function rig({ hub = () => true } = {}) {
+  const processes = { 10: 'a', 11: 'b' }, withdrawn = [];
+  let time = 0, look = null;
+  const watch = createRequestWatch({ now: () => time, startOfImpl: pid => processes[pid] ?? null, setIntervalImpl: callback => { look = callback; return {}; }, clearIntervalImpl: () => { look = null; },
+    withdraw: async id => { withdrawn.push(id); return hub(withdrawn.length); } });
+  return { processes, withdrawn, watch, look: () => look?.(), watching: () => look !== null, pass: ms => { time += ms; } };
+}
+
+test('a request goes with its own process, and no other one', async () => {
+  const r = rig();
+  assert.ok(r.watch.add('main', 10));
+  assert.ok(r.watch.add('background', 11));
+  await r.look();
+  assert.deepEqual(r.withdrawn, []);
+  delete r.processes[10];
+  await r.look(); await r.look();
+  assert.deepEqual(r.withdrawn, ['main']);
+  assert.ok(r.watching());
+  r.watch.done('background');
+  await r.look();
+  assert.ok(!r.watching());
+  assert.deepEqual(r.withdrawn, ['main']);
+});
+
+test('a process id that is used again is another process', async () => {
+  const r = rig();
+  r.watch.add('one', 10);
+  r.processes[10] = 'later';
+  await r.look();
+  assert.deepEqual(r.withdrawn, ['one']);
+});
+
+test('what ended by itself is left alone, and a process that cannot be seen is not watched', async () => {
+  const r = rig();
+  r.watch.add('one', 10);
+  r.watch.done('one');
+  delete r.processes[10];
+  await r.look();
+  assert.equal(r.watch.add('two', 99), false);
+  assert.deepEqual(r.withdrawn, []);
+  assert.ok(!r.watching());
+});
+
+test('a hub that is away is asked again, for as long as the hub keeps a request itself', async () => {
+  const back = rig({ hub: n => { if (n === 1) throw new Error('away'); return n > 2; } });
+  back.watch.add('one', 10);
+  delete back.processes[10];
+  for (let i = 0; i < 5; i++) await back.look();
+  assert.equal(back.withdrawn.length, 3);
+  const away = rig({ hub: () => false });
+  away.watch.add('one', 10);
+  delete away.processes[10];
+  await away.look();
+  away.pass(36 * 60_000);
+  await away.look();
+  assert.ok(!away.watching());
+});
+
+test('the start of a real process, its end, and one of another user', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'request-watch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // A name that looks like the fields behind it.
+  const program = path.join(dir, 'a) Z 1 (b');
+  fs.copyFileSync('/bin/sleep', program);
+  fs.chmodSync(program, 0o755);
+  const child = spawn(program, ['30']);
+  await new Promise(done => child.once('spawn', done));
+  const start = startOf(child.pid);
+  assert.match(start, /^\d+$/);
+  assert.equal(startOf(child.pid), start);
+  assert.equal(startOf(child.pid, fs, process.getuid() + 1), null);
+  child.kill('SIGKILL');
+  await new Promise(done => child.once('exit', done));
+  assert.equal(startOf(child.pid), null);
+});

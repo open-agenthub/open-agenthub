@@ -791,11 +791,12 @@ public sealed class InternalController : AgentResponseController
     /// hook gets that decision back and can still honor it.
     /// </summary>
     [HttpPost("permission/{reqId}/expire")]
-    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct, [FromQuery] bool answeredInSession = false)
+    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct,
+        [FromQuery] bool answeredInSession = false, [FromQuery] bool interrupted = false)
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : null);
+        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : interrupted ? "interrupted" : null);
         if (resolved is null)
         {
             // Decided already. If it was kept for a repeated call, that call will not come from this hook any more.
