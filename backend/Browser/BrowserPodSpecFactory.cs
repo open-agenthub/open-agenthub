@@ -63,6 +63,7 @@ public static class BrowserPodSpecFactory
         {
             new() { Name = "data", MountPath = "/data" },
             new() { Name = "tmp", MountPath = "/tmp", SubPath = "tmp" },
+            new() { Name = "downloads", MountPath = "/downloads" },
             new() { Name = "shm", MountPath = "/dev/shm" }
         };
         var container = new V1Container
@@ -115,6 +116,7 @@ public static class BrowserPodSpecFactory
         {
             new() { Name = "data", EmptyDir = new V1EmptyDirVolumeSource() },
             new() { Name = "tmp", EmptyDir = new V1EmptyDirVolumeSource() },
+            new() { Name = "downloads", EmptyDir = new V1EmptyDirVolumeSource { Medium = "Memory", SizeLimit = new ResourceQuantity("64Mi") } },
             new() { Name = "shm", EmptyDir = new V1EmptyDirVolumeSource { Medium = "Memory", SizeLimit = new ResourceQuantity("512Mi") } }
         };
         if (!string.IsNullOrWhiteSpace(options.TrustedCaConfigMap))

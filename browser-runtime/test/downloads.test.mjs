@@ -1,3 +1,6 @@
+import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { BrowserPort } from '../browser-process.mjs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -42,6 +45,9 @@ test('a click opens an inline invoice in a new tab', {
   await page.getByText('Invoice').click({ noWaitAfter: true });
   assert.equal((await done.promise).name, 'invoice.pdf');
   assert.deepEqual(Buffer.concat(chunks), pdf);
+  await download.close();
+  const next = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: 5000 });
+  await next.close();
 });
 
 test('one click captures only a file response', {
@@ -65,13 +71,14 @@ test('one click captures only a file response', {
         <a download="file.csv" id="blob">Blob</a>
         <button onclick="window.open('/one')">Popup</button>
         <button onclick="setTimeout(()=>location.href='/one',500)">Slow</button>
-        <a href="/large">Large</a><a href="/one">One</a>
+        <a href="/partial">Partial</a><a href="/large">Large</a><a href="/one">One</a>
         <button onclick="window.open('/one');location.href='/two'">Two</button>
         <script>document.getElementById('blob').href=URL.createObjectURL(new Blob(['hello']))</script>`);
     } else {
       res.setHeader('content-disposition', 'attachment; filename="../invoice.csv"');
       res.setHeader('content-type', 'text/csv');
       res.write(req.method);
+      if (req.url === '/partial') return;
       res.end(req.url === '/large' ? '0123456789'.repeat(100) : ' end');
     }
   });
@@ -88,7 +95,7 @@ test('one click captures only a file response', {
     await navigator.serviceWorker.register('/worker.js');
     await navigator.serviceWorker.ready;
   });
-  async function click(label, startMs = 3000) {
+  async function click(label, startMs = 3000, armed = () => {}) {
     await page.goto(url);
     const download = new Download({ directory: tmpdir(), startMs, limit: 128 });
     const done = Promise.withResolvers();
@@ -98,6 +105,7 @@ test('one click captures only a file response', {
         for await (const chunk of stream) chunks.push(chunk);
         done.resolve({ ...file, text: Buffer.concat(chunks).toString() });
       }, error => done.resolve({ error: error.message }));
+      await armed(download);
       await page.getByText(label, { exact: true }).click({ noWaitAfter: true });
       return await done.promise;
     } finally { await download.close(); }
@@ -112,4 +120,43 @@ test('one click captures only a file response', {
       if (label === 'Post') assert.equal(file.name, 'invoice.csv');
     });
   }
+
+  await t.test('stopping in the middle removes the partial file', async () => {
+    await page.goto(url);
+    const transfer = new Download({ directory: tmpdir() });
+    const result = Promise.withResolvers();
+    await transfer.arm(endpoint, page, () => result.resolve('saved'), error => result.resolve(error.message));
+    await page.getByText('Partial').click({ noWaitAfter: true });
+    for (let i = 0; i < 100 && !(await readdir(transfer.folder)).length; i++)
+      await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal((await readdir(transfer.folder)).length, 1);
+    transfer.abort('interrupted');
+    assert.equal(await result.promise, 'interrupted');
+    await transfer.close();
+    await assert.rejects(access(transfer.folder), { code: 'ENOENT' });
+  });
+  await t.test('a compatibility client changes its download folder', async () => {
+    const folder = await mkdtemp(join(tmpdir(), 'other-'));
+    const port = new BrowserPort(0, Number(new URL(endpoint).port));
+    await port.open();
+    try {
+      const forwarded = 'http://127.0.0.1:' + port.port;
+      const version = await (await fetch(forwarded + '/json/version')).json();
+      const other = new WebSocket(version.webSocketDebuggerUrl);
+      await once(other, 'open');
+      const file = await click('One', 3000, async () => {
+        other.send(JSON.stringify({ id: 1, method: 'Browser.setDownloadBehavior', params: {
+          behavior: 'allow', downloadPath: folder
+        } }));
+        const [reply] = await once(other, 'message', { signal: AbortSignal.timeout(3000) });
+        assert.deepEqual(JSON.parse(reply.data), { id: 1, result: {} });
+      });
+      assert.equal(file.text, 'GET end');
+      assert.deepEqual(await readdir(folder), []);
+      other.close();
+    } finally {
+      await port.close();
+      await rm(folder, { recursive: true, force: true });
+    }
+  });
 });

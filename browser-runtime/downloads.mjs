@@ -47,6 +47,7 @@ export class Download {
     try {
       this.source = (await cdp.send('Target.getTargetInfo')).targetInfo.targetId;
       this.site = new URL(page.url()).origin;
+      if (!/^https?:/.test(this.site)) throw new Error('invalid_browser_url');
     } finally { await cdp.detach(); }
     this.folder = await mkdtemp(join(this.directory, 'click-'));
     const version = await (await fetch(endpoint + '/json/version', { signal: AbortSignal.timeout(3000) })).json();
@@ -124,6 +125,19 @@ export class Download {
       const { requestId, frameId } = params;
       const file = this.clicked && frameId === this.targets.get(sessionId) && documentFile(params);
       if (!file) return this.send('Fetch.continueRequest', { requestId }, sessionId);
+      let released = false;
+      const release = async () => {
+        if (released) return;
+        released = true;
+        await this.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }, sessionId);
+        // A popup whose first document never commits can block later clients
+        // waiting for its initial DOM. Leave any tab that has navigated alone.
+        if (frameId !== this.source) {
+          const info = await this.send('Target.getTargetInfo', { targetId: frameId }).catch(() => null);
+          if (info && !info.targetInfo.url)
+            await this.send('Target.closeTarget', { targetId: frameId }).catch(() => {});
+        }
+      };
       try {
         if (!this.claim(file.size)) return;
         // The original response preserves the signed-in request and POST body.
@@ -142,11 +156,10 @@ export class Download {
             }
             if (eof) break;
           }
+          await release();
           await this.finish(file, handle, size);
         } finally { await handle.close(); }
-      } finally {
-        await this.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }, sessionId);
-      }
+      } finally { await release(); }
     } else if (method === 'Browser.downloadWillBegin') {
       const { frameId, guid, suggestedFilename, url } = params;
       if (!this.clicked || ![...this.targets.values()].includes(frameId) || !/^[a-f0-9-]{36}$/i.test(guid) || !this.claim(0)) {
@@ -201,12 +214,17 @@ export class Download {
     void this.close();
   }
 
-  async close() {
-    if (this.closed) return;
+  close() {
+    return this.closing ??= this.cleanup();
+  }
+
+  async cleanup() {
     this.closed = true;
     clearTimeout(this.timer);
+    const stop = setTimeout(() => this.ws?.close(), 1000);
     if (this.guid && !this.finished) await this.send('Browser.cancelDownload', { guid: this.guid }).catch(() => {});
     await this.send('Browser.setDownloadBehavior', { behavior: 'deny' }).catch(() => {});
+    clearTimeout(stop);
     this.ws?.close();
     if (this.folder) await rm(this.folder, { recursive: true, force: true, maxRetries: 3 });
   }

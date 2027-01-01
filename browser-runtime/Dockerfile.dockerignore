@@ -3,6 +3,7 @@
 !browser-runtime/agenthub-browser.json
 !browser-runtime/entrypoint.sh
 !browser-runtime/supervisor.mjs
+!browser-runtime/downloads.mjs
 !browser-runtime/page-tools.mjs
 !browser-runtime/viewer_auth.py
 !agent-runtime/browser/connection.mjs

@@ -32,8 +32,11 @@ public sealed class BrowserPodSpecFactoryTests
         Assert.False(browser.SecurityContext.AllowPrivilegeEscalation);
         Assert.True(browser.SecurityContext.ReadOnlyRootFilesystem);
         Assert.Contains("ALL", browser.SecurityContext.Capabilities.Drop);
-        Assert.Equal(new[] { "/data", "/dev/shm", "/tmp" },
+        Assert.Equal(new[] { "/data", "/dev/shm", "/downloads", "/tmp" },
             browser.VolumeMounts.Select(m => m.MountPath).Order().ToArray());
+        var staging = pod.Volumes.Single(v => v.Name == "downloads").EmptyDir;
+        Assert.Equal("Memory", staging.Medium);
+        Assert.Equal("64Mi", staging.SizeLimit.ToString());
         Assert.Equal("512Mi", pod.Volumes.Single(v => v.Name == "shm").EmptyDir.SizeLimit.ToString());
     }
 
