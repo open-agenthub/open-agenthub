@@ -61,6 +61,29 @@ public sealed class BrowserController(
     public Task<IActionResult> Status(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
         Ok(caller.Run is null ? await browsers.GetSummaryAsync(id, ct) : await browsers.GetSummaryAsync(lease, ct)), ct);
 
+    [HttpPost("downloads")]
+    [RequestSizeLimit(1024)]
+    public Task<IActionResult> Download(string id, [FromBody] DownloadClick click,
+        [FromServices] BrowserDownloads downloads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (click.ClientId is not { Length: > 0 and <= 64 } || click.Ref is not { Length: > 0 and <= 64 })
+            return BadRequest();
+        if (await TargetAsync(caller, lease, ct) is not { } target) return Conflict();
+        var reply = await downloads.ArmAsync(caller.Session, target.Item1, target.Item2, caller.Session.Owner,
+            click.ClientId, click.Ref, ct);
+        return File(reply, "application/json");
+    }, ct);
+
+    public sealed record DownloadClick(string ClientId, string Ref);
+
+    [HttpGet("downloads")]
+    public Task<IActionResult> Downloads(string id, [FromQuery] string? transferId,
+        [FromServices] BrowserDownloads downloads, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (caller.Run is not null && lease is null) return Conflict();
+        return Ok(new { downloads = await downloads.RecentAsync(caller.Session, lease?.LeaseId, transferId, ct) });
+    }, ct);
+
     [HttpPost("page")]
     [RequestSizeLimit(256 * 1024)]
     public Task<IActionResult> PageTool(string id, [FromBody] JsonElement request,

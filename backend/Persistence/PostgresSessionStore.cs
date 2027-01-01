@@ -406,6 +406,22 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS scheduled_browser BOOLEAN NOT NULL DEFAULT FALSE;
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PostgresSessionStore), ddl, ct);
+        await SchemaScript.ApplyAsync(_db, "BrowserDownloads", """
+            CREATE TABLE IF NOT EXISTS browser_downloads (
+                id text PRIMARY KEY, session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                owner text NOT NULL, lease_id text NOT NULL, principal text NOT NULL, viewer boolean NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(), state text NOT NULL, reason text,
+                site text, file_id text, discarded integer NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS browser_download_history ON browser_downloads(session_id,created_at DESC);
+            CREATE OR REPLACE FUNCTION clear_browser_downloads() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                DELETE FROM browser_downloads WHERE session_id=OLD.id;
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER clear_browser_downloads AFTER UPDATE OF owner ON sessions
+                FOR EACH ROW WHEN (OLD.owner IS DISTINCT FROM NEW.owner) EXECUTE FUNCTION clear_browser_downloads();
+            """, ct);
         await SchemaScript.ApplyAsync(_db, "BrowserUses", """
             CREATE TABLE IF NOT EXISTS browser_uses (
                 session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
