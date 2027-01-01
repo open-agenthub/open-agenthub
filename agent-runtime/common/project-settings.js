@@ -64,6 +64,13 @@ function exactly(file) {
   return '/' + file.replace(/[\\*?[\]]/g, '\\$&').replace(/ $/, '\\ ');
 }
 
+/** The repository's own selection from before the files were left out, or null. */
+function savedState(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  return JSON.parse(text);
+}
+
 /** Files that differ from the index, also those with a merge conflict. */
 function changed(dir) {
   return new Set(git(dir, ['--no-optional-locks', 'diff', '--name-only', '-z', '--no-ext-diff', '--']).split('\0').filter(Boolean));
@@ -73,15 +80,17 @@ function changed(dir) {
 function leaveOut(workdir) {
   const dir = git(workdir, ['rev-parse', '--show-toplevel']).trim();
   const { saved, sparse } = files(dir);
-  if (!fs.existsSync(saved)) {
+  let before = savedState(saved);
+  if (!before) {
     // A repository that already uses sparse-checkout gets its own selection back later. Until then only the
     // instructions it had selected stay: a general pattern for them would add those of other folders.
     const on = setting(dir, 'core.sparseCheckout');
     const selected = on ? new Set(list(git(dir, ['ls-files', '-t', '-z'])).filter(line => line.startsWith('H ')).map(line => line.slice(2))) : null;
-    fs.writeFileSync(saved, JSON.stringify({ on, cone: raw(dir, 'core.sparseCheckoutCone'), patterns: on ? fs.readFileSync(sparse, 'utf8') : '',
-      keep: on ? tracked(dir, KEEP).filter(file => selected.has(file)) : [] }));
+    before = { on, cone: raw(dir, 'core.sparseCheckoutCone'), patterns: on ? fs.readFileSync(sparse, 'utf8') : '',
+      keep: on ? tracked(dir, KEEP).filter(file => selected.has(file)) : [] };
+    // Created, never overwritten: a second state would hold our own patterns as if they were the repository's.
+    fs.writeFileSync(saved, JSON.stringify(before), { flag: 'wx' });
   }
-  const before = JSON.parse(fs.readFileSync(saved, 'utf8'));
   // A file somebody deleted without committing it keeps its place in the selection. Git would otherwise take
   // the deletion for its own and bring the file back later.
   const settings = covered(dir), deleted = new Set(list(git(dir, ['ls-files', '--deleted', '-z'])).filter(file => settings.includes(file)));
@@ -113,8 +122,8 @@ function leftOutFiles(dir) {
 function bringBack(workdir) {
   const dir = git(workdir, ['rev-parse', '--show-toplevel']).trim();
   const { saved } = files(dir);
-  if (!fs.existsSync(saved)) return false;
-  const before = JSON.parse(fs.readFileSync(saved, 'utf8'));
+  const before = savedState(saved);
+  if (!before) return false;
   if (before.on) {
     // The file itself and not a new `set`, which takes directories in cone mode and would have to guess them.
     fs.writeFileSync(files(dir).sparse, before.patterns);

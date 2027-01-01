@@ -293,3 +293,12 @@ test('the hub always gets an answer when the settings are to be left out', t => 
   assert.equal(startReport(env), null);
   for (const value of ['1', undefined]) assert.equal(startReport({ ...env, AGENTHUB_PROJECT_SETTINGS: value }), null);
 });
+
+test('a saved selection that cannot be read stops the start and is not overwritten', t => {
+  const { clone } = repositories(t);
+  write(clone, '.git/agenthub-sparse-checkout.json', '{broken');
+  assert.throws(() => leaveOut(clone), SyntaxError);
+  assert.equal(fs.readFileSync(path.join(clone, '.git/agenthub-sparse-checkout.json'), 'utf8'), '{broken');
+  assert.equal(startScript(clone, '0').status, 1);
+  assert.ok(startScript(clone, '1').started);
+});
