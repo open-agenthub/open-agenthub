@@ -776,6 +776,19 @@ public static class AgentPodSpecFactory
             });
         }
 
+        if (record.StartFiles is { Released: null })
+        {
+            if (record.StartFiles.Expired) throw new InvalidOperationException(StartFiles.TimeoutReason);
+            env.Add(new V1EnvVar { Name = "AGENTHUB_WAIT_FOR_FILES", Value = "1" });
+            // Check the managed runtime even when it is copied into a custom image.
+            initContainers.Insert(0, new V1Container
+            {
+                Name = "check-start-files", Image = runtimeImage, ImagePullPolicy = context.RuntimeImages.PullPolicy,
+                Command = ["/bin/sh", "-c", "test -f /opt/session-agent/common/start-files.js"],
+                SecurityContext = ContainerSecurity()
+            });
+        }
+
         var agent = new V1Container
         {
             Name = "agent", Image = customImage ?? runtimeImage,

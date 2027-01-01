@@ -130,3 +130,79 @@ Rejected: aborting the request, or deleting the session after a late Cancel. The
 may already have done something the person wants to see. Also rejected: sending the request again without being asked.
 A hub from before the key ignores it, and during an update that would start a second session. For the same reason a press
 of the button after "not known" can still start a second one while such a hub answers.
+
+## Files for the first turn
+
+A single interactive or autonomous start with files uses `POST /api/sessions/with-files`.
+The ordered names, media types and sizes participate in the owner's creation key.
+The request has no file contents. A separate route lets a previous hub refuse
+the request before creating anything. The ordinary route and its request hash
+are unchanged. Scheduled runs and webhooks need inputs with a different lifetime.
+
+The manifest lives on the session. A pod with a pending manifest checks the
+managed runtime for the file support module before the entrypoint runs. This
+also covers custom images into which the runtime is copied. The file service
+starts while the provider waits. Sessions without a manifest have neither
+the extra init container nor a callback on their start path.
+
+The owner sends each file to its numbered place. The upload uses the Files
+service for quota, type and content checks, storage and completion. A short
+row lock chooses one upload per place across replicas. The lock is released
+before streaming. Progress renews the reservation, so an interrupted upload
+can be retried after a minute. A late uploader that loses its place deletes
+only its own file. If the commit outcome is unknown the file is retained,
+since deleting it could remove the winning upload. A completed place is visible on the next read.
+A repeated start looks up the same session and the same places.
+
+Once all files arrive, the runtime materializes them before presenting the
+first prompt. An owner may instead confirm a specific revision with files
+missing. Their names are included in the prompt as missing. A replaced pod
+may need a new copy of a local file. A failed read leaves the provider
+waiting. The runtime confirms the revision against its launch ID and session
+token. The same launch may repeat a confirmation if the answer was lost.
+The deadline still applies while the runtime polls. If a repeat
+read finds a file missing, the owner can supply it again or explicitly skip
+it. A temporary maintenance pause suspends polling until the pod is released.
+
+The sweep never treats an absent work report alone as proof that a live
+pod is waiting. The owner might be signing in, or reports might be delayed.
+After the hard limit, a runtime still polling returns its unused release
+for the same revision and launch. The sweep can then collect that pod.
+A missing pod alone cannot establish that delivery failed. The session
+may have finished or the owner may have paused it during sign-in. A release
+without a delivery report gets a fresh 30 minutes on resume.
+
+A start waits 30 minutes from creation. An upload in progress can finish
+after that deadline. The hard limit including delivery is 60 minutes.
+The hub records expiry before removing the pod so a later callback cannot
+start the task and another hub can finish the cleanup.
+
+A confirmation only covers the current launch. The runtime reports prompt
+delivery on terminal launch or after writing to the chat pipe. For a shell
+wrapper it waits for a working report, which can include sign-in activity.
+The hub records this once for the matching launch and callback token.
+
+With saved state and a recorded start, the driver follows its normal resume
+rules. Interactive sessions continue their conversation. Autonomous commands
+still get the original task. Without saved state a fresh conversation needs
+the files again, even if a previous launch already ran. A missing file
+returns the owner to the choice to retry or start without it. Without a
+recorded start, even a pod that restored state prepares the files first.
+If the process takes the prompt and dies before its report reaches the hub,
+a resume can repeat the first task.
+
+The runtime retries a read twice at five-second intervals. A paused start keeps its original deadline. A transfer keeps
+the manifest and the new owner controls it. Copying, conversion and provider
+changes must wait. Auto-delete still applies. Messages between agents stay
+in the inbox, and chat replies must be sent again when the task has started.
+
+Finish updating all hub replicas before starting or resuming tasks with
+attachments, because an older replica can resume a task without its files.
+
+### Alternatives considered
+
+Sending the prompt after a normal start leaves a window where the agent can
+begin work without its inputs. Uploading before creating the session would
+require another storage area, access checks and expiry policy. Checking
+version numbers would exclude images pinned by digest and would accept
+incorrectly labelled images.

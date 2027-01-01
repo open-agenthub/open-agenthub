@@ -820,7 +820,21 @@ function createCommonServer(options = {}) {
   // What the hub is told for the self-deletion (work-report.js). An unattended run is one turn until
   // it exits. Without turn hooks, any output since the last report counts, not only that of the last moment.
   let modelOutput;
+  let fileTurnStarted = false;
+  let firstFileReport = false;
+  let loginWrapper = false;
+  function filePromptDelivered() {
+    if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
+    // All terminal drivers hand over the prompt in argv. A pipe must finish its write first.
+    fileTurnStarted = firstFileReport = true;
+    workReport?.check();
+  }
   function workSample() {
+    if (env.AGENTHUB_WAIT_FOR_FILES === '1' && !fileTurnStarted && !loginWrapper) return { state: 'idle' };
+    if (firstFileReport) {
+      firstFileReport = false;
+      return { state: 'working', mark: 'first-file-turn' };
+    }
     // Some drivers have no transcript projection. Follow output already seen by the work reporter.
     if (driver.modelEvidence === 'activity' && activityLastOutput !== modelOutput) {
       modelOutput = activityLastOutput;
@@ -829,6 +843,7 @@ function createCommonServer(options = {}) {
     const state = mode !== 'interactive' ? (exited ? 'idle' : 'working') : activityState(WORK_REPORT_MS);
     // A CLI's spinner is output as well and would hide a turn that hangs. So output is progress
     // only where nothing better is known.
+    if (loginWrapper && state === 'working') fileTurnStarted = true;
     const better = nextTurn || typeof driver.findTranscript === 'function';
     return { state, mark: turnEvents + '|' + stallProgress + '|' + transcriptMark() + '|' + (better ? '' : activityLastOutput) };
   }
@@ -837,7 +852,7 @@ function createCommonServer(options = {}) {
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
         ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
-      body: JSON.stringify({ state, memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
+      body: JSON.stringify({ state, ...(fileTurnStarted ? { firstTurn: true } : {}), memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
       .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
   function activityFrame(details = false) {
     const source = nextTurn ? 'hooks' : 'output';
@@ -1743,11 +1758,15 @@ function createCommonServer(options = {}) {
     if (!attemptedResume && !promptSent && env.AGENTHUB_PROMPT) {
       promptSent = true;
       outstandingRuntimeTurns += 1;
-      void chat.sendUser(env.AGENTHUB_PROMPT).catch(() => {});
+      void chat.sendUser(env.AGENTHUB_PROMPT).then(filePromptDelivered).catch(() => {
+        if (env.AGENTHUB_WAIT_FOR_FILES === '1') chat.kill();
+      });
     }
   }
 
+  let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
   function startAgent(allowResume) {
+    if (waitingForFiles) return;
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -1791,6 +1810,9 @@ function createCommonServer(options = {}) {
       cwd, env: agentEnv
     });
 
+    // A login wrapper can wait for a person before it runs the command.
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash';
+    if (!loginWrapper) filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {
       try { terminalScreen?.dispose(); } catch {}
@@ -1819,6 +1841,12 @@ function createCommonServer(options = {}) {
     term.onExit(({ exitCode, signal }) => handleAgentExit(exitCode, signal));
     // Subscribers otherwise learn of the new process on the next 500 ms tick.
     publishActivity();
+  }
+
+  function attachmentPath(file) {
+    return typeof driver.terminalAttachmentPath === 'function'
+      ? driver.terminalAttachmentPath(file, { env, home, fs })
+      : file.localPath;
   }
 
   function attachmentDelivery() {
@@ -1946,6 +1974,15 @@ function createCommonServer(options = {}) {
         return;
       }
       if (exited) return;
+      if (waitingForFiles) {
+        if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
+          lastSize = { cols: message.cols, rows: message.rows };
+          signInPrivacy.resize(message.cols, message.rows);
+          return;
+        }
+        safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
+        return;
+      }
       if (runtimeDraining) {
         // Native startup still needs terminal negotiation and geometry. They carry no prompt
         // text; blocking them can leave a correctly reserved target unable to draw its input.
@@ -2318,6 +2355,7 @@ function createCommonServer(options = {}) {
       return;
     }
     const unavailable = reason => sendJson(response, 200, { delivered: 'unavailable', reason });
+    if (waitingForFiles) return unavailable('waiting_for_files');
     if (exited) return unavailable('agent_exited');
 
     // A resumed CLI can be listening before it has drawn a prompt. Reuse the
@@ -3117,9 +3155,7 @@ function createCommonServer(options = {}) {
     const attachments = [];
     try {
       for (const file of records) {
-        const pastePath = typeof driver.terminalAttachmentPath === 'function'
-          ? driver.terminalAttachmentPath(file, { env, home, fs })
-          : file.localPath;
+        const pastePath = attachmentPath(file);
         if (!TERMINAL_PATH.test(pastePath)) return fileError(response, 422, 'attachment_path_unsafe');
         attachments.push({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size, path: pastePath });
       }
@@ -3305,7 +3341,29 @@ function createCommonServer(options = {}) {
   // connect would start empty and the conversation so far would look lost. Seed it from
   // the copy the hub kept before starting the agent, so the history is there for the
   // first client and stays part of what we persist from here on.
-  restoreScrollback(() => catchUpTranscript(() => startAgent(true)));
+  restoreScrollback(() => catchUpTranscript(() => {
+    if (!waitingForFiles) return startAgent(true);
+    void require('./start-files').waitForStartFiles({
+      url: callback + '/start-files', headers: { ...hubHeaders, 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH },
+      fetch: fetchImpl, materializer: attachmentMaterializer, later: setTimeoutImpl,
+      failed: () => handleAgentExit(1),
+      stopped: () => shuttingDown, paused: () => runtimeDraining,
+      format(records, missing) {
+        const text = [
+          missing.length ? '[Files missing at start] ' + JSON.stringify(missing) : '',
+          env.AGENTHUB_PROMPT
+        ].filter(Boolean).join('\n');
+        return records.length ? attachmentPrompt(text, records.map(file => ({
+          ...file, localPath: attachmentPath(file), visualDelivery: attachmentDelivery()
+        }))) : text;
+      },
+      launch(prompt) {
+        env.AGENTHUB_PROMPT = prompt;
+        waitingForFiles = false;
+        startAgent(false);
+      }
+    }).catch(() => handleAgentExit(1));
+  }));
 
   // An idle agent's waiting messages, once the screen has been still long enough to tell.
   if (nextTurn) setIntervalImpl(deliverNextTurnIfIdle, 1_000);

@@ -35,6 +35,34 @@ public sealed class SessionAccessHttpTests
         return app;
     }
 
+    [PostgreSqlFact]
+    public async Task StartFilesRecordOnlyTheCurrentLaunchOverHttp()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var files = Models.StartFiles.New([new("one.txt", "text/plain", 5)], DateTime.UtcNow);
+        await db.Sessions.UpsertAsync(new Persistence.SessionRecord
+        {
+            Owner = "owner", Id = "s", CallbackToken = "callback-s",
+            StartFiles = files with { Confirmed = true, Released = "current" }
+        });
+        await using var app = await StartAsync(db);
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        client.DefaultRequestHeaders.Add("X-Agent-Token", "callback-s");
+        await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "current");
+        var started = false;
+        foreach (var launch in new[] { "retired", "current", "retired" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/internal/sessions/s/agent-state");
+            request.Headers.Add("X-Agent-Launch", launch);
+            request.Content = new StringContent("""{"state":"working","firstTurn":true}""", Encoding.UTF8, "application/json");
+            using var answer = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.NoContent, answer.StatusCode);
+            var row = (await db.Sessions.GetByIdAsync("s"))!;
+            Assert.Equal(launch == "current" || started, row.StartFiles!.Started);
+            started = row.StartFiles.Started;
+        }
+    }
+
     [PostgreSqlTheory]
     [InlineData("""{"current":1.5}""")]
     [InlineData("""{"peak":9223372036854775808}""")]

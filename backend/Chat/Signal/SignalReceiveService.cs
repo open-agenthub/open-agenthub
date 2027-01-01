@@ -375,6 +375,11 @@ public sealed class SignalReceiveService : BackgroundService
         }
 
         var info = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
+        if (info?.WaitingForFiles is not null)
+        {
+            await _signal.SendAsync(e.Sender, "Reply not sent. Wait for the task files to finish uploading, then send it again.", ct);
+            return;
+        }
         if (info?.PodIp is not { Length: > 0 } podIp || info.Phase != "Running")
         {
             await _signal.SendAsync(e.Sender, "⚠️ Session is not running — cannot deliver the reply.", ct);

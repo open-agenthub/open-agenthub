@@ -75,6 +75,7 @@ public sealed class SessionMessageDelivery : ISessionMessageDelivery
         // The callback token lives on the record, not on the public SessionInfo the callers hold.
         var record = await _sessions.GetByIdAsync(target.Id, ct);
         if (record is null) return new MessageDelivery(MessageDeliveryVia.Inbox, "session_not_found");
+        if (record.StartFiles is { Released: null }) return new MessageDelivery(MessageDeliveryVia.Inbox, "waiting_for_files");
         if (record.ProviderSwitchPending && (!released || _providerSwitches is null ||
             !await _providerSwitches.CanConsumeInboxAsync(record.Owner, record.Id, record.ExecutionGeneration, ct)))
             return new MessageDelivery(MessageDeliveryVia.Inbox, "provider_switch_pending");

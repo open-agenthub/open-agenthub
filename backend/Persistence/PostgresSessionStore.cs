@@ -117,6 +117,7 @@ public sealed class SessionRecord
     public bool AutoApprove { get; set; }
     /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
     public bool ScheduledBrowser { get; set; }
+    public StartFiles? StartFiles { get; init; }
     public Dictionary<string, string> RoutineUploadSites { get; set; } = [];
     internal bool UploadSitesEdited { get; set; }
     /// <summary>The mode the session had before it was converted to interactive; null = never
@@ -280,7 +281,8 @@ public interface ISessionStore
     /// <paramref name="callbackToken"/>: a late report from before a handover says nothing about the session. Sets
     /// <c>agent_working_at</c> and the optional memory reading together.
     /// </summary>
-    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null) => Task.CompletedTask;
+    Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false) => Task.CompletedTask;
+    Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct, bool saved = false) => throw new NotSupportedException();
     Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRuntimeMcpProblemsAsync(string id, string callbackToken, string? run, string launch, RuntimeMcpProblem[] problems, CancellationToken ct = default) => Task.CompletedTask;
     Task SetRepositorySettingsReportAsync(string id, string callbackToken, string? run, string launch, RepositorySettingsReport report, CancellationToken ct = default) => Task.CompletedTask;
@@ -674,7 +676,7 @@ public sealed class PostgresSessionStore : ISessionStore
                                   auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids,
                                   resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images,
                                   secret_grant_ids, secret_ceiling, mcp_ceiling,
-                                  model_endpoint_url, model_name, cpu_limit, memory_limit, commit_trailer, scheduled_browser, repository_settings, routine_upload_sites)
+                                  model_endpoint_url, model_name, cpu_limit, memory_limit, commit_trailer, scheduled_browser, repository_settings, routine_upload_sites, start_files)
             SELECT @id, @owner, @title, @description, @mode, @uiMode, @repo, @sched, @zone, @agentSessionId, @agent, @authMode,
                     @openClawApiKeySource, @policy,
                     @status, @qp, @tok, @image, @root, @cpu, @memory,
@@ -682,7 +684,7 @@ public sealed class PostgresSessionStore : ISessionStore
                     @autoDeleteAfter, @autoDeleteFrom, @lastActivity, @convertedFrom, @gitPatIds,
                     @resolvedCredentialId, @accountFailover, @failureReason, @secretIds, @autoUpdateRuntimeImages,
                     @secretGrantIds, @secretCeiling, @mcpCeiling,
-                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer, @browser, @repositorySettings, @uploadSites::jsonb
+                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer, @browser, @repositorySettings, @uploadSites::jsonb, @startFiles::jsonb
             WHERE @project IS NULL OR EXISTS (SELECT 1 FROM entered)
                 OR EXISTS (SELECT 1 FROM sessions WHERE id = @id AND project_id = @project)
             ON CONFLICT (id) DO UPDATE SET
@@ -1072,6 +1074,23 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    public async Task ReopenStartFilesAsync(string owner, string id, CancellationToken ct, bool saved = false)
+    {
+        // Invalidate a late acknowledgement from the retired pod before another launch can read the set.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET model_launch = NULL,
+                start_files = CASE WHEN ($4 AND start_files->>'StartedLaunch' = start_files->>'Released') OR start_files->>'Released' IS NULL THEN start_files
+                    ELSE start_files || jsonb_build_object('Released', NULL, 'Revision', $3::uuid,
+                        'Deadline', clock_timestamp() + interval '30 minutes') END
+            WHERE owner = $1 AND id = $2 AND start_files IS NOT NULL
+            """);
+        cmd.Parameters.AddWithValue(owner);
+        cmd.Parameters.AddWithValue(id);
+        cmd.Parameters.AddWithValue(Guid.NewGuid());
+        cmd.Parameters.AddWithValue(saved);
+        if (await cmd.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("The task changed. Refresh and retry.");
+    }
+
     public async Task BeginModelLaunchAsync(string id, string callbackToken, string launch, CancellationToken ct = default)
     {
         // The callback token survives an ordinary resume. Only the new pod may report its model.
@@ -1119,16 +1138,21 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null)
+    public async Task SetAgentWorkingAsync(string id, string callbackToken, CancellationToken ct = default, AgentMemory? memory = null, string? launch = null, bool firstTurn = false)
     {
         // A report without counters must not make an older reading look fresh.
         await using var cmd = _db.CreateCommand("""
             UPDATE sessions SET agent_working_at=now(),
+                start_files=CASE WHEN @first AND model_launch=@launch AND start_files->>'Released'=@launch
+                    AND start_files->>'Expired' IS DISTINCT FROM 'true'
+                    AND start_files->>'StartedLaunch' IS DISTINCT FROM @launch
+                    THEN start_files || jsonb_build_object('Started', true, 'StartedLaunch', @launch) ELSE start_files END,
                 memory_sample=CASE WHEN model_launch=@launch THEN COALESCE(@sample, memory_sample) ELSE memory_sample END,
                 memory_sample_at=CASE WHEN @sample IS NOT NULL AND model_launch=@launch THEN now() ELSE memory_sample_at END
             WHERE id=@id AND callback_token=@token
             """);
         cmd.Parameters.AddWithValue("launch", NpgsqlTypes.NpgsqlDbType.Text, (object?)launch ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("first", firstTurn);
         cmd.Parameters.AddWithValue("sample", NpgsqlTypes.NpgsqlDbType.Jsonb,
             memory is null ? DBNull.Value : JsonSerializer.Serialize(memory));
         cmd.Parameters.AddWithValue("id", id);
@@ -1206,7 +1230,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -1243,6 +1267,8 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue("root", r.RunAsRoot);
         cmd.Parameters.AddWithValue("autoApprove", r.AutoApprove);
         cmd.Parameters.AddWithValue("browser", r.ScheduledBrowser);
+        cmd.Parameters.AddWithValue("startFiles", NpgsqlTypes.NpgsqlDbType.Text,
+            r.StartFiles is null ? DBNull.Value : JsonSerializer.Serialize(r.StartFiles));
         cmd.Parameters.AddWithValue("uploadSites", JsonSerializer.Serialize(r.RoutineUploadSites));
         cmd.Parameters.AddWithValue("sitesEdited", r.UploadSitesEdited);
         cmd.Parameters.AddWithValue("cpu", r.Cpu);
@@ -1309,6 +1335,7 @@ public sealed class PostgresSessionStore : ISessionStore
         AllowedToolsJson = r.IsDBNull(25) ? null : r.GetString(25),
         UiMode = r.GetString(26),
         McpServerIdsJson = r.IsDBNull(27) ? null : r.GetString(27),
+        StartFiles = r.IsDBNull(70) ? null : JsonSerializer.Deserialize<StartFiles>(r.GetString(70)),
         RoutineUploadSites = JsonSerializer.Deserialize<Dictionary<string, string>>(r.GetString(69))!,
         AutoApprove = r.GetBoolean(28), ScheduledBrowser = r.GetBoolean(63),
         Description = r.IsDBNull(29) ? null : r.GetString(29),

@@ -8,6 +8,36 @@ namespace AgentHub.Api.Tests;
 
 public class AgentPodSpecFactoryTests
 {
+    [Fact]
+    public void StartFilesOnlyGuardTheRequestedPods()
+    {
+        foreach (var agent in Enum.GetValues<AgentKind>())
+        {
+            var request = new CreateSessionRequest { Agent = agent, AuthMode = AgentAuthMode.ApiKey };
+            OpenClawApiKeySource? source = agent == AgentKind.OpenClaw ? OpenClawApiKeySource.OpenAI : null;
+            var ordinary = AgentPodSpecFactory.Build(Record(agent, request.AuthMode, SessionMode.Interactive, source), request, Context());
+            Assert.DoesNotContain(ordinary.InitContainers, c => c.Name == "check-start-files");
+            Assert.DoesNotContain(ordinary.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES");
+            var waiting = Record(agent, request.AuthMode, SessionMode.Interactive, source, files: StartFiles.New(
+                [new("one.txt", "text/plain", 5)], DateTime.UtcNow));
+            var pod = AgentPodSpecFactory.Build(waiting, request, Context());
+            var started = Record(agent, request.AuthMode, SessionMode.Interactive, source,
+                files: waiting.StartFiles! with { Started = true, Released = "old" });
+            var resumed = AgentPodSpecFactory.Build(started, request with { Mode = SessionMode.Autonomous, Prompt = "Run once" }, Context() with { StateGetUrl = "https://example.com/state" });
+            Assert.DoesNotContain(resumed.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES");
+            Assert.Contains(resumed.Containers.Single().Env, e => e.Name == "AGENTHUB_PROMPT" && e.Value == "Run once");
+            Assert.Equal("check-start-files", pod.InitContainers.First().Name);
+            Assert.Contains(pod.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES" && e.Value == "1");
+        }
+        var failure = SessionStartupFailure.FromPod(new V1Pod { Status = new()
+        {
+            InitContainerStatuses = [new() { Name = "check-start-files", Image = "runtime", ImageID = "runtime",
+                State = new() { Terminated = new() { ExitCode = 1 } } }]
+        } }, []);
+        Assert.True(failure!.Terminal);
+        Assert.Contains("too old to start with files", failure.Message);
+    }
+
     [Theory]
     [InlineData(AgentKind.Claude, SessionMode.Interactive, true)]
     [InlineData(AgentKind.Claude, SessionMode.Autonomous, false)]
@@ -1048,8 +1078,9 @@ public class AgentPodSpecFactoryTests
     }
 
     private static SessionRecord Record(AgentKind agent, AgentAuthMode auth, SessionMode mode,
-        OpenClawApiKeySource? openClawApiKeySource = null, bool autoApprove = false) => new()
+        OpenClawApiKeySource? openClawApiKeySource = null, bool autoApprove = false, StartFiles? files = null) => new()
     {
+        StartFiles = files,
         Id = "session-id",
         Owner = "owner",
         Title = "Session",

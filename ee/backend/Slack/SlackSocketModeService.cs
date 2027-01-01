@@ -202,6 +202,12 @@ public sealed class SlackSocketModeService : BackgroundService
             return;
         }
 
+        if (info.WaitingForFiles is not null)
+        {
+            if (sender is not null && await CurrentAsync(ct))
+                await _slack.PostEphemeralAsync(thread.Channel, sender, "Reply not sent. Wait for the task files to finish uploading, then send it again.", threadTs, ct);
+            return;
+        }
         if (_followUps is not null && (ids.Length > 0 || ChatFollowUps.Qualifies(info)))
         {
             if (!ev.TryGetProperty(shared ? "channel_id" : "channel", out var origin) || origin.GetString() != thread.Channel) return;

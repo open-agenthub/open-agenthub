@@ -15,7 +15,7 @@ public class SessionStartWithoutPodTests
 {
     private sealed record Scene(PostgresSharingDatabase Database, ScheduleClusterRig Rig, KubernetesSessionService Service, PostgresSessionExpiryLock Locks) : IAsyncDisposable
     {
-        public static async Task<Scene> StartAsync(string status = "Paused")
+        public static async Task<Scene> StartAsync(string status = "Paused", bool savedState = false)
         {
             var database = await PostgresSharingDatabase.CreateAsync();
             await new PostgresSessionInterruptionStore(database.Configuration).InitializeAsync();
@@ -25,7 +25,7 @@ public class SessionStartWithoutPodTests
             // One object for both, as in a real replica: the service asks it whether the recovery's lock still holds.
             var locks = new PostgresSessionExpiryLock(database.Configuration);
             var service = rig.CreateService(database, new PostgresSessionSecretCopyLock(database.Configuration),
-                startMarker: new PostgresSessionStartMarker(database.Configuration), interruptions: new PostgresSessionInterruptionStore(database.Configuration), lifecycle: locks);
+                startMarker: new PostgresSessionStartMarker(database.Configuration), interruptions: new PostgresSessionInterruptionStore(database.Configuration), lifecycle: locks, savedState: savedState);
             await service.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "sk-test-proof" });
             return new(database, rig, service, locks);
         }
@@ -132,6 +132,247 @@ public class SessionStartWithoutPodTests
     }
 
     // ---- The same creation request more than once (docs/session-creation.md)
+
+    [PostgreSqlFact]
+    public async Task StartFilesUseOneKeyAndOnlyTheCurrentLaunchCanConfirm()
+    {
+        await using var scene = await Scene.StartAsync(savedState: true);
+        var key = Guid.NewGuid();
+        var request = Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] };
+        var first = await scene.Service.CreateSessionOnceAsync("owner", request, key);
+        Assert.Equal(1, first.WaitingForFiles!.Missing);
+        Assert.Equal(first.Id, (await scene.Service.CreateSessionOnceAsync("owner", request, key)).Id);
+        await Assert.ThrowsAsync<SessionCreationRefusedException>(() => scene.Service.CreateSessionOnceAsync("owner", Asked(), key));
+        Assert.Equal(["pod"], scene.Rig.Started);
+        var id = first.Id;
+        var store = scene.Database.Sessions;
+        var token = (await store.GetByIdAsync(id))!.CallbackToken;
+        var a = new StartFileStore(scene.Database.Configuration);
+        var b = new StartFileStore(scene.Database.Configuration);
+        var upload = Guid.NewGuid();
+        var starts = await Task.WhenAll(new[] { a, b }.Select(db =>
+            db.ChangeAsync("owner", id, (s, now) => s.Begin(0, upload, now), default)));
+        var reserved = Assert.Single(starts, s => s is not null)!;
+        var ready = await a.ChangeAsync("owner", id, (s, now) => s.Finish(0, upload, "file", now), default);
+        Assert.True(ready!.Confirmed);
+        await store.BeginModelLaunchAsync(id, token, "new");
+        Task<StartFiles?> Ack(string launch, Guid revision) => b.ChangeAsync("owner", id,
+            (s, now) => s.Acknowledge(revision, launch, null, now), default, token, launch);
+        Assert.Null(await Ack("old", ready.Revision));
+        Assert.Null(await Ack("new", reserved.Revision));
+        Assert.Equal("new", (await Ack("new", ready.Revision))!.Released);
+        Assert.Equal("new", (await Ack("new", ready.Revision))!.Released);
+        Assert.Null((await scene.Service.FindCreatedAsync("owner", key))!.WaitingForFiles);
+
+        // A long sign-in followed by a pause must leave the original task recoverable.
+        await a.ChangeAsync("owner", id, (s, now) => s with { Deadline = now.AddMinutes(-90) }, default);
+        await scene.Service.PauseSessionAsync("owner", id);
+        await scene.Service.ExpireFileStartsAsync(a, default);
+        Assert.Equal("Paused", (await scene.RowAsync(id)).Status);
+        var before = DateTime.UtcNow;
+        var resumed = await scene.Service.ResumeSessionAsync("owner", id);
+        Assert.NotNull(resumed.WaitingForFiles);
+        var again = (await scene.RowAsync(id)).StartFiles!;
+        Assert.True(again.Confirmed);
+        Assert.True(again.Deadline >= before.AddMinutes(29));
+        Assert.Equal("Do it", (await scene.RowAsync(id)).Prompt);
+        Assert.Equal("chart.png", Assert.Single(again.Files).Spec.Name);
+        Assert.Null(again.Released);
+        Assert.Equal("file", Assert.Single(again.Files).Id);
+        Assert.NotEqual(ready.Revision, again.Revision);
+        Assert.Null(await Ack("new", ready.Revision));
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesSurvivePauseAndPreventCopyOrConversion()
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner",
+            Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+        var id = session.Id;
+        await scene.Service.PauseSessionAsync("owner", id);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scene.Service.DuplicateSessionAsync("owner", id, new("copy", null, false)));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scene.Service.ConvertSessionAsync("owner", id, new()));
+        var resumed = await scene.Service.ResumeSessionAsync("owner", id);
+        Assert.Equal(session.WaitingForFiles, resumed.WaitingForFiles);
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesRefuseRestartOnlyModelChangesUnderTheLifecycleLock()
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner", Asked() with
+        {
+            Agent = AgentKind.Claude, Mode = SessionMode.Interactive, UiMode = SessionUiMode.Chat,
+            InitialFiles = [new("chart.png", "image/png", 9)]
+        }, Guid.NewGuid());
+        using var http = new HttpClient();
+        var models = new SessionModelSwitch(TestPods.Live(http), scene.Service, scene.Database.Sessions,
+            scene.Database.Configuration, lifecycle: scene.Locks);
+        var stale = new SessionRecord { Id = session.Id, Owner = "owner", CallbackToken = "unused" };
+        var before = (await scene.RowAsync(session.Id)).ModelName;
+        var error = await Assert.ThrowsAsync<ModelSwitchRefusedException>(() => models.SwitchAsync(stale, "sonnet", default));
+        Assert.Equal("waiting_for_files", error.Code);
+        Assert.Equal(before, (await scene.RowAsync(session.Id)).ModelName);
+    }
+
+    private sealed class ClearedPod : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Assert.Equal("/agenthub/context-clear", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new ContextClearOutcome(true))
+            });
+        }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task StartFilesResumeAccordingToSavedStateEvenWhenHistoryIsEmpty(bool clear, bool saved)
+    {
+        await using var scene = await Scene.StartAsync(savedState: saved);
+        var session = await scene.Service.CreateSessionOnceAsync("owner",
+            Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+        var id = session.Id;
+        var store = scene.Database.Sessions;
+        var token = (await scene.RowAsync(id)).CallbackToken;
+        var db = new StartFileStore(scene.Database.Configuration);
+        await store.BeginModelLaunchAsync(id, token, "current");
+        await db.ChangeAsync("owner", id, (s, _) => s with
+        {
+            Files = [new(s.Files[0].Spec, "deleted")], Confirmed = true, Released = "current"
+        }, default);
+        await store.SetAgentWorkingAsync(id, token, launch: "retired", firstTurn: true);
+        await store.SetAgentWorkingAsync(id, token, launch: "current");
+        Assert.False((await scene.RowAsync(id)).StartFiles!.Started);
+        await store.SetAgentWorkingAsync(id, token, launch: "current", firstTurn: true);
+        Assert.True((await scene.RowAsync(id)).StartFiles!.Started);
+        if (clear)
+        {
+            using var http = new HttpClient(new ClearedPod());
+            var context = new SessionContextClear(TestPods.Live(http), store, scene.Database.Configuration);
+            var outcome = await context.ScheduleAsync(session with
+            {
+                Phase = "Running", PodIp = "127.0.0.1", UiMode = SessionUiMode.Terminal,
+                Agent = AgentKind.Claude, Mode = SessionMode.Interactive
+            }, new("Continue"), default);
+            Assert.True(outcome.Scheduled);
+        }
+        await scene.Service.PauseSessionAsync("owner", id);
+        var resumed = await scene.Service.ResumeSessionAsync("owner", id);
+        Assert.True((await scene.RowAsync(id)).StartFiles!.Started);
+        if (saved) Assert.Null(resumed.WaitingForFiles);
+        else
+        {
+            Assert.NotNull(resumed.WaitingForFiles);
+            var missing = await db.ChangeAsync("owner", id,
+                (s, now) => s.Acknowledge(s.Revision, "replacement", "deleted", now), default);
+            Assert.True(missing!.ReadFailed);
+            Assert.Equal(1, (await scene.Service.GetSessionAsync("owner", id))!.WaitingForFiles!.Missing);
+            var partial = await db.ChangeAsync("owner", id, (s, now) => s.Confirm(missing.Revision, now), default);
+            Assert.Null(Assert.Single(partial!.Files).Id);
+        }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("sign-in")]
+    [InlineData("hub-restarted")]
+    [InlineData("still-waiting")]
+    [InlineData("finished")]
+    public async Task StartFilesProtectLiveReleasesWhenWorkReportsAreMissing(string scenario)
+    {
+        await using var scene = await Scene.StartAsync("Running");
+        var store = scene.Database.Sessions;
+        var db = new StartFileStore(scene.Database.Configuration);
+        var token = (await scene.RowAsync()).CallbackToken;
+        var state = StartFiles.New([new("one.txt", "text/plain", 5)], DateTime.UtcNow.AddHours(-2)) with
+        {
+            Files = [new(new("one.txt", "text/plain", 5), "ready")], Confirmed = true, Released = "launch"
+        };
+        await using var connection = new NpgsqlConnection(scene.Database.Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        await using var seed = new NpgsqlCommand("UPDATE sessions SET start_files=$1::jsonb WHERE id='sid'", connection);
+        seed.Parameters.AddWithValue(System.Text.Json.JsonSerializer.Serialize(state));
+        await seed.ExecuteNonQueryAsync();
+        await store.BeginModelLaunchAsync("sid", token, "launch");
+        scene.Rig.LivePod = scenario != "finished";
+        if (scenario == "finished") await store.UpdateStatusAsync("sid", "Succeeded");
+        Assert.Empty(await db.DueAsync(default));
+        await scene.Service.ExpireFileStartsAsync(db, default);
+        if (scenario == "finished")
+        {
+            Assert.Equal("Succeeded", (await scene.RowAsync()).Status);
+            return;
+        }
+        Assert.False((await scene.RowAsync()).StartFiles!.Expired);
+        Assert.Empty(scene.Rig.Deleted);
+        if (scenario == "hub-restarted")
+            await store.SetAgentWorkingAsync("sid", token, launch: "launch", firstTurn: true);
+        if (scenario == "still-waiting")
+            Assert.NotNull(await db.ChangeAsync("owner", "sid", (s, now) => s.GiveUp(state.Revision, "launch", now),
+                default, token, "launch"));
+        await scene.Service.ExpireFileStartsAsync(db, default);
+        Assert.Equal(scenario == "still-waiting", (await scene.RowAsync()).StartFiles!.Expired);
+        Assert.Equal(scenario == "still-waiting", scene.Rig.Deleted.Contains("pod/session-sid"));
+    }
+
+    private sealed class LoseOnce : ISessionExpiryLock, IAsyncDisposable
+    {
+        private bool _lost;
+        public Task<IAsyncDisposable?> TryAcquireAsync(string sessionId, CancellationToken ct = default) =>
+            Task.FromResult<IAsyncDisposable?>(this);
+        public Task EnsureKeptAsync(string sessionId, CancellationToken ct = default)
+        {
+            if (_lost) return Task.CompletedTask;
+            _lost = true;
+            throw new SessionLockLostException();
+        }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesContinueAfterLostLockAndRetryNextPass()
+    {
+        await using var scene = await Scene.StartAsync();
+        var db = new StartFileStore(scene.Database.Configuration);
+        var service = scene.Rig.CreateService(scene.Database, lifecycle: new LoseOnce());
+        for (var i = 0; i < 2; i++)
+        {
+            var created = await scene.Service.CreateSessionOnceAsync("owner",
+                Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+            await db.ChangeAsync("owner", created.Id, (s, now) => s with { Deadline = now.AddMinutes(-1) }, default);
+        }
+        await service.ExpireFileStartsAsync(db, default);
+        Assert.Single(await db.DueAsync(default));
+        await service.ExpireFileStartsAsync(db, default);
+        Assert.Empty(await db.DueAsync(default));
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesExpireWithoutAViewerAndRefuseALateReply()
+    {
+        await using var scene = await Scene.StartAsync();
+        var created = await scene.Service.CreateSessionOnceAsync("owner",
+            Asked() with { InitialFiles = [new("chart.png", "image/png", 9)] }, Guid.NewGuid());
+        var db = new StartFileStore(scene.Database.Configuration);
+        await db.ChangeAsync("owner", created.Id, (s, now) => s with { Deadline = now.AddMinutes(-1) }, default);
+        await scene.Service.ExpireFileStartsAsync(db, default);
+        Assert.Contains("pod/session-" + created.Id, scene.Rig.Deleted);
+        var row = (await scene.Database.Sessions.GetByIdAsync(created.Id))!;
+        Assert.True(row.StartFiles!.Expired);
+        Assert.Equal("Failed", row.Status);
+        Assert.Equal(StartFiles.TimeoutReason, row.FailureReason);
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            scene.Service.ResumeSessionAsync("owner", created.Id));
+        Assert.Equal(StartFiles.TimeoutReason, failure.Message);
+        Assert.Null(await db.ChangeAsync("owner", created.Id, (s, now) => s.Confirm(s.Revision, now), default));
+    }
 
     private static CreateSessionRequest Asked(string title = "new") =>
         new() { Title = title, Prompt = "Do it", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive };

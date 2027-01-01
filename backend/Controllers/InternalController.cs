@@ -425,7 +425,7 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
-    public record AgentStateBody(string? State, JsonElement? Memory = null);
+    public record AgentStateBody(string? State, JsonElement? Memory = null, bool FirstTurn = false);
 
     // Activity prevents deletion during a turn. An optional counter must never invalidate that signal.
     private static AgentMemory? ReadMemory(JsonElement? element)
@@ -450,7 +450,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (body.State is not ("working" or "waiting" or "idle")) return BadRequest();
-        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, ReadMemory(body.Memory), Request.Headers["X-Agent-Launch"].ToString());
+        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, ReadMemory(body.Memory), Request.Headers["X-Agent-Launch"].ToString(), body.FirstTurn);
         return NoContent();
     }
 

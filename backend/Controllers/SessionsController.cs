@@ -3,6 +3,8 @@ using AgentHub.Api.Agents;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Browser;
 using AgentHub.Api.Models;
+using AgentHub.Api.Files;
+using AgentHub.Api.Storage;
 using AgentHub.Api.Permissions;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -91,6 +93,19 @@ public sealed class SessionsController : ControllerBase
         var browser = _browsers is null ? BrowserSummary.Stopped : await _browsers.GetSummaryAsync(id, ct);
         var schedule = (await _svc.CheckSchedulesAsync([id], ct)).GetValueOrDefault(id);
         return Ok(SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session).WithSchedule(schedule) with { ReportedModel = shared.Session.ReportedModel });
+    }
+
+    // A hub without this route must refuse the start rather than ignore an unknown field.
+    [HttpPost("with-files")]
+    public Task<ActionResult<SessionInfo>> CreateWithFiles([FromBody] CreateWithFiles body,
+        [FromServices] SessionFileOptions limits, [FromServices] IArtifactStore storage, CancellationToken ct,
+        [FromHeader(Name = CreationKeyHeader)] string? creationKey = null)
+    {
+        if (creationKey is null || body.Session.Mode == SessionMode.Scheduled)
+            return Task.FromResult<ActionResult<SessionInfo>>(BadRequest("Starting with files requires a single task and a start key."));
+        var error = StartFiles.Validate(body.Files, limits, storage.IsConfigured ? SessionFileStorageKind.S3 : SessionFileStorageKind.Pod);
+        if (error is not null) return Task.FromResult<ActionResult<SessionInfo>>(BadRequest(error));
+        return Create(body.Session with { InitialFiles = body.Files }, ct, creationKey);
     }
 
     [HttpPost]

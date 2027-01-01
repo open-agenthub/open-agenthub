@@ -22,6 +22,7 @@ public class SessionColumnsPostgresTests
     // These are parsed, so a made-up text would fail for the wrong reason.
     private static readonly Dictionary<string, object> Parsed = new()
     {
+        [nameof(SessionRecord.StartFiles)] = StartFiles.New([new("note.txt", "text/plain", 10)], DateTime.UtcNow),
         [nameof(SessionRecord.RoutineUploadSites)] = new Dictionary<string, string>(),
         [nameof(SessionRecord.RuntimeMcpProblems)] = new RuntimeMcpProblem[] { new("docs", "url") },
         [nameof(SessionRecord.RepositorySettingsReport)] = new RepositorySettingsReport([".mcp.json"], ["b"], ["c"]),
@@ -101,7 +102,7 @@ public class SessionColumnsPostgresTests
 
         async Task SetAsync(string column, object value, bool json)
         {
-            if (value is AgentMemory or RuntimeMcpProblem[] or RepositorySettingsReport or Dictionary<string, string>) value = System.Text.Json.JsonSerializer.Serialize(value);
+            if (value is AgentMemory or RuntimeMcpProblem[] or RepositorySettingsReport or StartFiles or Dictionary<string, string>) value = System.Text.Json.JsonSerializer.Serialize(value);
             if (column == "terminal_approvals") (value, json) = (value is true ? "{\"wait\":\"2999-01-01\"}" : "{}", true);
             await using var update = new NpgsqlCommand($"UPDATE sessions SET \"{column}\" = @value{(json ? "::jsonb" : "")} WHERE id = 's'", connection);
             update.Parameters.AddWithValue("value", value);
@@ -109,7 +110,7 @@ public class SessionColumnsPostgresTests
         }
 
         // A record compares its lists by reference.
-        static object? Plain(object? value) => value is RepositorySettingsReport ? System.Text.Json.JsonSerializer.Serialize(value) : value;
+        static object? Plain(object? value) => value is RepositorySettingsReport or StartFiles ? System.Text.Json.JsonSerializer.Serialize(value) : value;
 
         async Task CheckAsync(string step)
         {
