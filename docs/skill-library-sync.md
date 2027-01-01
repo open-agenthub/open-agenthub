@@ -26,7 +26,7 @@ was sent.
 | Codex 0.160.0 | `$CODEX_HOME/skills`, `~/.agents/skills` (**not** `~/.claude/skills`) | yes, through a file watcher, also when `~/.agents/skills` is a symlink | `~/.agents/skills → ../.claude/skills` |
 | OpenCode 1.18.35 | `~/.claude/skills`, `~/.agents/skills` | **no**: cached per instance (`Skill.state`) until the instance is disposed | the policy plugin disposes it when idle |
 | OpenClaw 2026.7.1-2 | `~/.agents/skills`, `~/.openclaw/skills` (not `~/.claude/skills`) | **no** in `tui --local` / `agent --local` | symlink; takes effect at the next start |
-| Cursor (unpinned) | `~/.cursor/skills`, `~/.agents/skills`; `~/.claude/skills` only with third-party extensibility on | not verified | symlink |
+| Cursor | `~/.cursor/skills`, `~/.agents/skills`; `~/.claude/skills` only with third-party extensibility on | not verified | symlink |
 
 Notes on the rows that are not simply "yes":
 

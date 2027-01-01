@@ -1,8 +1,8 @@
 'use strict';
 
 // Cursor's own model list (#461): `agent models`, "List available models for this account". It
-// needs a valid login and asks the service with it, so the answer is the account's. The CLI is not
-// pinned; its text output ("<id> - <name> (current, default)" under "Available models") is parsed
+// needs a valid login and asks the service with it, so the answer is the account's. Its
+// text output ("<id> - <name> (current, default)" under "Available models") is parsed
 // strictly, and anything else is an error rather than an empty list.
 
 const LINE = /^([A-Za-z0-9][A-Za-z0-9._:/@[\]+=,-]*)(?:\s+-\s+(.*?))?(?:\s+\(([a-z, ]+)\))?$/;

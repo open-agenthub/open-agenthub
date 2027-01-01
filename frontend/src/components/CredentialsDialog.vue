@@ -336,7 +336,7 @@ async function save() {
       <section class="card" data-card="logins">
         <div class="card-head">
           <h4>Provider logins</h4>
-          <p class="card-sub">Captured when you sign in during an Interactive session and reused by later sessions.</p>
+          <p class="card-sub">Your sign-ins from Interactive sessions, and Claude setup tokens. Later sessions reuse them.</p>
         </div>
         <!-- Captured from sessions, never typed in here, and there can be several per provider
              (docs/provider-accounts.md); the pane owns listing, default and removal. -->
