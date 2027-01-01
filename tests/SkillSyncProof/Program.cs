@@ -18,7 +18,8 @@ builder.Services.AddSingleton<ISessionStore>(Stub<ISessionStore>.Make((m, a) => 
     _ => throw new NotSupportedException(m.Name)
 }));
 // The backend's own fallback when S3 is not configured: skills stay in Postgres.
-builder.Services.AddSingleton<IArtifactStore, NullArtifactStore>();
+if (builder.Configuration["S3:Bucket"] == null) builder.Services.AddSingleton<IArtifactStore, NullArtifactStore>();
+else builder.Services.AddSingleton<IArtifactStore, S3ArtifactStore>();
 builder.Services.AddSingleton<IProjectStore, PostgresProjectStore>();
 builder.Services.AddSingleton<ISkillStore, SkillStore>();
 builder.Services.AddDataProtection();

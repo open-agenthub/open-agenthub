@@ -116,6 +116,8 @@ public sealed class SkillStore : ISkillStore
                 PRIMARY KEY (skill_id, version)
             );
 
+            ALTER TABLE skill_versions ADD COLUMN IF NOT EXISTS artifact_id TEXT;
+
             CREATE TABLE IF NOT EXISTS skill_files (
                 skill_id      TEXT NOT NULL,
                 version       INT NOT NULL,
@@ -224,21 +226,14 @@ public sealed class SkillStore : ISkillStore
         string savedBy, string comment, IReadOnlyList<SkillFile>? files, CancellationToken ct,
         SaveSkillRequest? session = null, int? baseVersion = null, bool import = false)
     {
-        // Lock before choosing artifact keys too. A losing writer could otherwise overwrite
-        // the winner's files before the optimistic SQL check, even on a different replica.
-        await using var connection = await _db.OpenConnectionAsync(ct);
-        await using var transaction = await connection.BeginTransactionAsync(ct);
-        await using var head = new NpgsqlCommand($"{SelectBase} WHERE id = @id AND owner = @owner FOR UPDATE", connection);
-        head.Parameters.AddWithValue("id", id);
-        head.Parameters.AddWithValue("owner", owner);
-        var current = (await QueryAsync(head, ct)).SingleOrDefault();
+        var current = (await GetManyAsync([id], ct)).SingleOrDefault(r => r.Owner == owner);
         if (current is null)
         {
             if (session != null) throw SkillConflict.Missing(name);
             throw new KeyNotFoundException();
         }
         var next = current.Version + 1;
-        files ??= await ReadFilesAsync(id, current.Version, ct, connection);
+        files ??= await GetFilesAsync(id, current.Version, ct);
         if (session != null)
         {
             SkillConflict.Check(current, session, null);
@@ -246,32 +241,56 @@ public sealed class SkillStore : ISkillStore
             {
                 for (var v = current.Version; v > 0; v--)
                 {
-                    if (await ReadContentAsync(id, v, ct, connection) != content) continue;
-                    var stored = await ReadFilesAsync(id, v, ct, connection);
+                    if (await GetVersionContentAsync(id, v, ct) != content) continue;
+                    var stored = await GetFilesAsync(id, v, ct);
                     if (stored.OrderBy(f => f.Path, StringComparer.Ordinal).SequenceEqual(files.OrderBy(f => f.Path, StringComparer.Ordinal)))
                         return new SessionSave(current, v);
                 }
             }
             SkillConflict.Check(current, session, baseVersion);
         }
-        var inS3 = await PutContentAsync(id, next, content, ct);
-        var filesInS3 = await PutFilesAsync(id, next, files, ct);
+        // A replica that loses the compare-and-swap must never write the winner's keys.
+        // History is immutable, so checking its head in the UPDATE validates the entire
+        // comparison without keeping a database lock during object storage I/O.
+        var artifactId = $"{id}/{Guid.NewGuid():N}";
+        var inS3 = await _artifacts.TryPutTextAsync(IArtifactStore.SkillVersionKey(artifactId, next), content, ct);
+        var filesInS3 = await PutFilesAsync(artifactId, next, files, ct);
+
+        async Task DiscardAsync()
+        {
+            try
+            {
+                if (inS3)
+                    await _artifacts.DeleteAsync(IArtifactStore.SkillVersionKey(artifactId, next), CancellationToken.None);
+                await DeleteFileObjectsAsync(artifactId, next,
+                    files.Where((_, i) => filesInS3[i]).Select(f => f.Path), CancellationToken.None);
+            }
+            catch (Exception e)
+            {
+                _log.LogWarning(e, "Could not remove unpublished skill files");
+            }
+        }
 
         const string sql = """
-            UPDATE skills
-            SET name = @name, description = @description, content = @content,
-                content_in_s3 = @inS3, version = @version, search_text = @searchText, updated_at = now()
-            WHERE id = @id AND owner = @owner AND version = @prevVersion
-            RETURNING project_id, created_at, updated_at;
-            INSERT INTO skill_versions (skill_id, version, name, description, content, content_in_s3, created_by, comment)
-            SELECT @id, @version, @name, @description, @content, @inS3, @savedBy, @comment
-            WHERE EXISTS (SELECT 1 FROM skills WHERE id = @id AND owner = @owner AND version = @version);
-            INSERT INTO skill_files (skill_id, version, path, content, content_in_s3)
-            SELECT @id, @version, u.path, u.content, u.in_s3
-            FROM unnest(@filePaths, @fileContents, @fileInS3) AS u(path, content, in_s3)
-            WHERE EXISTS (SELECT 1 FROM skills WHERE id = @id AND owner = @owner AND version = @version)
+            WITH saved AS (
+                UPDATE skills
+                SET name = @name, description = @description, content = @content,
+                    content_in_s3 = @inS3, version = @version, search_text = @searchText, updated_at = now()
+                WHERE id = @id AND owner = @owner AND version = @prevVersion
+                RETURNING project_id, created_at, updated_at
+            ), archived AS (
+                INSERT INTO skill_versions (skill_id, version, name, description, content, content_in_s3,
+                                            created_by, comment, artifact_id)
+                SELECT @id, @version, @name, @description, @content, @inS3, @savedBy, @comment, @artifactId FROM saved
+            ), attached AS (
+                INSERT INTO skill_files (skill_id, version, path, content, content_in_s3)
+                SELECT @id, @version, u.path, u.content, u.in_s3
+                FROM saved CROSS JOIN unnest(@filePaths, @fileContents, @fileInS3) AS u(path, content, in_s3)
+            )
+            SELECT * FROM saved
             """;
-        await using var cmd = new NpgsqlCommand(sql, connection);
+        await using var cmd = _db.CreateCommand(sql);
+        cmd.Parameters.AddWithValue("artifactId", artifactId);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("name", name);
@@ -287,42 +306,71 @@ public sealed class SkillStore : ISkillStore
         try
         {
             await using var reader = await cmd.ExecuteReaderAsync(ct);
-            if (!await reader.ReadAsync(ct)) throw new KeyNotFoundException();
+            if (!await reader.ReadAsync(ct))
+            {
+                await reader.DisposeAsync();
+                await DiscardAsync();
+                var latest = (await GetManyAsync([id], ct)).SingleOrDefault(r => r.Owner == owner);
+                if (session != null)
+                {
+                    if (latest == null) throw SkillConflict.Missing(name);
+                    SkillConflict.Check(latest, session, current.Version);
+                }
+                if (latest == null) throw new KeyNotFoundException();
+                throw new ArgumentException("The skill changed concurrently — retry the save.");
+            }
             var saved = new SkillRecord
             {
                 Id = id, Owner = owner, Name = name, Description = description, ContentInS3 = inS3,
                 ProjectId = reader.IsDBNull(0) ? null : reader.GetString(0),
                 Version = next, CreatedAt = reader.GetDateTime(1), UpdatedAt = reader.GetDateTime(2)
             };
-            await reader.DisposeAsync();
-            await transaction.CommitAsync(ct);
             return new SessionSave(saved);
         }
         catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.UniqueViolation)
         {
+            await DiscardAsync();
             throw new ArgumentException("A skill with this name already exists in this scope.");
         }
     }
 
     public async Task DeleteAsync(string owner, string id, CancellationToken ct = default)
     {
-        var versions = (await ListVersionsAsync(id, ct)).Select(v => v.Version).ToList();
-        var fileKeys = await ListStoredFileKeysAsync(id, ct);
+        // Capture the keys from exactly the rows deleted, including any save that
+        // committed while this request was waiting for the head.
         const string sql = """
-            DELETE FROM skill_versions WHERE skill_id = @id
-                AND EXISTS (SELECT 1 FROM skills WHERE id = @id AND owner = @owner);
-            DELETE FROM skill_files WHERE skill_id = @id
-                AND EXISTS (SELECT 1 FROM skills WHERE id = @id AND owner = @owner);
-            DELETE FROM skills WHERE id = @id AND owner = @owner
+            WITH removed AS (
+                DELETE FROM skills WHERE id = @id AND owner = @owner RETURNING id
+            ), versions AS (
+                DELETE FROM skill_versions WHERE skill_id IN (SELECT id FROM removed)
+                RETURNING version, coalesce(artifact_id, skill_id) AS prefix, content_in_s3
+            ), files AS (
+                DELETE FROM skill_files WHERE skill_id IN (SELECT id FROM removed)
+                RETURNING version, path, content_in_s3
+            )
+            SELECT prefix, version, NULL::text FROM versions WHERE content_in_s3
+            UNION ALL SELECT prefix, version, path FROM files JOIN versions USING (version) WHERE files.content_in_s3
+            UNION ALL SELECT id, 0, NULL FROM removed
             """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("owner", owner);
-        if (await cmd.ExecuteNonQueryAsync(ct) == 0)
-            throw new KeyNotFoundException();
+        List<string> keys = [];
+        await using (var reader = await cmd.ExecuteReaderAsync(ct))
+        {
+            while (await reader.ReadAsync(ct))
+            {
+                var prefix = reader.GetString(0);
+                var version = reader.GetInt32(1);
+                keys.Add(version == 0 ? IArtifactStore.SkillKey(id) : reader.IsDBNull(2)
+                    ? IArtifactStore.SkillVersionKey(prefix, version)
+                    : IArtifactStore.SkillFileKey(prefix, version, reader.GetString(2)));
+            }
+        }
+        if (keys.Count == 0) throw new KeyNotFoundException();
         try
         {
-            await DeleteContentAsync(id, versions, fileKeys, ct);
+            foreach (var key in keys) await _artifacts.DeleteAsync(key, ct);
         }
         catch (Exception e)
         {
@@ -351,41 +399,38 @@ public sealed class SkillStore : ISkillStore
     /// <summary>Resolves the SKILL.md content from S3 or the fallback column.</summary>
     public async Task<string?> GetContentAsync(SkillRecord record, CancellationToken ct = default)
     {
+        // Pin both the body and its files to the version the caller observed.
+        var content = await GetVersionContentAsync(record.Id, record.Version, ct);
+        if (content != null || record.Version != 1) return content;
         if (record.ContentInS3)
-            return await _artifacts.GetTextAsync(IArtifactStore.SkillVersionKey(record.Id, record.Version), ct)
-                ?? await _artifacts.GetTextAsync(IArtifactStore.SkillKey(record.Id), ct);
-
-        await using var cmd = _db.CreateCommand("SELECT content FROM skills WHERE id = @id");
+            return await _artifacts.GetTextAsync(IArtifactStore.SkillKey(record.Id), ct);
+        await using var cmd = _db.CreateCommand("SELECT content FROM skills WHERE id = @id AND version = 1");
         cmd.Parameters.AddWithValue("id", record.Id);
-        var value = await cmd.ExecuteScalarAsync(ct);
-        return value is string s ? s : null;
+        return await cmd.ExecuteScalarAsync(ct) as string;
     }
 
-    public Task<IReadOnlyList<SkillFile>> GetFilesAsync(
+    public async Task<IReadOnlyList<SkillFile>> GetFilesAsync(
         string id, int version, CancellationToken ct = default)
-        => ReadFilesAsync(id, version, ct, null);
-
-    private async Task<IReadOnlyList<SkillFile>> ReadFilesAsync(
-        string id, int version, CancellationToken ct, NpgsqlConnection? connection)
     {
         const string sql = """
-            SELECT path, content, content_in_s3 FROM skill_files
+            SELECT path, f.content, f.content_in_s3, coalesce(v.artifact_id, skill_id)
+            FROM skill_files f LEFT JOIN skill_versions v USING (skill_id, version)
             WHERE skill_id = @id AND version = @version ORDER BY path
             """;
-        await using var cmd = connection == null ? _db.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
+        await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("version", version);
-        var rows = new List<(string Path, string? Content, bool InS3)>();
+        var rows = new List<(string Path, string? Content, bool InS3, string Prefix)>();
         await using (var reader = await cmd.ExecuteReaderAsync(ct))
         {
             while (await reader.ReadAsync(ct))
-                rows.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetBoolean(2)));
+                rows.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), reader.GetBoolean(2), reader.GetString(3)));
         }
         var files = new List<SkillFile>(rows.Count);
-        foreach (var (path, content, inS3) in rows)
+        foreach (var (path, content, inS3, prefix) in rows)
         {
             var text = inS3
-                ? await _artifacts.GetTextAsync(IArtifactStore.SkillFileKey(id, version, path), ct)
+                ? await _artifacts.GetTextAsync(IArtifactStore.SkillFileKey(prefix, version, path), ct)
                 : content;
             if (text is not null)
                 files.Add(new SkillFile(path, text));
@@ -421,22 +466,20 @@ public sealed class SkillStore : ISkillStore
         return list;
     }
 
-    public Task<string?> GetVersionContentAsync(
+    public async Task<string?> GetVersionContentAsync(
         string id, int version, CancellationToken ct = default)
-        => ReadContentAsync(id, version, ct, null);
-
-    private async Task<string?> ReadContentAsync(
-        string id, int version, CancellationToken ct, NpgsqlConnection? connection)
     {
-        const string sql = "SELECT content, content_in_s3 FROM skill_versions WHERE skill_id = @id AND version = @version";
-        await using var cmd = connection == null ? _db.CreateCommand(sql) : new NpgsqlCommand(sql, connection);
+        const string sql = "SELECT content, content_in_s3, coalesce(artifact_id, skill_id) FROM skill_versions WHERE skill_id = @id AND version = @version";
+        await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("version", version);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         if (!reader.GetBoolean(1))
             return reader.IsDBNull(0) ? null : reader.GetString(0);
-        return await _artifacts.GetTextAsync(IArtifactStore.SkillVersionKey(id, version), ct);
+        var prefix = reader.GetString(2);
+        await reader.DisposeAsync();
+        return await _artifacts.GetTextAsync(IArtifactStore.SkillVersionKey(prefix, version), ct);
     }
 
     public async Task<IReadOnlyList<(SkillRecord Record, double Rank)>> SearchAsync(
@@ -502,19 +545,6 @@ public sealed class SkillStore : ISkillStore
         cmd.Parameters.AddWithValue("fileContents",
             files.Select((f, i) => inS3[i] ? null : f.Content).ToArray());
         cmd.Parameters.AddWithValue("fileInS3", inS3);
-    }
-
-    /// <summary>All S3 object keys of a skill's files (every version), for cleanup.</summary>
-    private async Task<IReadOnlyList<string>> ListStoredFileKeysAsync(string id, CancellationToken ct)
-    {
-        const string sql = "SELECT version, path FROM skill_files WHERE skill_id = @id AND content_in_s3";
-        await using var cmd = _db.CreateCommand(sql);
-        cmd.Parameters.AddWithValue("id", id);
-        var keys = new List<string>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-            keys.Add(IArtifactStore.SkillFileKey(id, reader.GetInt32(0), reader.GetString(1)));
-        return keys;
     }
 
     private async Task DeleteContentAsync(

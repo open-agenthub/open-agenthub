@@ -133,8 +133,8 @@ public class SkillVersioningPostgresTests
         await db.Skills.UpdateAsync("alice", created.Id, new SaveSkillRequest("deploy", null, "# v2"));
 
         Assert.Equal("# v1", db.Artifacts.Objects[IArtifactStore.SkillVersionKey(created.Id, 1)]);
-        Assert.Equal("# v2", db.Artifacts.Objects[IArtifactStore.SkillVersionKey(created.Id, 2)]);
-        Assert.Equal("# v2", db.Artifacts.Objects[IArtifactStore.SkillKey(created.Id)]);
+        Assert.Equal("# v2", await db.Skills.GetVersionContentAsync(created.Id, 2));
+        Assert.Contains(db.Artifacts.Objects, pair => pair.Key.Contains(created.Id) && pair.Value == "# v2");
         Assert.Equal("# v1", await db.Skills.GetVersionContentAsync(created.Id, 1));
 
         await db.Skills.DeleteAsync("alice", created.Id);
