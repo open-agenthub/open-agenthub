@@ -14,6 +14,14 @@ There is one list for every agent, at any depth, as a file, a folder or a link:
 OpenClaw loads none of these files. Variables of a `.env` file in the start folder still reach its commands. That Cursor also reads
 the hooks in `.claude/settings.json` is from its documentation and was not measured.
 
+Also when they are used, a repository does not choose where a session's model requests go. That is decided by the instance and
+by the person: their sign-in or key, or the endpoint they chose (`claude/provider-address.js`, `opencode/repository-config.mjs`).
+For OpenCode this means that the repository's `provider` block is left out, and with it a model that only exists there. The start
+log names them. Setting the right address instead was the alternative; it differs for each of OpenCode's providers. Who needs a
+provider of their own chooses a custom endpoint. That also applies to providers from an organisation's remote OpenCode configuration:
+the plugin cannot tell them from the repository's, so they are left out as well. OpenCode entries with an address (remote MCP servers, instructions, skills) are left
+out when they contain a credential of the session itself; a person's own secrets can be used there as before.
+
 Somebody who works on such a file, for example on a skill of the repository, or a build that calls a script in `.claude`, needs
 the settings allowed.
 
