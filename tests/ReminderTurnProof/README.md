@@ -10,8 +10,8 @@ node claude.mjs plain        # Claude Code from PATH, or CLAUDE_BIN; waits a min
 CODEX_BIN=<codex> node codex.mjs plain
 ```
 
-The scenarios are listed at the top of each script. `PROOF_TMP` chooses where the temporary homes
-and the recorded screens go, `RUNTIME_SOURCE` runs another checkout's `agent-runtime`.
+The scenarios are listed at the top of each script. `PROOF_TMP` chooses where the temporary homes go, each
+with the recorded `screen.txt`, `RUNTIME_SOURCE` runs another checkout's `agent-runtime`.
 
 ## To the chats
 

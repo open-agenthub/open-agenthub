@@ -163,6 +163,7 @@ public sealed class InternalController : AgentResponseController
         return _observers.Select(observer => (observer.Platform, text)).ToList();
     }
 
+    /// <summary>The session agent's report that a run starts or has ended.</summary>
     /// <param name="Summary">What an unattended run answered, when its transcript ends with the skill reminder's
     /// turn and its last text is no longer that (#1090). Older runtimes do not send it.</param>
     public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null);
