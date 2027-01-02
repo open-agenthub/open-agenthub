@@ -246,6 +246,8 @@ public sealed class MissingScheduleTests
         scene.Rig.CreatedSchedules.Clear();
         await scene.Service.CreateScheduleAgainAsync("owner", routine.Id);
         var cron = KubernetesJson.Deserialize<V1CronJob>(Assert.Single(scene.Rig.CreatedSchedules).Value);
+        // A failed run must not start again by itself: it would repeat the whole task (#975).
+        Assert.Equal((0, "Never"), (cron.Spec.JobTemplate.Spec.BackoffLimit, cron.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy));
         var names = cron.Spec.JobTemplate.Spec.Template.Spec.Containers.Single(c => c.Name == "agent").Env.Select(e => e.Name).ToList();
         Assert.Contains(with, names);
         Assert.DoesNotContain(without, names);

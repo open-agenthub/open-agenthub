@@ -78,8 +78,8 @@ public interface ISessionService
     /// Throws <see cref="RoutineMcpPendingException"/> when one could not be written.</summary>
     Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>The same for every routine, whoever owns it, that has this library MCP server, after the entry was
-    /// changed, deleted or shared with fewer people.</summary>
-    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
+    /// changed, deleted or shared with fewer people. Only ordinary edits can skip unrelated pending repairs.</summary>
+    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = true) => Task.CompletedTask;
     /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
     /// (docs/project-mcp-servers.md, "Child sessions"). Naming another library server is refused with
     /// <see cref="CredentialScopeException.McpServerNotAllowed"/>.</summary>
@@ -264,9 +264,9 @@ public interface ISessionService
     Task<SessionInfo> ConvertSessionAsync(string owner, string id, ConvertSessionRequest req,
         CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>The same for a caller that already holds the session's <see cref="ISessionExpiryLock"/> and passes it as
-    /// <paramref name="held"/>. The lock cannot be taken twice, not even by its holder, so the ordinary conversion
+    /// <paramref name="held"/>, which is checked. The lock cannot be taken twice, not even by its holder, so the ordinary conversion
     /// would refuse such a caller every time.</summary>
-    Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+    Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, SessionLease held,
         CancellationToken ct = default) => ConvertSessionAsync(owner, id, req, ct);
     /// <summary>Partial update of session settings; non-title changes apply on the next resume.</summary>
     Task<SessionInfo> UpdateSessionAsync(string owner, string id, UpdateSessionRequest req, CancellationToken ct = default);

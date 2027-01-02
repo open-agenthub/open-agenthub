@@ -72,6 +72,9 @@ public sealed class SessionExpirySweepService(
 
     private async Task<bool> TryExpireAsync(SessionRecord candidate, DateTime now, CancellationToken ct)
     {
+        // A chat reply is on its way into it. The order of the two is in SessionLease.
+        await using var delivery = await locks.TryAcquireAsync(SessionLease.ChatDelivery(candidate.Id), ct);
+        if (delivery is null) return false;
         await using var held = await locks.TryAcquireAsync(candidate.Id, ct);
         // Another replica is on it.
         if (held is null) return false;

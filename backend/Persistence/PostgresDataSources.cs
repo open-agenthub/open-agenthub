@@ -20,11 +20,9 @@ public static class PostgresDataSources
     public const string MaxPoolSizeKey = "Postgres:MaxPoolSize";
     public const int DefaultMaxPoolSize = 20;
     public const string LockPoolSizeKey = "Postgres:LockPoolSize";
-    // Browser starts release their lock before readiness polling. This pool still bounds
-    // concurrent critical sections and stop cleanup; 20 + 9 + 3 per replica keeps two
-    // replicas and a surge pod below a managed database's 100 connections. The session locks,
-    // which are held longest, have one connection of their own (SharedAdvisoryLocks).
-    public const int DefaultLockPoolSize = 9;
+    // Browser and session locks each have a connection of their own. Keep the remaining
+    // pool small so a rolling update has room for a third replica.
+    public const int DefaultLockPoolSize = 8;
 
     // Keyed by the pool's role as well: with an Application Name in the operator's connection
     // string both roles build the same string, and the lock pool would silently be the shared one.
@@ -37,7 +35,7 @@ public static class PostgresDataSources
     /// <summary>
     /// A second, small pool for connections held for the lifetime of a session-level advisory lock.
     /// A waiter in <c>pg_advisory_lock</c> holds its connection while it waits. In the shared pool,
-    /// enough waiters for one session's browser lock would take every connection, and the holder
+    /// enough waiters for one execution lock would take every connection, and the holder
     /// could not get one for the queries it has to run before it releases: nothing moves until
     /// Npgsql's acquire timeout fails them all. Here, a lock request beyond the pool's size waits
     /// for a lock connection (up to the connection string's Timeout, 15 s by default), and the
@@ -94,7 +92,7 @@ public static class PostgresDataSources
     /// For the one connection that holds all session locks (<see cref="SharedAdvisoryLocks"/>). Outside
     /// the pools: it must neither wait for one of their connections nor be handed out by them.
     /// </summary>
-    public static string SessionLockConnectionString(IConfiguration configuration)
+    public static string SessionLockConnectionString(IConfiguration configuration, string application = "open-agenthub-session-locks")
     {
         var connectionString = Configured(configuration);
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
@@ -103,7 +101,7 @@ public static class PostgresDataSources
             // A statement that ran out of time ends the connection; there is nothing to wait for.
             CancellationTimeout = -1
         };
-        if (!Names(connectionString, "applicationname")) builder.ApplicationName = "open-agenthub-session-locks";
+        if (!Names(connectionString, "applicationname")) builder.ApplicationName = application;
         return builder.ConnectionString;
     }
 

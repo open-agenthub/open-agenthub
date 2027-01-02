@@ -21,6 +21,7 @@ public sealed class BrowserStartException(string code, string message) : Invalid
     public const string RuntimeOutdated = "browser_runtime_outdated";
     public const string LimitReached = "browser_limit_reached";
     public const string PreviousStopping = "browser_previous_stopping";
+    public const string RunBlocked = "browser_run_blocked";
     public const string StatusUnknown = "browser_status_unknown";
 
     public string Code { get; } = code;

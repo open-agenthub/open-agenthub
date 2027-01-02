@@ -24,7 +24,7 @@ Verified against the shipped packages on 2026-10-17:
 | Claude Code | 2.1.287 | Entry point exports `DISABLE_AUTOUPDATER=1` |
 | Cursor | 2026.12.29-c9d2c23 | `channel: "static"` in the CLI's configuration, for every start; the driver also passes `--disable-auto-update` |
 | OpenClaw | 2026.7.1-2 | Entry point exports `OPENCLAW_NO_AUTO_UPDATE=1`; after restore, `update-policy.js` writes `update.checkOnStart=false` and `update.auto.enabled=false` |
-| OpenCode | 1.18.35 | Existing `OPENCODE_DISABLE_AUTOUPDATE=1` and managed `autoupdate:false` retained |
+| OpenCode | 1.19.6 | `OPENCODE_DISABLE_AUTOUPDATE=1` from the entrypoint. The managed `autoupdate: false` no longer stops the offer of OpenCode 2 on the home screen |
 
 **Codex:** the tagged [update checker](https://github.com/openai/codex/blob/rust-v0.160.0/codex-rs/tui/src/updates.rs)
 returns before both discovery and popup presentation when the setting is false. Discovery
@@ -73,9 +73,13 @@ agent/TUI commands rather than a managed gateway, but it disables both gates for
 started in the session too. The pinned CLI validates the generated config; the rewrite
 preserves unrelated fields and replaces restored opt-ins on every pod start.
 
-**OpenCode:** the pinned binary returns before fetching the latest version when either
-`autoupdate === false` or `OPENCODE_DISABLE_AUTOUPDATE` is true, including its notify-only
-path. The existing managed config is merged last, so a user config cannot opt in again.
+**OpenCode:** with `OPENCODE_DISABLE_AUTOUPDATE` the interface never looks for a version. Since 1.19 it installs nothing by itself, but without
+the variable its home screen offers OpenCode 2, also with the managed `autoupdate: false`: for this check it reads only the person's
+configuration. Measured with 1.19.6. `/update`, typed by a person, still works as far as the image lets it: on the read-only root it ends with
+"Upgrade failed for npm" and the version stays. In a session that runs as root it can replace OpenCode 1 by OpenCode 2. Tried with 2.7.0:
+it does not load the policy plugin ("configured plugin path must be a directory"), and the managed `enabled_providers: []` leaves it without a model, so
+nothing runs unasked, but the session only stands still. The driver therefore asks for the version before every start, which takes 0.3 seconds, and ends
+with a message when it is not the image's. The Workspace does not suggest the command. *Rejected: only taking the command away*, because OpenCode has no setting for that.
 
 The Codex fake-service proof exercises the actual updater. The other agents were checked
 through their shipped code, real CLI option/version or config validation, and affected
@@ -112,7 +116,8 @@ Before raising `CURSOR_AGENT_VERSION`, take the three lines from `agent-runtime/
 1. `tests/CursorUpdateProof`: it does not update itself.
 2. `tests/CursorToolsProof`: our built-in MCP servers are found and ready.
 3. `tests/CursorProjectMcpProof`: a project's MCP file is read as `cursor/project-mcp.js` expects.
-4. With an account, if somebody has one at hand: sign in, one answer, resume, and the list of models. Say in the pull request if that was not done.
+4. `tests/CursorPermissionsProof`: only the session's own list allows something ([cursor-permissions.md](cursor-permissions.md)).
+5. With an account, if somebody has one at hand: sign in, one answer, resume, and the list of models. Say in the pull request if that was not done.
 
 **OpenClaw, OpenCode and Cursor are held back:** the nightly job looks for newer versions of them but does not apply them. It keeps one open issue,
 "Newer agent CLI versions to check by hand", with what is newer, and closes it when everything is in use. *Rejected: only a line in the pull request
@@ -189,7 +194,9 @@ distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
 CLI that still installs and prints its version proves neither. Before raising
-`OPENCODE_VERSION`, check eight things against the new release:
+`OPENCODE_VERSION`, check eight things against the new release. `tests/OpenCodeGateProof` checks most of 1, 2, 4, 5, 7 and 8 in a few
+minutes, `tests/McpNamesProof` the rest of 2. Compare the sources of both tags as well (`git diff <old> <new> -- packages/opencode/src
+packages/core/src packages/tui/src`): `opencode/config-files.mjs` and `permission-rules.mjs` repeat OpenCode's own file order and rules.
 
 1. **The gate still fires and still blocks.** Run `opencode run` against a fake OpenAI-compatible
    endpoint that answers with one `bash` tool call, with the managed config pointing at

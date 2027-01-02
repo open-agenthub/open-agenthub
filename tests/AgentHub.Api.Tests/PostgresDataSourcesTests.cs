@@ -3,7 +3,7 @@ using AgentHub.Api.Chat;
 using AgentHub.Api.Mcp;
 using AgentHub.Api.Persistence;
 using System.Diagnostics;
-using AgentHub.Api.Browser;
+using AgentHub.Api.Services;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
@@ -128,13 +128,13 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
             ApplicationName = "locks_" + Guid.NewGuid().ToString("N")[..12],
             Timeout = 3
         }.ConnectionString, maxPoolSize: "3", lockPoolSize: "3");
-        var locks = new PostgresBrowserSessionLock(configuration);
+        var locks = new PostgresExecutionFence(configuration);
         var session = Guid.NewGuid().ToString("N");
 
-        var held = await locks.AcquireAsync(session);
+        var held = await locks.WriteAsync(session, default);
         // Two more requests for the same session wait in pg_advisory_lock, each on a connection:
         // with the holder's, that is every connection a pool of 3 has.
-        var waiters = new[] { locks.AcquireAsync(session), locks.AcquireAsync(session) };
+        var waiters = new[] { locks.WriteAsync(session, default), locks.WriteAsync(session, default) };
         await Task.Delay(500);
         Assert.All(waiters, waiter => Assert.False(waiter.IsCompleted));
 
@@ -174,16 +174,19 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
         await using (var create = admin.CreateCommand($"CREATE ROLE {role} LOGIN PASSWORD '{role}'")) await create.ExecuteNonQueryAsync();
         try
         {
-            var locks = new PostgresBrowserSessionLock(configuration);
+            var locks = new PostgresExecutionFence(configuration);
             var shared = PostgresDataSources.Shared(configuration);
             var lockPoolSize = PostgresDataSources.DefaultLockPoolSize;
 
-            var sessions = Enumerable.Range(0, lockPoolSize).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+            var sessions = Enumerable.Range(0, lockPoolSize - 2).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
             var held = new List<IAsyncDisposable>();
-            foreach (var session in sessions) held.Add(await locks.AcquireAsync(session));
+            foreach (var session in sessions) held.Add(await locks.WriteAsync(session, default));
+            held.Add(await new UserRoleStore(configuration).LockAsync());
+            held.Add(await new PostgresProviderLoginLock(configuration).TryAcquireAsync("login-" + role, default)
+                ?? throw new InvalidOperationException("The test login is already locked."));
             // Beyond the pool: a second request for a held session and three for new ones.
-            var queued = new[] { locks.AcquireAsync(sessions[0]) }
-                .Concat(Enumerable.Range(0, 3).Select(_ => locks.AcquireAsync(Guid.NewGuid().ToString("N"))))
+            var queued = new[] { locks.WriteAsync(sessions[0], default) }
+                .Concat(Enumerable.Range(0, 3).Select(_ => locks.WriteAsync(Guid.NewGuid().ToString("N"), default)))
                 .ToArray();
 
             var peak = new Dictionary<string, long>();

@@ -78,6 +78,28 @@ public class OwnerHandoverPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task FullSessionWritesFollowTheCurrentOwner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var original = (await sessions.GetAsync(From, "s2"))!;
+        var store = db.Store();
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+
+        Task<string> Row() => db.ScalarAsync<string>("SELECT to_jsonb(s)::text FROM sessions s WHERE id='s2'");
+        var before = await Row();
+        original.AutoUpdateRuntimeImages = original.AutoUpdateRuntimeImages != true;
+        await Assert.ThrowsAsync<SessionOwnerChangedException>(() => sessions.UpsertAsync(original));
+        Assert.Equal(before, await Row());
+
+        var current = (await sessions.GetAsync(To, "s2"))!;
+        current.AutoUpdateRuntimeImages = original.AutoUpdateRuntimeImages;
+        await sessions.UpsertAsync(current);
+        Assert.Equal(current.AutoUpdateRuntimeImages, (await sessions.GetAsync(To, "s2"))!.AutoUpdateRuntimeImages);
+    }
+
+    [PostgreSqlFact]
     public async Task Apply_moves_every_owned_row_renames_clashes_and_records_the_audit()
     {
         await using var db = await HandoverDatabase.CreateAsync();
@@ -790,6 +812,68 @@ public class OwnerHandoverPostgresTests
         Assert.NotNull(held);
         Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
         Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM owner_handovers"));
+    }
+
+    /// <summary>A reply from the old owner's chat waits for a session that lost its pod. It holds no lock the handover looks at.</summary>
+    [PostgreSqlTheory]
+    [InlineData(true), InlineData(false)]
+    public async Task A_chat_reply_on_its_way_does_not_reach_the_new_owners_session(bool beforeTheSend)
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        await db.ExecuteAsync("UPDATE sessions SET status = 'Running', converted_from = 'Autonomous' WHERE id = 's1'");
+        var sessions = new PostgresSessionStore(db.Config);
+        var completions = new ChatCompletions(db.Config);
+        await completions.InitializeAsync();
+        var handover = db.Service(new FakeRuntime(), new MemoryStorage());
+        async Task HandOverAsync() => await handover.ApplyAsync("root", (await handover.PreviewAsync("root", From, To, false, default)).Token!, default);
+
+        var sent = new List<string>();
+        var pods = RuntimeProofProxy.Make<IAgentPodRequests>((_, args) => TakeAsync((HttpRequestMessage)args![1]!));
+        async Task<HttpResponseMessage> TakeAsync(HttpRequestMessage request)
+        {
+            // The last moment there is. Whatever pod answers belongs to the new owner by now, and knows only the new token.
+            await HandOverAsync();
+            var token = Assert.Single(request.Headers.GetValues("X-Agent-Token"));
+            sent.Add(token);
+            return new(token == (await sessions.GetByIdAsync("s1"))!.CallbackToken ? System.Net.HttpStatusCode.OK : System.Net.HttpStatusCode.Unauthorized);
+        }
+        var checks = 0;
+        var said = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var followUps = new ChatFollowUps(
+            RuntimeProofProxy.Make<ISessionService>((method, _) => method.Name == "GetSessionAsync" ? Task.FromResult<AgentHub.Api.Models.SessionInfo?>(
+                new() { Id = "s1", Owner = From, Title = "s1", Mode = AgentHub.Api.Models.SessionMode.Interactive, Phase = "Running", PodIp = "127.0.0.1" }) : null),
+            sessions, new PostgresSessionExpiryLock(db.Config), pods, completions, new ConfigurationBuilder().Build(), NullLogger<ChatFollowUps>.Instance, null!);
+        await followUps.EnqueueAsync(new() { Id = "s1", Owner = From, Title = "s1", Mode = AgentHub.Api.Models.SessionMode.Interactive, Phase = "Running",
+            ConvertedFrom = AgentHub.Api.Models.SessionMode.Autonomous }, "telegram", "secret of the old owner", async _ =>
+            {
+                // The second check comes after the session was read and right before the send.
+                if (++checks != 2 || !beforeTheSend) return true;
+                await HandOverAsync();
+                // The new owner writes from a chat at once, and an answer waits to be sent.
+                Assert.True(await completions.BeginAsync("s1", To, "telegram", default, "new task"));
+                await completions.QueueAsync((await sessions.GetByIdAsync("s1"))!, "telegram", "new reply", default, new("new", false));
+                return true;
+            }, (text, _) => { said.TrySetResult(text); return Task.CompletedTask; }, default);
+
+        Assert.StartsWith(beforeTheSend ? "The session stopped before your message was delivered." : "Could not restart or confirm delivery.",
+            await said.Task.WaitAsync(TimeSpan.FromSeconds(20)));
+        var moved = (await sessions.GetByIdAsync("s1"))!;
+        Assert.Equal(To, moved.Owner);
+        Assert.Equal(beforeTheSend ? [] : ["t1"], sent);
+        Assert.NotEqual("t1", moved.CallbackToken);
+
+        await db.ExecuteAsync("UPDATE chat_completions SET due = now() WHERE due IS NOT NULL");
+        if (beforeTheSend) Assert.Equal("new reply", (await completions.ClaimAsync(default))?.Text);
+        else
+        {
+            // Noted for the old chat, and no answer of the new owner's turns.
+            Assert.Equal(1, await db.ScalarAsync("SELECT count(*) FROM chat_completions WHERE session_id = 's1' AND owner = 'admin'"));
+            await completions.QueueAsync(moved, "telegram", "the new owner's answer", default, new("t", false));
+            await db.ExecuteAsync("UPDATE chat_completions SET due = now() WHERE due IS NOT NULL");
+            Assert.Null(await completions.ClaimAsync(default));
+        }
+        await followUps.StopAsync(default);
     }
 
     [PostgreSqlFact]

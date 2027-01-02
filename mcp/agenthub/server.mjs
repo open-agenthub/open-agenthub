@@ -278,7 +278,7 @@ register('agent_send', {
     + '(scope the lookup with projectId); an ambiguous title fails with the candidate list. By default '
     + 'the agent reads it via its in-session agent_inbox tool. priority pushes it straight into the '
     + 'running agent\'s prompt; interrupt also stops its current work first (implies priority). The '
-    + 'result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
+    + 'result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),

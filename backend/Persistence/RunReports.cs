@@ -21,8 +21,10 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
     private const string Unchanged = "run_uid IS NOT DISTINCT FROM @recorded AND (@unrecorded OR NOT run_ended)";
 
     /// <summary>What a run reports about itself.</summary>
+    /// <param name="Blocked">Why the run was blocked (RunBlocks), as read when the notices were written.</param>
     /// <param name="Notices">The completion message per chat platform; null leaves the completions alone.</param>
-    public sealed record Report(string Status, IReadOnlyList<(string Platform, string Text)>? Notices, bool EndsInterruption);
+    public sealed record Report(string Status, IReadOnlyList<(string Platform, string Text)>? Notices, bool EndsInterruption,
+        string? Blocked = null);
 
     /// <summary>Whether a report counts, and for which recorded run that was decided; null when none is recorded.</summary>
     public readonly record struct Entry(bool Counts, string? Recorded = null, bool Unrecorded = false);
@@ -33,7 +35,7 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
     {
         // The recorded run needs no cluster.
         if (await WriteAsync(session, new(true, run), report, ct)) return true;
-        var entry = await EnterAsync(session.Id, run, ct);
+        var entry = await EnterAsync(session.Id, run, report.Notices is not null, ct);
         if (!entry.Counts) return false;
         return await WriteAsync(session, entry, report, ct) || Drop(session.Id, "another run took over, or it is a repeat").Counts;
     }
@@ -48,14 +50,20 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
             UPDATE sessions SET status = @status, updated_at = now(), last_activity_at = now(),
                 question_pending = question_pending AND NOT @ends, question_open = question_open AND NOT @ends,
                 question_title = CASE WHEN @ends THEN NULL ELSE question_title END,
+                failure_reason = CASE WHEN NOT @ends THEN failure_reason WHEN @blocked IS NOT NULL THEN @blocked
+                    WHEN failure_reason = run_blocked_reason THEN NULL ELSE failure_reason END,
                 run_ended = run_ended OR (@ends AND NOT @unrecorded AND run_uid IS NOT NULL)
             WHERE id = @id AND {Unchanged} AND NOT (@unrecorded AND @ends AND status = @status)
+            RETURNING CASE WHEN run_blocked_uid = run_uid AND NOT @unrecorded THEN run_blocked_reason ELSE '' END
             """, conn, tx))
         {
             Bind(claim, session.Id, entry);
             claim.Parameters.AddWithValue("status", report.Status);
             claim.Parameters.AddWithValue("ends", ends);
-            if (await claim.ExecuteNonQueryAsync(ct) == 0) return false;
+            claim.Parameters.Add(new NpgsqlParameter("blocked", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)report.Blocked ?? DBNull.Value });
+            if (await claim.ExecuteScalarAsync(ct) is not string blocked) return false;
+            // Blocked while the notices were written: they and the status say another end. The pod repeats the report.
+            if (ends && blocked != (report.Blocked ?? "")) throw new RunUnsettledException("the run was blocked meanwhile");
         }
         if (ends && report.EndsInterruption)
         {
@@ -63,7 +71,8 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
             interruption.Parameters.AddWithValue(session.Id);
             await interruption.ExecuteNonQueryAsync(ct);
         }
-        if (report.Notices is not null && report.Status == SessionStatus.Running)
+        // A run that gets recorded did this when it was (EnterAsync). Its "Running" can come after its first turn has begun.
+        if (report.Notices is not null && report.Status == SessionStatus.Running && (entry.Unrecorded || entry.Recorded is null))
             await ChatCompletions.ResetAsync(conn, tx, session.Id, true, ct);
         var uploads = ends && !entry.Unrecorded && entry.Recorded is { } run
             ? await UploadReportAsync(conn, tx, session, run, ct) : null;
@@ -113,17 +122,11 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
     }
 
     /// <summary>Whether a report of <paramref name="run"/> counts. The run the CronJob lists becomes the recorded one here.</summary>
-    public async Task<Entry> EnterAsync(string id, string? run, CancellationToken ct)
+    /// <param name="chat">Whether this instance sends completion messages to a chat.</param>
+    public async Task<Entry> EnterAsync(string id, string? run, bool chat, CancellationToken ct)
     {
-        string? recorded = null;
-        var ended = false;
-        await using (var read = _db.CreateCommand("SELECT run_uid, run_ended FROM sessions WHERE id = $1"))
-        {
-            read.Parameters.AddWithValue(id);
-            await using var row = await read.ExecuteReaderAsync(ct);
-            if (await row.ReadAsync(ct)) (recorded, ended) = (row.IsDBNull(0) ? null : row.GetString(0), row.GetBoolean(1));
-        }
-        if (run == recorded) return ended ? Drop(id, "the run has already ended") : new(true, recorded);
+        var (recorded, ended) = await RecordedAsync(id, ct);
+        if (run == recorded) return Known(id, recorded, ended);
         try
         {
             if (run is null)
@@ -136,14 +139,42 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
                 return place == RunPlace.Manual ? new(true, recorded, Unrecorded: true) : Drop(id, "its run is not the current one");
         }
         catch (RunUnsettledException e) { Drop(id, e.Message); throw; }
-        // Only in place of the run read above, because the cluster was asked after that: a run looked up earlier must
+        if (await RecordAsync(id, run, recorded, chat, ct)) return new(true, run);
+        // A new run sends several requests at once, and another of them can have recorded it.
+        (recorded, ended) = await RecordedAsync(id, ct);
+        return run == recorded ? Known(id, recorded, ended) : throw new RunUnsettledException("another run was recorded meanwhile");
+    }
+
+    private Entry Known(string id, string? recorded, bool ended) => ended ? Drop(id, "the run has already ended") : new(true, recorded);
+
+    private async Task<(string? Run, bool Ended)> RecordedAsync(string id, CancellationToken ct)
+    {
+        await using var read = _db.CreateCommand("SELECT run_uid, run_ended FROM sessions WHERE id = $1");
+        read.Parameters.AddWithValue(id);
+        await using var row = await read.ExecuteReaderAsync(ct);
+        return await row.ReadAsync(ct) ? (row.IsDBNull(0) ? null : row.GetString(0), row.GetBoolean(1)) : (null, false);
+    }
+
+    /// <summary>Records the run and forgets what the chat still knows of the one before, whichever request comes first.
+    /// Left to "Running" alone, a run that ended before that was accepted met the sent message of the previous run, and its
+    /// own was dropped as a repeat (#1146).</summary>
+    private async Task<bool> RecordAsync(string id, string run, string? recorded, bool chat, CancellationToken ct)
+    {
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        // Only in place of the run read before, because the cluster was asked after that: a run looked up earlier must
         // not replace one recorded since.
-        await using var record = _db.CreateCommand(
-            "UPDATE sessions SET run_uid = $2, run_ended = false WHERE id = $1 AND run_uid IS NOT DISTINCT FROM $3");
-        record.Parameters.AddWithValue(id);
-        record.Parameters.Add(Text(run));
-        record.Parameters.Add(Text(recorded));
-        return await record.ExecuteNonQueryAsync(ct) > 0 ? new(true, run) : throw new RunUnsettledException("another run was recorded meanwhile");
+        await using (var record = new NpgsqlCommand(
+            "UPDATE sessions SET run_uid = $2, run_ended = false WHERE id = $1 AND run_uid IS NOT DISTINCT FROM $3", conn, tx))
+        {
+            record.Parameters.AddWithValue(id);
+            record.Parameters.Add(Text(run));
+            record.Parameters.Add(Text(recorded));
+            if (await record.ExecuteNonQueryAsync(ct) == 0) return false;
+        }
+        if (chat) await ChatCompletions.ResetAsync(conn, tx, id, true, ct);
+        await tx.CommitAsync(ct);
+        return true;
     }
 
     private Entry Drop(string id, string reason)

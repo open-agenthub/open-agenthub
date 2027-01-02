@@ -68,7 +68,9 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     /// <param name="text">What is typed into the terminal. A report can then say that this prompt has not started yet.</param>
-    public async Task BeginAsync(string id, string owner, string platform, CancellationToken ct, string? text = null)
+    /// <param name="again">The same message is handed over once more, because the agent did not take it. It stays one prompt.</param>
+    /// <returns>False, and nothing noted, when the session is not this owner's any more.</returns>
+    public async Task<bool> BeginAsync(string id, string owner, string platform, CancellationToken ct, string? text = null, bool again = false)
     {
         string? token = null;
         if (text is not null)
@@ -77,23 +79,29 @@ public sealed class ChatCompletions(IConfiguration cfg)
             find.Parameters.AddWithValue(id);
             token = await find.ExecuteScalarAsync(ct) as string;
         }
+        // Only for the session's owner, with its row held: after a handover this would take the row of the new owner's chat,
+        // and with it an answer that waits to be sent. A handover that is just switching is waited for and then seen.
         // The prompts nobody has answered yet stay beside the new one, the ten latest. An answer that waits to be sent
         // is the answer to an earlier prompt, and goes out: a person who writes again has not seen it yet.
         await using var cmd = _db.CreateCommand("""
-            INSERT INTO chat_completions AS c (session_id, platform, owner, prompt, open) VALUES ($1,$2,$3,gen_random_uuid(),ARRAY[$4])
+            INSERT INTO chat_completions AS c (session_id, platform, owner, prompt, open)
+                SELECT $1,$2,$3,gen_random_uuid(),ARRAY[$4] FROM sessions WHERE id=$1 AND owner=$3 FOR SHARE
             ON CONFLICT(session_id,platform) DO UPDATE SET owner=$3, prompt=excluded.prompt, answered=false,
                 due=CASE WHEN c.owner=$3 THEN c.due END, notice=CASE WHEN c.owner=$3 THEN c.notice END,
                 turn=CASE WHEN c.owner=$3 AND c.notice IS NOT NULL THEN c.turn END,
                 reported=CASE WHEN c.owner=$3 AND c.notice IS NOT NULL THEN c.reported END,
-                open=(CASE WHEN c.answered OR c.owner<>$3 THEN '{}' ELSE COALESCE(c.open, '{}') END || excluded.open)
-                    [GREATEST(1, CASE WHEN c.answered OR c.owner<>$3 THEN 0 ELSE cardinality(COALESCE(c.open, '{}')) END - 8):]
+                open=(SELECT (kept || excluded.open)[GREATEST(1, cardinality(kept) - 8):] FROM (SELECT CASE
+                    WHEN c.answered OR c.owner<>$3 THEN '{}'
+                    WHEN $5 AND c.open[cardinality(c.open)]=$4 THEN c.open[:cardinality(c.open) - 1]
+                    ELSE COALESCE(c.open, '{}') END AS kept) AS earlier)
             """);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(platform);
         cmd.Parameters.AddWithValue(owner);
         // Never among the waiting ones: then the next report answers it, as without a text.
         cmd.Parameters.AddWithValue(string.IsNullOrEmpty(token) ? "" : ChatPromptKey.Stored(text!, token));
-        await cmd.ExecuteNonQueryAsync(ct);
+        cmd.Parameters.AddWithValue(again);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
     public async Task ResetAsync(string id, bool newRun, CancellationToken ct)

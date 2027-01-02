@@ -13,13 +13,15 @@ namespace AgentHub.Api.Tests;
 /// </summary>
 public class SessionExpiryPostgresTests
 {
+    private readonly string _sessionId = Guid.NewGuid().ToString("N");
+
     [PostgreSqlFact]
     public async Task Setting_SurvivesARoundTrip_AndEverythingBehindItStillMaps()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
 
-        await database.UpsertSessionAsync(Record("s-1", 7200, "lastActivity"));
-        var stored = await database.GetSessionAsync("alice", "s-1");
+        await database.UpsertSessionAsync(Record(_sessionId, 7200, "lastActivity"));
+        var stored = await database.GetSessionAsync("alice", _sessionId);
 
         Assert.NotNull(stored);
         Assert.Equal(7200, stored.AutoDeleteAfterSeconds);
@@ -30,8 +32,8 @@ public class SessionExpiryPostgresTests
         Assert.Equal("You review, you do not commit.", stored.SystemPrompt);
         Assert.Equal("triage the failing build", stored.Prompt);
 
-        await database.UpsertSessionAsync(Record("s-1", null, null));
-        var cleared = await database.GetSessionAsync("alice", "s-1");
+        await database.UpsertSessionAsync(Record(_sessionId, null, null));
+        var cleared = await database.GetSessionAsync("alice", _sessionId);
         Assert.Null(cleared!.AutoDeleteAfterSeconds);
         Assert.Null(cleared.AutoDeleteFrom);
     }
@@ -54,13 +56,13 @@ public class SessionExpiryPostgresTests
     public async Task Touch_MovesLastActivity_WithoutBumpingUpdatedAt()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
-        await database.UpsertSessionAsync(Record("s-1", 7200, "lastActivity"));
+        await database.UpsertSessionAsync(Record(_sessionId, 7200, "lastActivity"));
         var past = DateTime.UtcNow.AddHours(-3);
-        await database.ExecuteAsync("UPDATE sessions SET last_activity_at = @t, updated_at = @t WHERE id = 's-1'",
+        await database.ExecuteAsync("UPDATE sessions SET last_activity_at = @t, updated_at = @t WHERE id = @id", new NpgsqlParameter("id", _sessionId),
             new NpgsqlParameter("t", past));
 
-        await database.Sessions.TouchActivityAsync("s-1");
-        var stored = await database.GetSessionAsync("alice", "s-1");
+        await database.Sessions.TouchActivityAsync(_sessionId);
+        var stored = await database.GetSessionAsync("alice", _sessionId);
 
         Assert.True(stored!.LastActivityAt > past.AddHours(2), "last_activity_at was not touched");
         // updated_at is what the rest of the app reads as "edited"; a touch is not an edit.
@@ -71,18 +73,18 @@ public class SessionExpiryPostgresTests
     public async Task Upsert_KeepsATouchThatLandedWhileTheRecordWasBeingEdited()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
-        var record = Record("s-1", 7200, "lastActivity");
+        var record = Record(_sessionId, 7200, "lastActivity");
         await database.UpsertSessionAsync(record);
-        var stale = (await database.GetSessionAsync("alice", "s-1"))!;
+        var stale = (await database.GetSessionAsync("alice", _sessionId))!;
         var past = DateTime.UtcNow.AddHours(-3);
-        await database.ExecuteAsync("UPDATE sessions SET last_activity_at = @t WHERE id = 's-1'", new NpgsqlParameter("t", past));
+        await database.ExecuteAsync("UPDATE sessions SET last_activity_at = @t WHERE id = @id", new NpgsqlParameter("id", _sessionId), new NpgsqlParameter("t", past));
 
         // An edit writes the whole record back; its copy of last_activity_at is older than the row's.
         stale.Title = "renamed";
         stale.LastActivityAt = DateTime.UtcNow;
         await database.UpsertSessionAsync(stale);
 
-        var stored = await database.GetSessionAsync("alice", "s-1");
+        var stored = await database.GetSessionAsync("alice", _sessionId);
         Assert.Equal("renamed", stored!.Title);
         Assert.Equal(past, stored.LastActivityAt, TimeSpan.FromSeconds(1));
     }
@@ -91,13 +93,13 @@ public class SessionExpiryPostgresTests
     public async Task UpdateStatus_CountsAsActivity()
     {
         await using var database = await PostgresSharingDatabase.CreateAsync();
-        await database.UpsertSessionAsync(Record("s-1", 7200, "lastActivity"));
+        await database.UpsertSessionAsync(Record(_sessionId, 7200, "lastActivity"));
         var past = DateTime.UtcNow.AddHours(-3);
-        await database.ExecuteAsync("UPDATE sessions SET last_activity_at = @t WHERE id = 's-1'", new NpgsqlParameter("t", past));
+        await database.ExecuteAsync("UPDATE sessions SET last_activity_at = @t WHERE id = @id", new NpgsqlParameter("id", _sessionId), new NpgsqlParameter("t", past));
 
-        await database.Sessions.UpdateStatusAsync("s-1", "Succeeded");
+        await database.Sessions.UpdateStatusAsync(_sessionId, "Succeeded");
 
-        var stored = await database.GetSessionAsync("alice", "s-1");
+        var stored = await database.GetSessionAsync("alice", _sessionId);
         Assert.Equal("Succeeded", stored!.Status);
         Assert.True(stored.LastActivityAt > past.AddHours(2));
     }
@@ -150,19 +152,19 @@ public class SessionExpiryPostgresTests
         var locks = new PostgresSessionExpiryLock(database.Configuration);
         var browserLocks = new Browser.PostgresBrowserSessionLock(database.Configuration);
 
-        await using var first = await locks.TryAcquireAsync("s-1");
+        await using var first = await locks.TryAcquireAsync(_sessionId);
         Assert.NotNull(first);
         // A second replica asking for the same session is told no, at once.
-        Assert.Null(await locks.TryAcquireAsync("s-1"));
+        Assert.Null(await locks.TryAcquireAsync(_sessionId));
         // Another session is unaffected.
-        await using var other = await locks.TryAcquireAsync("s-2");
+        await using var other = await locks.TryAcquireAsync(Guid.NewGuid().ToString("N"));
         Assert.NotNull(other);
         // The browser reconcile's blocking lock on the same id lives in another key space, so
         // holding the expiry lock does not stall it (and this call would hang if it did).
-        await using var browser = await browserLocks.AcquireAsync("s-1");
+        await using var browser = await browserLocks.AcquireAsync(_sessionId);
 
         await first.DisposeAsync();
-        await using var again = await locks.TryAcquireAsync("s-1");
+        await using var again = await locks.TryAcquireAsync(_sessionId);
         Assert.NotNull(again);
     }
 

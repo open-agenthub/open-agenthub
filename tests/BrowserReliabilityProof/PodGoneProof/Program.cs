@@ -177,6 +177,8 @@ sealed class MemoryLeaseStore : IBrowserLeaseStore
         items.Where(x => sessionIds.Contains(x.Key)).ToDictionary()); }
     public Task<IReadOnlyCollection<BrowserLease>> ListAsync(CancellationToken ct = default)
     { lock (items) return Task.FromResult<IReadOnlyCollection<BrowserLease>>(items.Values.ToArray()); }
+    public Task RefreshPendingAsync(string leaseId, CancellationToken ct) =>
+        Update(leaseId, x => x.Phase == BrowserPhase.Pending ? x with { UpdatedAt = DateTime.UtcNow } : x);
     public Task SetRunningAsync(string leaseId, string podIp, CancellationToken ct = default) =>
         Update(leaseId, x => x with { Phase = BrowserPhase.Running, PodIp = podIp, FailureCode = null });
     public Task SetFailedAsync(string leaseId, string failureCode, CancellationToken ct = default) =>

@@ -1,5 +1,6 @@
 'use strict';
 
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { ownArguments } = require('../common/prompt-argument');
@@ -39,7 +40,24 @@ function rememberedSession(env) {
   } catch { return null; }
 }
 
-function buildCommand(env, allowResume) {
+/**
+ * Why OpenCode must not start, or ''. In a session that runs as root, `/update` can put another version in the place of
+ * the image's one, and the approvals are a plugin that is made for that one. Only the image names its version: a custom
+ * image gets the program on a read-only mount.
+ */
+function otherVersion(env) {
+  const wanted = env.OPENCODE_VERSION;
+  if (!wanted) return '';
+  const { stdout } = spawnSync('opencode', ['--version'], { env, encoding: 'utf8', timeout: 30000 });
+  const found = String(stdout || '').trim();
+  return found === wanted ? '' : `OpenCode does not start: this session needs version ${wanted}, but ${found.slice(0, 40) || 'an unknown one'} is installed. `
+    + 'Approvals would not be certain with it. Pause and resume the session to get the right version back.';
+}
+
+// `trial`: the command is only looked at, not started (prompt-argument.js), and asking for the version takes 0.3 seconds.
+function buildCommand(env, allowResume, { trial = false } = {}) {
+  const problem = trial ? '' : otherVersion(env);
+  if (problem) return { cmd: 'bash', args: ['-c', 'echo "$1" >&2; exit 1', 'opencode', problem] };
   // The default model in the user config was chosen for the login the session started with. A
   // login swapped in by the hub may be for another provider, and a Go model left in the config
   // would then fail every request, so the restart regenerates the config first. In the PTY, not
@@ -107,7 +125,7 @@ function isMissingResume(output, exitCode) {
   return /session not found/i.test(output);
 }
 
-// OpenCode's own limit notices, read from the binary of opencode-ai 1.18.35 (the pinned version).
+// OpenCode's own limit notices, read from the binary of opencode-ai 1.18.35 and seen again with 1.19.6.
 // It composes two of them from an OpenCode Go/Zen error body and shows them as the session's
 // retry status, then waits and retries instead of failing:
 // "<limit name> usage limit reached. It will reset in 2 hours 15 minutes. To continue using this

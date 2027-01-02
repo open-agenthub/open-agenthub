@@ -56,6 +56,11 @@ export class PageClient {
   recover() { return this.direct.recover(); }
   status() { return this.backend.status(); }
   stop() { this.drop(); return this.backend.stop(); }
+  async blocked(kind) {
+    const answer = await this.backend.blocked(kind, this.clientId || undefined);
+    this.drop();
+    return answer;
+  }
 
   async call(body, legacy) {
     // A reference belongs to the connection that took the snapshot. Never
