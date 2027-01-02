@@ -288,7 +288,7 @@ test('real browser: a picture covers a value the page shows as text', {
     for (const round of ['first', 'after a navigation']) {
       await show(`<p id="it">${VALUE}</p><iframe src="${SITE}/frame"></iframe><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
       for (let count = 0; count < 30; count++) await session.screenshot('png', count % 2 === 0);
-      assert.equal(await worlds(page), 1, `${round}: for the scrollbar`);
+      assert.equal(await worlds(page), 1, `${round}: for the scale and the scrollbar`);
       assert.equal(await worlds(page.frames().find(item => new URL(item.url()).origin === OTHER)), 0, `${round}: the frame of another site`);
     }
   });

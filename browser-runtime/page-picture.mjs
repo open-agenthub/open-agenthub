@@ -192,7 +192,7 @@ class Part {
 }
 
 // All that is asked from the page: its texts, and where its frames are. For every frame, whatever is in it.
-async function look(parts) {
+async function look(parts, ratio) {
   const documents = (await Promise.all(parts.map(part => part.documents()))).flat();
   await Promise.all(documents.filter(({ frameId }) => frameId !== parts[0].main).map(async item => {
     for (const part of parts) {
@@ -200,8 +200,8 @@ async function look(parts) {
       if (item.quad !== null) { item.around = part.main; return; }
     }
   }));
-  const { layoutViewport, cssLayoutViewport, cssVisualViewport } = await parts[0].session.send('Page.getLayoutMetrics');
-  return { documents, main: parts[0].main, ratio: layoutViewport.clientWidth / cssLayoutViewport.clientWidth, pinched: cssVisualViewport.scale !== 1 };
+  const { cssVisualViewport } = await parts[0].session.send('Page.getLayoutMetrics');
+  return { documents, main: parts[0].main, ratio, pinched: cssVisualViewport.scale !== 1 };
 }
 
 // Positions of a document in the picture, or undefined if its frame is not shown. `clip` is what the frame leaves visible.
@@ -281,11 +281,16 @@ function showScrollbarInPage() {
   document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter(item => item !== sheet);
 }
 
+// Not from the widths of the window, which Chromium gives as whole numbers: at a scale of 1.25 a box 40,000 pixels down the
+// page would be 20 pixels beside its text.
+const scaleInPage = () => devicePixelRatio;
+
 async function runInMain({ session, main }, functionToRun) {
   // The same name gives the same world, also to another connection. Chromium keeps each as long as the frame.
   const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: main, worldName: 'agenthub-picture' });
-  const { exceptionDetails } = await session.send('Runtime.callFunctionOn', { functionDeclaration: functionToRun.toString(), executionContextId });
+  const { exceptionDetails, result } = await session.send('Runtime.callFunctionOn', { functionDeclaration: functionToRun.toString(), executionContextId });
   if (exceptionDetails) throw new Error(UNCHECKED);
+  return result.value;
 }
 
 async function partsOf(page) {
@@ -371,11 +376,12 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
           hidden = true;
           await runInMain(parts[0], hideScrollbarInPage);
         }
-        before = await look(parts);
+        const ratio = await runInMain(parts[0], scaleInPage);
+        before = await look(parts, ratio);
         if (late) return;
         // Only PNG can be painted into without loss and without a library.
         picture = await take('png').catch(error => { failure = error; });
-        after = await look(parts);
+        after = await look(parts, ratio);
       } catch {
         // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason, and its event can
         // come after the error.

@@ -17,7 +17,10 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     const cleanup = [];
     t.after(async () => { for (const step of cleanup.reverse()) await step(); });
     const endpoint = await launchBrowser(t, cleanup, undefined, ['--window-size=800,600', `--force-device-scale-factor=${scale}`]);
-    const session = new BrowserSession({ start: async () => ({ cdpEndpoint: endpoint }) }, chromium);
+    // As in the product. Without it the scrollbar goes with the first picture and comes back at some time.
+    const nothing = new PageText();
+    const takePicture = (page, take, fullPage, clip) => takeCovered(nothing, page, take, fullPage, clip);
+    const session = new BrowserSession({ start: async () => ({ cdpEndpoint: endpoint }), takePicture }, chromium);
     cleanup.push(() => session.drop());
     await session.start();
     const show = html => session.page.setContent(html);
@@ -36,8 +39,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     for (let part = 1; part <= parts; part++) {
       const { image, parts: now } = await shot(part);
       assert.equal(now, parts);
-      // Without the supervisor Chromium cuts the first picture by the width of the scrollbar, and it is gone afterwards (#1183).
-      assert.ok(image.width >= whole.width && image.width - whole.width <= 15 * scale + 1, `${image.width} and ${whole.width}`);
+      assert.deepEqual([image.width, whole.width], [800 * scale, 800 * scale]);
       assert.ok(image.height <= 2000, `${image.height}`);
       const start = part === 1 ? 0 : Math.floor(Math.floor(1900 / scale / 4) * 4 * (part - 1) * scale);
       assert.ok(part === 1 || end - start >= 90, `part ${part} begins ${end - start} pixels before the end of the one before`);
@@ -60,6 +62,44 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     const short = await session.screenshot('png', true, 1);
     assert.deepEqual(short, await session.screenshot('png', true), 'a short page is as before');
     assert.deepEqual(await shot(2), { part: 2, parts: 1, image: undefined });
+  });
+}
+
+for (const scale of [1, 1.1, 1.25, 1.5]) {
+  test(`real browser: a value far down a long page is covered, scale ${scale}`, {
+    skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 60_000,
+  }, async t => {
+    const cleanup = [];
+    t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+    // An odd width, so that the scale cannot be calculated from it.
+    const endpoint = await launchBrowser(t, cleanup, undefined, ['--window-size=801,600', `--force-device-scale-factor=${scale}`]);
+    const pageText = new PageText();
+    pageText.remember('synthetic Value 1', 'login', ['https://signin.example']);
+    const takePicture = (page, take, fullPage, clip) => takeCovered(pageText, page, take, fullPage, clip);
+    const session = new BrowserSession({ start: async () => ({ cdpEndpoint: endpoint }), takePicture }, chromium);
+    cleanup.push(() => session.drop());
+    await session.start();
+    await session.page.setContent(page('<div style="height:40000px"></div><b style="background:#f00;color:#f00;font-size:30px">synthetic Value 1</b><div style="height:900px"></div>'));
+    const count = async file => {
+      const { width, height, size, data } = await readPng(file);
+      const result = { red: 0, grey: 0 };
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const [r, g, b] = data.subarray(y * (width * size + 1) + 1 + x * size).subarray(0, 3);
+        if (r - g > 8 && r - b > 8) result.red++;
+        if (r === 128 && g === 128 && b === 128) result.grey++;
+      }
+      return result;
+    };
+    const clip = { x: 0, y: 39_800, width: 5000, height: 600 };
+    assert.ok((await count(await session.page.screenshot({ fullPage: true, clip }))).red > 5000);
+    const { parts } = await session.screenshot('png', true, 1);
+    const sum = { red: 0, grey: 0 };
+    for (let part = parts - 1; part <= parts; part++) {
+      const { data } = await session.screenshot('png', true, part);
+      for (const [kind, pixels] of Object.entries(await count(Buffer.from(data, 'base64')))) sum[kind] += pixels;
+    }
+    assert.equal(sum.red, 0);
+    assert.ok(sum.grey > 5000, `${sum.grey}`);
   });
 }
 

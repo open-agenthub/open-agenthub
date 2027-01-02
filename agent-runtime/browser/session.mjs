@@ -268,7 +268,8 @@ export class BrowserSession {
           timer = setTimeout(() => reject(Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' })), PICTURE_MS);
         })
       ]);
-      const ratio = layoutViewport.clientWidth / cssLayoutViewport.clientWidth;
+      // Both are whole numbers, so the scale is not exact, and a scrollbar would change where the parts begin.
+      const ratio = Math.round(layoutViewport.clientWidth / cssLayoutViewport.clientWidth * 100) / 100;
       // Steps of four, so that a part begins at a whole pixel at the usual scales.
       const inPage = pixels => Math.floor(pixels / ratio / 4) * 4;
       const [height, step] = [inPage(PART_HEIGHT), inPage(PART_HEIGHT - PART_OVERLAP)];
