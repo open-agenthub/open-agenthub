@@ -368,6 +368,8 @@ public class ChatFollowUpTests
     {
         var (db, chats) = await ChatsAsync("bob-s");
         await using var _ = db;
+        // On a slow machine "queued" would otherwise come before the shutdown and count as one of the notices.
+        chats.FollowUps.TellAfter = Timeout.InfiniteTimeSpan;
         for (var i = 0; i < 8; i++) await chats.SendAsync("bob-s", "waits", onePerson ? null : "person" + i);
         await UntilAsync(() => chats.Begun, "nothing was begun");
         (chats.FollowUps.NoticeWithin, chats.NoticesTogether) = (TimeSpan.FromSeconds(20), onePerson ? 2 : 8);
