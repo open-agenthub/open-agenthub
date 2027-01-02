@@ -35,8 +35,11 @@ the Job template sets no labels of its own.
 before** (#1146). Which request is first does not matter: the session agent sends "Running" and the state of its
 question at once. If another one has recorded the same run while the cluster was asked, the request goes on as usual. The
 503 stays for a run that was really overtaken. A run that is never recorded, one started by hand or without an ID,
-still does this with its "Running". A message of the previous run that still waits to be
-sent when the next run begins is dropped, as before. Messages wait about three seconds.
+still does this with its "Running".
+
+**A message of the previous run that still waits is sent all the same** (#1150). Messages wait about three seconds. If
+the next run begins meanwhile, the message moves to `chat_earlier_results` in the same transaction, keeps its time and
+is sent before the new run's own.
 
 The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
 attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any
@@ -79,11 +82,16 @@ Proven on a real API server with routines made by the 1.40.0 code (`tests/Schedu
 - A late report of an older image can still replace the status of a newer run, if it is held until that
   run has begun and ended. This needs a routine whose image was changed just before.
 - While hubs are being replaced, an old one still writes without this check. It can also record a run without
-  forgetting the message of the run before, so that of a very short run can still get lost (#1146) until all hubs are new.
+  forgetting the message of the run before, so that of a very short run can still get lost (#1146), and it drops a
+  message that still waits when it begins the next run (#1150), until all hubs are new.
 - Usage, transcripts and files are not covered. Sessions of other modes behave as before.
 
 ## Rejected
 
+- **Keeping the row of a message that still waits.** Once it is sent the row counts as answered, and the message of the new
+  run is dropped as a repeat: #1146 again. Joining both texts in one row puts two runs into one message.
+- **Sending it at once when the next run begins.** The request would then wait for the chat platform, and the hub that
+  stops in between loses the message.
 - **Leaving the chat to "Running" alone.** It got 503 when another first request was faster, and was repeated five seconds
   later. A run that had ended by then met the sent message of the run before, and its own was dropped as a repeat.
 - **Checking first and writing afterwards.** The next run can begin in between, which is this bug.

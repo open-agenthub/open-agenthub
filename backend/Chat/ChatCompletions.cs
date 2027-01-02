@@ -41,6 +41,14 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 PRIMARY KEY(session_id, platform)
             );
             ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[], ADD COLUMN IF NOT EXISTS open text[];
+            CREATE TABLE IF NOT EXISTS chat_earlier_results (
+                id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                platform text NOT NULL,
+                owner text NOT NULL,
+                notice text NOT NULL,
+                due timestamptz NOT NULL
+            );
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -114,8 +122,15 @@ public sealed class ChatCompletions(IConfiguration cfg)
     {
         // A forwarded prompt arrives after BeginAsync. Preserve its unanswered channels, also while the answer to
         // an earlier message waits to be sent: a message with a file is reported as a prompt only when it starts.
+        // What the previous run still has to say is sent all the same (#1150), but not from its row: once sent, that
+        // would count as answered, and the message of the new run would be dropped as a repeat (#1146).
         await using var cmd = new NpgsqlCommand("""
-            DELETE FROM chat_completions WHERE session_id=$1 AND ($2 OR (answered OR due IS NOT NULL) AND cardinality(COALESCE(open, '{}'))=0)
+            WITH gone AS (
+                DELETE FROM chat_completions WHERE session_id=$1 AND ($2 OR (answered OR due IS NOT NULL) AND cardinality(COALESCE(open, '{}'))=0)
+                RETURNING session_id, platform, owner, notice, due
+            )
+            INSERT INTO chat_earlier_results (session_id, platform, owner, notice, due)
+            SELECT session_id, platform, owner, notice, due FROM gone WHERE $2 AND due IS NOT NULL AND notice IS NOT NULL
             """, conn, tx);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(newRun);
@@ -220,8 +235,13 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     public async Task<(string Id, string Owner, string Platform, string Text)?> ClaimAsync(CancellationToken ct)
-    {
-        await using var cmd = _db.CreateCommand("""
+        // The earlier run first, so that the chat reads in order.
+        => await TakeAsync("""
+            DELETE FROM chat_earlier_results WHERE id = (
+                SELECT id FROM chat_earlier_results WHERE due <= now() ORDER BY due, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            RETURNING session_id,owner,platform,notice
+            """, ct)
+        ?? await TakeAsync("""
             WITH ready AS (
                 SELECT session_id,platform,notice FROM chat_completions
                 WHERE due <= now() ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED
@@ -229,7 +249,11 @@ public sealed class ChatCompletions(IConfiguration cfg)
             UPDATE chat_completions c SET answered=cardinality(COALESCE(c.open, '{}'))=0, due=NULL, notice=NULL
             FROM ready r WHERE c.session_id=r.session_id AND c.platform=r.platform
             RETURNING c.session_id,c.owner,c.platform,r.notice
-            """);
+            """, ct);
+
+    private async Task<(string Id, string Owner, string Platform, string Text)?> TakeAsync(string sql, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand(sql);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
             ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)) : null;
