@@ -224,6 +224,9 @@ A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from
 ignores it and sends a message without text. Rejected here: a newer image, which can change the stored account data
 and needs a check of its own.
 
+That route has the sender's number in its path, and the default log lines of .NET's HTTP client contain the whole
+address. `SignalClient` therefore has an HTTP client without them, as the one for Telegram has.
+
 `tests/SignalServiceProof` runs the hub against the real service program, because a stand-in that answered with a
 number had hidden this.
 
