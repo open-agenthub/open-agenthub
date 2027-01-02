@@ -9,3 +9,10 @@ page screenshot so the baseline shows their menu. The real sidebar uses a
 fixture API. It checks keyboard cancellation and focus return, labelled
 swatches, clearing, touch targets, failed rename duplicate submission, a held request during two Escape presses, native closure, failure of the post-create list refresh and focus after deleting rows
 at 390 and 1440 px in both themes.
+
+For the remaining dialogs run `node tests/ActionDialogProof/consent.mjs`
+with a separate OUT folder. Run with --before against the earlier frontend
+first (ORIGIN can point at a different local Vite port). Chromium opens
+Settings and a session. The fixture returns a same-tab local redirect and
+counts microphone requests without opening any device. Escape must leave
+both counters at zero and return focus. Confirming must start exactly once.

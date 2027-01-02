@@ -1,4 +1,5 @@
 <script setup>
+import ActionDialog from '../ActionDialog.vue'
 import ComposerIconButton from './ComposerIconButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api.js'
@@ -7,6 +8,7 @@ import { DESTINATION } from '../../lib/speech/order.js'
 import { judge } from '../../lib/speech/judge.js'
 import { giveUp, speechSources, switched, SWITCHED_NOTE } from '../../lib/speech/sources.js'
 
+const actionDialog = ref(null)
 const props = defineProps({ mode: { type: String, required: true } })
 const browser = props.mode === 'browser'
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
@@ -46,17 +48,22 @@ const label = computed(() => {
   return several ? `Dictate message. Your voice goes to ${DESTINATION[props.mode]}` : 'Dictate message'
 })
 let current
-function consent() {
+function requestStart() {
   // A hub notice must never count as consent to send audio to the browser vendor.
   const key = 'agenthub.dictationNotice.' + props.mode
-  try { if (sessionStorage.getItem(key) === 'accepted') return true } catch {}
-  if (!window.confirm(notice)) return false
-  try {
-    sessionStorage.setItem(key, 'accepted')
-    // The notice named it too.
-    if (fallback) sessionStorage.setItem('agenthub.dictationNotice.hub', 'accepted')
-  } catch {}
-  return true
+  try { if (sessionStorage.getItem(key) === 'accepted') return start() } catch {}
+  actionDialog.value.open({ title: 'Start dictation?', message: notice, action: 'Start dictation',
+    run: () => {
+      try {
+        sessionStorage.setItem(key, 'accepted')
+        // The notice named the fallback too.
+        if (fallback) sessionStorage.setItem('agenthub.dictationNotice.hub', 'accepted')
+      } catch {}
+      // Keep the user gesture for recognition. Permission can take longer than the dialog.
+      void start()
+    } }).then(accepted => {
+      if (!accepted) message.value = 'Dictation needs your consent. Select the microphone to review the notice.'
+    })
 }
 
 function release(stream) {
@@ -161,10 +168,9 @@ function recognize(run, track) {
 async function toggle() {
   if (state.value === 'recording') return stop()
   if (current) return cancel()
-  if (!consent()) {
-    message.value = 'Dictation needs your consent. Select the microphone to review the notice.'
-    return
-  }
+  return requestStart()
+}
+async function start() {
   const run = current = { controller: new AbortController() }
   state.value = 'requesting'
   message.value = 'Waiting for microphone permission…'
@@ -224,6 +230,7 @@ onBeforeUnmount(() => {
   </ComposerIconButton>
   <button v-if="state === 'recording'" type="button" @click="cancel">Discard</button>
   <span role="status">{{ unavailable || message }}</span>
+  <Teleport to="body"><ActionDialog ref="actionDialog" /></Teleport>
 </template>
 <style scoped>
 .recording { color: var(--danger, var(--danger-strong)); border-color: currentColor; }

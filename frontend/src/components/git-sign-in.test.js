@@ -68,15 +68,26 @@ describe('the problems entry', () => {
 describe('Settings → Account', () => {
   it('warns before requesting unrestricted access and lets the owner cancel', async () => {
     mocks.api.gitProviders.mockResolvedValue([{ id: 'work', type: 'forgejo', displayName: 'Work', connected: false }])
-    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
-    vi.stubGlobal('confirm', confirm)
     const wrapper = mount(AccountDialog, { props: { embedded: true } })
     await flushPromises()
     await wrapper.get('button.primary').trigger('click')
-    expect(confirm).toHaveBeenCalledWith(expect.stringMatching(/unrestricted.*scoped personal access token.*dedicated account/))
+    expect(wrapper.get('dialog').text()).toMatch(/unrestricted.*scoped personal access token.*dedicated account/)
+    await wrapper.get('dialog button[type=button]').trigger('click')
     expect(mocks.api.gitConnectUrl).not.toHaveBeenCalled()
     await wrapper.get('button.primary').trigger('click')
+    await wrapper.get('dialog form').trigger('submit')
     expect(mocks.api.gitConnectUrl).toHaveBeenCalledWith('work')
+    wrapper.unmount()
+  })
+
+  it('disconnects only the confirmed provider', async () => {
+    mocks.api.gitProviders.mockResolvedValueOnce([refused])
+    const wrapper = mount(AccountDialog, { props: { embedded: true } })
+    await flushPromises()
+    await wrapper.get('.prov button.danger').trigger('click')
+    expect(mocks.api.gitDisconnect).not.toHaveBeenCalled()
+    await wrapper.get('dialog form').trigger('submit')
+    expect(mocks.api.gitDisconnect).toHaveBeenCalledWith(refused.id)
     wrapper.unmount()
   })
 

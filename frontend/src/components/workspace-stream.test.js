@@ -56,7 +56,7 @@ describe('WorkspaceStream', () => {
     const session = { id: 'speech', phase: 'Running' }
     let recognition
     vi.stubGlobal('isSecureContext', true)
-    vi.stubGlobal('confirm', () => true)
+    sessionStorage.setItem('agenthub.dictationNotice.browser', 'accepted')
     vi.stubGlobal('SpeechRecognition', class {
       start() { recognition = this }
       abort() {}

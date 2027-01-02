@@ -1,4 +1,5 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { ref, computed, inject, nextTick, onMounted, watch } from 'vue'
 import { api } from '../api.js'
 import { isLicenseError } from '../lib/license.js'
@@ -9,6 +10,7 @@ import LicenseGate from './LicenseGate.vue'
 // save and searchable. Own skills are editable, shared ones read-only.
 // Non-admins get a "publish to everyone" toggle when the admin has enabled
 // user skill publishing (enterprise).
+const actionDialog = ref(null)
 const props = defineProps({ isAdmin: { type: Boolean, default: false } })
 
 const SKILL_TEMPLATE = `---
@@ -267,11 +269,12 @@ async function save() {
   } finally { if (form.value === mine) saving.value = false }
 }
 
-async function remove(item) {
-  if (!confirm(`Delete skill "${item.name}"?`)) return
-  error.value = ''
-  try { await api.deleteSkill(item.id); await load() }
-  catch (e) { error.value = String(e.message || e) }
+function remove(item) {
+  actionDialog.value.open({ title: `Delete skill “${item.name}”?`, action: 'Delete skill', cancel: 'Keep', danger: true,
+    run: async () => {
+      error.value = ''
+      await api.deleteSkill(item.id); await load()
+    } })
 }
 
 // --- per-item version history expander ---
@@ -327,6 +330,7 @@ function scopeLabel(item) {
 
 <template>
   <div class="embed">
+    <ActionDialog ref="actionDialog" />
     <div class="embed-inner">
       <h3 class="pane-head">Skills</h3>
       <p class="note">

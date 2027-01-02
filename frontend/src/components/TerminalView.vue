@@ -1,4 +1,5 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
@@ -67,6 +68,7 @@ import { finalAnswer, lastAsked } from '../lib/speech/final-answer.js'
 import { inputUnavailable } from '../lib/speech/input.js'
 import { giveUp, speechSources } from '../lib/speech/sources.js'
 
+const actionDialog = ref(null)
 const progress = useProgressWarnings()
 const now = useClock()
 const props = defineProps({ session: Object, sharedToken: { type: String, default: null }, initialUi: { type: String, default: null },
@@ -150,7 +152,7 @@ watch(() => props.session.id, () => { historyGap.value = false; handoverProblem.
 // #684: what used to stand as lines above the conversation — the startup failure, a secret change
 // waiting for a restart, a refused git sign-in — is listed here instead, each with its action, so
 // the conversation keeps that height for as long as the state lasts.
-const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSession.value)
+const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSession.value, actionDialog)
 const secretProblems = computed(() => !managesSession.value ? 0
   : (props.session.secretsWithdrawn ? 1 : 0) + (props.session.scheduleSecretsOutdated || props.session.secretsPendingRestart ? 1 : 0))
 const startupFailure = computed(() => props.session.failureReason || '')
@@ -1033,6 +1035,7 @@ function interruptWorkspaceAgent() {
 </script>
 <template>
   <div class="term-wrap" :class="{ 'bars-hidden': barsHidden, 'sheet-open': decisionSheet }" :data-shown-view="view">
+    <ActionDialog ref="actionDialog" />
     <!-- A phone's own row for the session's name (#783). In the bar below it shared one row with five
          views, ⚠ and ⋯, and with all of them it was down to one letter. -->
     <header class="phone-head" data-phone-head>

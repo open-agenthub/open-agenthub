@@ -1,4 +1,5 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { computed, ref, onMounted } from 'vue'
 import { MCP_CUT_OFF } from '../lib/project-mcp.js'
 import { api } from '../api.js'
@@ -8,6 +9,7 @@ import LibraryShareControls from './LibraryShareControls.vue'
 
 // Personal MCP library (mode=personal) or admin org catalog (mode=org).
 // Own / org entries are editable; personal entries shared by others are read-only.
+const actionDialog = ref(null)
 const props = defineProps({
   isAdmin: { type: Boolean, default: false },
   mode: { type: String, default: 'personal' } // 'personal' | 'org'
@@ -199,14 +201,16 @@ async function savedButPending(e) {
   return true
 }
 
-async function remove(item) {
-  if (!confirm(`Delete MCP server "${item.name}"? ${MCP_CUT_OFF}`)) return
-  error.value = ''
-  try {
-    if (isOrg.value) await api.deleteAdminMcpServer(item.id)
-    else await api.deleteMcpServer(item.id)
-    await load()
-  } catch (e) { if (!await savedButPending(e)) error.value = String(e.message || e) }
+function remove(item) {
+  actionDialog.value.open({ title: `Delete MCP server “${item.name}”?`, message: MCP_CUT_OFF, action: 'Delete server', cancel: 'Keep', danger: true,
+    run: async () => {
+      error.value = ''
+      try {
+        if (isOrg.value) await api.deleteAdminMcpServer(item.id)
+        else await api.deleteMcpServer(item.id)
+        await load()
+      } catch (e) { if (!await savedButPending(e)) throw e }
+    } })
 }
 
 // Sharing expander: personal owners on own items; org catalog always (admin tab).
@@ -226,6 +230,7 @@ const note = computed(() => isOrg.value
 
 <template>
   <div class="embed">
+    <ActionDialog ref="actionDialog" />
     <div class="embed-inner">
       <h3 class="pane-head">{{ title }}</h3>
       <p class="note">{{ note }}</p>

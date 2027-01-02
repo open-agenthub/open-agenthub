@@ -1,9 +1,11 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { ref, onMounted } from 'vue'
 import { api } from '../api.js'
 import { connectGitProvider } from '../lib/git-sign-in.js'
 import { docsUrl } from '../lib/docs.js'
 
+const actionDialog = ref(null)
 const emit = defineEmits(['close'])
 const props = defineProps({ embedded: { type: Boolean, default: false } })
 const providers = ref([])
@@ -18,13 +20,15 @@ async function load() {
 }
 
 async function connect(p) {
-  try { await connectGitProvider(p) } catch (e) { error.value = String(e.message || e) }
+  try { await connectGitProvider(p, actionDialog.value) } catch (e) { error.value = String(e.message || e) }
 }
 
-async function disconnect(p) {
-  if (!confirm(`Disconnect ${p.displayName}?`)) return
-  try { await api.gitDisconnect(p.id); await load() }
-  catch (e) { error.value = String(e.message || e) }
+function disconnect(p) {
+  actionDialog.value.open({ title: `Disconnect ${p.displayName}?`, action: 'Disconnect', cancel: 'Keep', danger: true,
+    run: async () => {
+      error.value = ''
+      await api.gitDisconnect(p.id); await load()
+    } })
 }
 
 onMounted(() => {
@@ -37,6 +41,7 @@ onMounted(() => {
 
 <template>
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')">
+    <ActionDialog ref="actionDialog" />
     <div :class="embedded ? 'embed-inner' : 'modal'">
       <h3>Account · Git connections</h3>
       <p class="note">
