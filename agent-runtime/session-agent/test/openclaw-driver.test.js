@@ -25,18 +25,10 @@ test('OpenClaw driver exposes the provider state contract', () => {
     localImagePaths: true,
     mcpImages: true
   });
-  assert.deepEqual(driver.stateExcludes, [
-    '.openclaw/agents/main/agent/auth-profiles.json',
-    '.openclaw/agents/main/agent/openclaw-agent.sqlite',
-    '.openclaw/agents/main/agent/openclaw-agent.sqlite-wal',
-    '.openclaw/agents/main/agent/openclaw-agent.sqlite-shm',
-    '.openclaw/agents/*/agent/auth-profiles.json',
-    '.openclaw/agents/*/agent/openclaw-agent.sqlite',
-    '.openclaw/agents/*/agent/openclaw-agent.sqlite-wal',
-    '.openclaw/agents/*/agent/openclaw-agent.sqlite-shm',
-    '.openclaw/media/agenthub',
-    '.openclaw/openclaw.json.bak*'
-  ]);
+  // What is saved is said by state.js (openclaw-state.test.js). A conversation must not be excluded here.
+  assert.equal(driver.stateStage, path.join(runtimeDir, 'openclaw', 'state.js'));
+  assert.ok(driver.stateExcludes.includes('.openclaw/agents/*/agent/auth-profiles.json.*') && driver.stateExcludes.includes('.openclaw/state'));
+  assert.ok(!driver.stateExcludes.some(entry => /openclaw-agent\.sqlite(?:-wal)?$/.test(entry)));
   assert.equal(typeof driver.prepare, 'function');
 });
 
@@ -300,8 +292,8 @@ test('OpenClaw entrypoint owns state dir, auth mode, watcher, and stale-auth ord
   assert.match(entrypoint, /OPENCLAW_AGENT_DIR=.*agents\/.*\/agent/);
   assert.match(entrypoint, /OPENCLAW_AUTH_FILE=.*auth-profiles\.json/);
   assert.match(entrypoint, /rm -f "\$OPENCLAW_AUTH_FILE"/);
-  assert.match(entrypoint, /agents\/\*\/agent\/auth-profiles\.json/);
-  assert.match(entrypoint, /agents\/\*\/agent\/openclaw-agent\.sqlite/);
+  assert.doesNotMatch(entrypoint, /rm [^\n]*(?:\\\n[^\n]*)*openclaw-agent\.sqlite/);
+  assert.match(entrypoint, /state\.js" aside\nsource "\$COMMON_ENTRYPOINT"\nnode "\$OPENCLAW_RUNTIME\/state\.js" back/);
   assert.match(entrypoint, /\/secrets\/openclaw\/auth-profiles\.json/);
   assert.match(entrypoint, /sign-in\.js" prepare \/secrets\/openclaw\/auth-profiles\.json/);
   assert.match(entrypoint, /auth-watcher\.js" &\n.*\n\s*echo "\$!" > \/tmp\/agenthub-auth-watcher\.pid/);

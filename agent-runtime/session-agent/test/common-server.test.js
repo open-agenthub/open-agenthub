@@ -368,6 +368,33 @@ test('common transport applies optional stateExcludes as extra tar excludes', ()
   assert.match(signature, /-path "\.openclaw\/agents\/\*\/agent\/openclaw-agent\.sqlite" -o /);
 });
 
+test('a driver that prepares its state itself: nothing is uploaded when that fails, and the person hears it once', async t => {
+  const log = t.mock.method(console, 'error', () => {});
+  t.mock.method(console, 'warn', () => {});
+  const harness = createHarness({ AGENTHUB_STATE_PUT_URL: 'https://storage.invalid/state' }, { stateStage: '/opt/x/state.js' }, { deferExec: true });
+  // The line in the terminal is taken in first, so the next run starts a moment later.
+  const run = async () => { await waitForExport(() => { if (!harness.pendingExec.length) harness.intervals[0].callback(); return harness.pendingExec.length; }); harness.pendingExec.shift()(null, SIGNATURE_A); };
+  const told = () => log.mock.calls.map(call => String(call.arguments[0])).filter(line => line.includes('is not being saved'));
+  await run();
+  assert.deepEqual(harness.commands.at(-1).args, ['/opt/x/state.js', 'stage', '/tmp/agenthub-state-proof/staged', '/tmp/agenthub-state-proof/names']);
+  assert.equal(harness.commands.at(-1).options.cwd, '/home/agent');
+  harness.pendingExec.shift()(new Error('exit 1'), '', 'trace with a value\n[openclaw] database disk image is malformed\n');
+  const before = harness.commands.length;
+  await run();
+  harness.pendingExec.shift()(new Error('exit 1'), '', '[openclaw] database disk image is malformed\n');
+  assert.equal(harness.commands.length, before + 2);
+  assert.ok(!harness.commands.some(command => command.file === 'curl'));
+  assert.equal(told().length, 1);
+  assert.match(told()[0], /database disk image is malformed\. What was saved before stays/);
+  assert.doesNotMatch(told()[0], /trace with/);
+  await run();
+  harness.pendingExec.shift()(null, 'agents/main/new.sqlite\n', '');
+  assert.match(harness.commands.at(-1).args[1], /--null --files-from="\$3" -C "\$4" "\.test-agent"/);
+  assert.deepEqual(harness.commands.at(-1).args.slice(2), ['sh', '/tmp/agenthub-state-proof/state.tgz', '/home/agent', '/tmp/agenthub-state-proof/names', '/tmp/agenthub-state-proof/staged']);
+  harness.pendingExec.shift()();
+  assert.equal(harness.commands.at(-1).file, 'curl');
+});
+
 test('common transport keeps the last archive unless tar finished, accepting files changed while read', () => {
   const harness = createHarness({ AGENTHUB_STATE_PUT_URL: 'https://storage.invalid/state' });
   harness.intervals[0].callback();

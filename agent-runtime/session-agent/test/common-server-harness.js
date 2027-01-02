@@ -170,7 +170,7 @@ function createHarness(environment = {}, driverOverrides = {}, harnessOptions = 
         commands.push(options ? { file, args, options } : { file, args });
         if (harnessOptions.deferExec) return void pendingExec.push(callback);
         const result = harnessOptions.execResult?.(args[1], file) ?? {};
-        callback(result.error, result.stdout);
+        callback(result.error, result.stdout, result.stderr);
       },
       fs: {
         mkdtempSync(prefix) { return harnessOptions.mkdtempSync?.(prefix) ?? prefix + 'proof'; },

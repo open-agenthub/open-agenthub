@@ -7,6 +7,8 @@ entrypoint (`agent-runtime/common/entrypoint-common.sh`) downloads and unpacks b
 starts. This file records when that archive is written and why; the commands themselves live in
 `agent-runtime/common/state-archive.js`.
 
+For OpenClaw a script of its own says what is saved: [openclaw-state.md](openclaw-state.md).
+
 ## What it used to cost
 
 Until 0.13.0 the agent ran `tar czf` over the whole directory on every 30-second persistence

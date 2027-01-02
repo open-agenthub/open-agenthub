@@ -208,20 +208,18 @@ module.exports = {
   readUsage,
   limitPatterns,
   // authFilename: AgentHub Secret key + root state-tar exclusion under ~/.openclaw/.
-  // stateExcludes: nested agent-store credentials (JSON + SQLite) for every agent id.
-  // Runtime restore imports Secret into agents/main/agent/ via sync-auth-profiles.js.
+  // stateStage says what is saved; stateExcludes holds for that as well.
+  stateStage: path.join(__dirname, 'state.js'),
   modelEvidence: 'activity',
   name: 'OpenClaw', stateDir: '.openclaw', authFilename: 'auth-profiles.json',
   attachmentCapabilities: Object.freeze({
     nativeImages: false, localImagePaths: true, mcpImages: true }),
   stateExcludes: [
     '.openclaw/agents/main/agent/auth-profiles.json',
-    '.openclaw/agents/main/agent/openclaw-agent.sqlite',
-    '.openclaw/agents/main/agent/openclaw-agent.sqlite-wal',
-    '.openclaw/agents/main/agent/openclaw-agent.sqlite-shm',
     '.openclaw/agents/*/agent/auth-profiles.json',
-    '.openclaw/agents/*/agent/openclaw-agent.sqlite',
-    '.openclaw/agents/*/agent/openclaw-agent.sqlite-wal',
+    '.openclaw/agents/*/agent/auth-profiles.json.*',
+    // Not on the list of state.js either. Here they keep an idle session from looking changed.
+    '.openclaw/state', '.openclaw/client', '.openclaw/control', '.openclaw/logs', '.openclaw/tmp', '.openclaw/cache', '.openclaw/locks',
     '.openclaw/agents/*/agent/openclaw-agent.sqlite-shm',
     // Copies of session files (terminalAttachmentPath); the originals stay in session storage.
     '.openclaw/media/agenthub',

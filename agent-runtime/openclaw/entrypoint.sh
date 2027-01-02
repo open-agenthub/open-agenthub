@@ -6,7 +6,11 @@ COMMON_ENTRYPOINT=/opt/session-agent/common/entrypoint-common.sh
 if [ -f /opt/agenthub/session-agent/common/entrypoint-common.sh ]; then
   COMMON_ENTRYPOINT=/opt/agenthub/session-agent/common/entrypoint-common.sh
 fi
+# Before the saved state is unpacked. This file is used before RUNTIME is known.
+OPENCLAW_RUNTIME="$(dirname "$(dirname "$COMMON_ENTRYPOINT")")/openclaw"
+node "$OPENCLAW_RUNTIME/state.js" aside
 source "$COMMON_ENTRYPOINT"
+node "$OPENCLAW_RUNTIME/state.js" back
 
 # OpenClaw state lives under ~/.openclaw (or $OPENCLAW_STATE_DIR).
 export OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-$HOME/.openclaw}"
@@ -65,13 +69,9 @@ EXEC_POLICY_SUMMARY="$(node "$RUNTIME/openclaw/exec-policy.js" \
   "$OPENCLAW_CONFIG_PATH" "$OPENCLAW_STATE_DIR/exec-approvals.json")"
 echo "[entrypoint] OpenClaw exec policy: $EXEC_POLICY_SUMMARY"
 
-# State restore always precedes authentication, and archived credentials are never trusted.
-# Scrub AgentHub root auth file and every nested agent-store credential path.
-rm -f "$OPENCLAW_AUTH_FILE" \
-  "$OPENCLAW_STATE_DIR"/agents/*/agent/auth-profiles.json \
-  "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite \
-  "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-wal \
-  "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-shm
+# State restore always precedes authentication, and archived credentials are never trusted. sign-in.js removes what OpenClaw
+# itself keeps of them.
+rm -f "$OPENCLAW_AUTH_FILE"
 case "${AGENTHUB_AUTH_MODE:-}" in
 apikey)
   # OpenClaw's own places for sign-ins, and copies of an imported one that an interrupted start left behind.
