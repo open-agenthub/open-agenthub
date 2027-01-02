@@ -408,9 +408,9 @@ Signal has neither buttons nor edits:
 - The number decides, as for the owner: verified, switched on, and unique in the database. A receipt also keeps the number
   it was sent to, so a number that now belongs to somebody else answers nothing.
 
-The service (0.94) can lose a message that arrives while it hands over the one before. In `tests/SignalServiceProof` the
-second of two was lost when they came together, and none from 5 ms apart. The hub never sees it, so its sender gets no
-reply. An answer is still accepted only once.
+The service (0.94) can lose a message that arrives while it hands over the one before. With that program the second
+of two messages was lost in 13 of 14 tries when they came together, and in none of 6 from 5 ms apart (#1166). The hub
+never sees it, so its sender gets no reply. An answer is still accepted only once.
 
 While two hubs overlap in an update, both receive each Signal message. The conditional update still accepts one answer,
 but the person can get two replies to it.
