@@ -112,7 +112,9 @@ public sealed class SessionSharingService(
             if (SessionAccessRules.ForRecipient(access.Session, access.Grants) is { } result)
                 resolved.Add(SharedSessionSanitizer.Sanitize(result).WithDeadline(access.Session) with
                 {
-                    SendMessages = access.SendMessages,
+                    SendMessages = SessionAccessRules.CanWriteTerminal(result.Level) ? access.Messages != SharedMessages.None : null,
+                    Messages = SessionAccessRules.CanWriteTerminal(result.Level) ? access.Messages : null,
+                    ProjectMessages = access.ProjectMessages && SessionAccessRules.CanWriteTerminal(result.Level),
                     ProjectId = access.ProjectId,
                     ProjectName = access.ProjectName,
                     AuthMode = access.Session.AuthMode,

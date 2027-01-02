@@ -30,7 +30,18 @@ const projectName = computed(() => Object.fromEntries(props.projects.map(p => [p
 function where(s) {
   return [projectName.value[s.projectId], s.description].filter(Boolean).join(' · ')
 }
-const hasSubscription = computed(() => sections.value.shared.some(s => typeof s.sendMessages === 'boolean'))
+// A project can have no session yet: switched on, it covers those that come later.
+const sharedProjects = ref([])
+let projectsAsked = 0
+async function loadProjects() {
+  const mine = ++projectsAsked
+  try {
+    const list = await api.sharedProjects()
+    if (mine === projectsAsked) sharedProjects.value = list
+  } catch { /* The sessions keep their own switches, so this is no error to show. */ }
+}
+watch(() => sections.value.shared.map(s => `${s.projectId} ${s.accessRole}`).sort().join(), loadProjects, { immediate: true })
+const hasSubscription = computed(() => sharedProjects.value.length > 0 || sections.value.shared.some(s => typeof s.sendMessages === 'boolean'))
 const messageLines = ref([])
 watch(hasSubscription, async active => {
   messageLines.value = []
@@ -44,18 +55,31 @@ watch(hasSubscription, async active => {
 
 const savingMessages = ref(null)
 const messageError = ref(null)
-async function toggleMessages(session) {
+async function saveMessages(id, save) {
   if (savingMessages.value) return
-  savingMessages.value = session.id
+  savingMessages.value = id
   messageError.value = null
   try {
-    await api.setSessionMessages(session.id, !session.sendMessages)
+    await save()
     emit('changed')
   } catch (error) {
-    messageError.value = { id: session.id, text: error.message }
+    messageError.value = { id, text: error.message }
   } finally {
     savingMessages.value = null
   }
+}
+const toggleMessages = s => saveMessages(s.id, () => api.setSessionMessages(s.id, !s.sendMessages))
+const toggleProject = p => saveMessages(`project ${p.id}`, async () => {
+  await api.setProjectMessages(p.id, !p.enabled)
+  await loadProjects()
+})
+// In a switched-on project there is a third choice: what the project sends.
+async function chooseMessages(s, event) {
+  const field = event.target
+  const level = field.value
+  await saveMessages(s.id, () => level === 'questions' ? api.resetSessionMessages(s.id) : api.setSessionMessages(s.id, level === 'all'))
+  // Not saved, or another one was being saved: show again what counts.
+  if (messageError.value || s.messages !== level) await nextTick(() => { field.value = s.messages })
 }
 
 function sharedLine(s) {
@@ -147,15 +171,28 @@ function removeOld() {
           </div>
           <button v-if="list.sessions.length > LIMIT" type="button" class="more" :aria-expanded="expanded.has(list.key) ? 'true' : 'false'" :data-more="list.key" @click="toggle(list.key)">{{ expanded.has(list.key) ? 'Show fewer' : `See all ${list.sessions.length}` }}</button>
         </section>
-        <section v-if="sections.shared.length" data-home-shared>
+        <section v-if="sections.shared.length || sharedProjects.length" data-home-shared>
           <h3>Shared with you</h3>
           <p v-for="line in messageLines" :key="line" class="sub wrap" data-shared-chats>{{ line }}</p>
+          <div v-for="p in sharedProjects" :key="p.id" class="shared" :data-shared-project="p.id">
+            <span class="line"><span class="text"><span :id="`project-messages-${p.id}`" class="name wrap">Questions and failures from all sessions in {{ p.name }}</span><span :id="`project-owner-${p.id}`" class="sub wrap">Project shared by {{ p.owner }}. Later sessions are included.</span></span></span>
+            <button type="button" class="soft" role="switch" :aria-labelledby="`project-messages-${p.id}`" :aria-describedby="`project-owner-${p.id}`"
+              :aria-checked="p.enabled" :aria-disabled="!!savingMessages" @click="toggleProject(p)">Send me these · {{ p.enabled ? 'On' : 'Off' }}</button>
+            <span v-if="messageError?.id === `project ${p.id}`" role="alert" class="sub failed wrap">{{ messageError.text }}</span>
+          </div>
           <div v-for="s in sections.shared" :key="s.id" class="shared">
             <button type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
               <SessionMark :session="s" />
               <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :title="sharedLine(s)">{{ sharedLine(s) }}</span></span>
             </button>
-            <button v-if="typeof s.sendMessages === 'boolean'" type="button" class="soft" role="switch"
+            <label v-if="s.projectMessages" class="level">Messages
+              <select :value="s.messages" :aria-label="`Messages for ${s.title}`" @change="chooseMessages(s, $event)">
+                <option value="questions">Questions and failures</option>
+                <option value="all">Everything</option>
+                <option value="none">Nothing</option>
+              </select>
+            </label>
+            <button v-else-if="typeof s.sendMessages === 'boolean'" type="button" class="soft" role="switch"
               :aria-label="`Send me messages for ${s.title}`" :aria-checked="s.sendMessages"
               :aria-disabled="!!savingMessages" @click="toggleMessages(s)">
               Send me messages · {{ s.sendMessages ? 'On' : 'Off' }}
@@ -209,14 +246,16 @@ h3 { margin: 0 0 8px; font-size: 22px; }
 .line { display: flex; align-items: center; gap: 14px; width: 100%; box-sizing: border-box; min-height: 68px; padding: 12px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: none; color: var(--text); font: inherit; text-align: left; }
 .shared { display: flex; flex-wrap: wrap; align-items: center; column-gap: 14px; border-top: 1px solid var(--border); }
 .shared .line { flex: 1 1 280px; min-width: 0; border-top: 0; }
-.shared .soft { margin-block: 4px; }
+.shared .soft, .level { margin-block: 4px; }
+.level { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; }
+.level select { min-height: 40px; max-width: 100%; }
 .line.pick:hover .name { text-decoration: underline; }
 .text { flex: 1; min-width: 0; }
 .name, .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .name { font-size: 16px; font-weight: 600; }
 .sub { color: var(--muted); font-size: 15px; }
 .sub.failed { color: var(--danger); }
-.sub.wrap { white-space: normal; overflow-wrap: anywhere; }
+.sub.wrap, .name.wrap { white-space: normal; overflow-wrap: anywhere; }
 /* Why it failed is the point of the row, and a tooltip does not exist on a phone. Four lines; the
    session page has the whole log. */
 .reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: pre-line; overflow-wrap: anywhere; }
@@ -242,7 +281,7 @@ h3 { margin: 0 0 8px; font-size: 22px; }
 .confirm-actions button { min-height: 40px; }
 .confirm .danger { border-color: var(--danger); color: var(--danger); }
 @media (pointer: coarse), (max-width: 760px) {
-  .soft, .more, .link, .confirm button { min-width: 44px; min-height: 44px; }
+  .soft, .more, .link, .confirm button, .level select { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 760px) { .home { padding-block: 24px; gap: 24px; } /* The bottom bar has the search there, next to New task. */ .find { display: none; } }
 </style>

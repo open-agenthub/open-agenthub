@@ -254,7 +254,7 @@ public sealed class InternalController : AgentResponseController
             if (unattended)
             {
                 foreach (var (platform, text) in await FinalNoticesAsync(rec, body, ct))
-                    await _completions!.QueueAsync(rec, platform, text, ct);
+                    await _completions!.QueueAsync(rec, platform, text, ct, new(Failed: body.Status == "Failed"));
             }
             await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
                 body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: unattended);
@@ -362,7 +362,7 @@ public sealed class InternalController : AgentResponseController
         if (completion)
             await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
                 body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued,
-                    ChatPromptKey.Clean(body.Waiting), ChatPromptKey.Clean(body.Started)));
+                    ChatPromptKey.Clean(body.Waiting), ChatPromptKey.Clean(body.Started), body.Failed));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();

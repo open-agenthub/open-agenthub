@@ -210,6 +210,10 @@ export const api = {
   deleteProjectShare: (id, subjectType, subject) => req('DELETE', `/ee/projects/${encodeURIComponent(id)}/shares/${encodeURIComponent(subjectType)}/${encodeURIComponent(subject)}`),
   findProjectShareRecipients: (id, query) => req('GET', `/ee/projects/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
   sharedChats: () => req('GET', '/sessions/shared/chats'),
+  sharedProjects: () => req('GET', '/sessions/shared/projects'),
+  setProjectMessages: (id, enabled) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/messages`, enabled),
+  // The session follows its project again.
+  resetSessionMessages: (id) => req('DELETE', `/ee/sessions/${encodeURIComponent(id)}/messages`),
   setSessionMessages: (id, enabled) => req('PUT', `/ee/sessions/${encodeURIComponent(id)}/messages`, enabled),
   listSessionShares: (id) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares`),
   createShareUser: (id, data) => req('POST', `/ee/sessions/${encodeURIComponent(id)}/shares/users`, data),
