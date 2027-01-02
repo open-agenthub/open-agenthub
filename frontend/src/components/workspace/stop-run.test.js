@@ -45,3 +45,17 @@ it('keeps the stop during a disappearing pod but offers a retry after one minute
   expect(view.text()).toContain('Could not confirm')
   expect(view.get('button').text()).toBe('Stop run')
 })
+
+it.each([{ launch: 'next' }, { pod: 'replacement' }])('clears the timeout only when the target changes %o', async change => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  api.checkRunStop.mockResolvedValueOnce(target).mockResolvedValueOnce(target).mockResolvedValueOnce({ ...target, ...change })
+  await request()
+  await vi.advanceTimersByTimeAsync(60_000)
+  await view.setProps({ session: { ...session } })
+  await flushPromises()
+  expect(view.text()).toContain('Could not confirm')
+  await view.setProps({ session: { ...session } })
+  await flushPromises()
+  expect(view.text()).toBe('Stop run')
+  expect(api.stopRun).toHaveBeenCalledTimes(1)
+})

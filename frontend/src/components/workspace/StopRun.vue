@@ -12,10 +12,11 @@ const pending = shallowRef(null)
 let deadline
 function follow(target) {
   clearTimeout(deadline)
+  notice.value = ''
   pending.value = target
   if (target && !target.updateRuntime) {
     deadline = setTimeout(() => {
-      pending.value = null
+      // Keep tracking this target so the next run cannot inherit the warning.
       notice.value = 'Could not confirm the stop. Check the run and try again.'
     }, 60_000)
   }
@@ -39,7 +40,7 @@ async function confirmStop() {
   if (busy.value) return
   const { id, title, mode } = props.session
   busy.value = true
-  notice.value = ''
+  follow(null)
   try {
     const target = await api.checkRunStop(id)
     if (!dialog.value) return
@@ -64,7 +65,7 @@ async function confirmStop() {
 
 <template>
   <span v-if="pending?.updateRuntime" role="status">Update the session runtime to stop a run here. You can still use Ctrl+C in Terminal.</span>
-  <span v-else-if="pending" role="status">Stopping and saving…</span>
+  <span v-else-if="pending && !notice" role="status">Stopping and saving…</span>
   <template v-else>
     <span v-if="notice" role="alert">{{ notice }}</span>
     <button type="button" class="danger stop" :aria-disabled="busy" @click="confirmStop">Stop run</button>
