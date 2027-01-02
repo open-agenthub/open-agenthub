@@ -6,6 +6,8 @@ const http = require('node:http');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const { execFileSync, spawn } = require('node:child_process');
+const { PageTools } = require('../../browser-runtime/page-tools.mjs');
+const { PageText } = require('../../browser-runtime/page-text.mjs');
 const runtime = path.resolve(__dirname, '../../agent-runtime');
 const load = createRequire(path.join(runtime, 'session-agent/package.json'));
 const { Client } = load('@modelcontextprotocol/sdk/client/index.js');
@@ -31,17 +33,30 @@ await import('./shipped.mjs');
     res.setHeader('content-type', 'text/html');
     res.end('<title>Proof</title><button aria-label="Continue" onclick="this.textContent=123;this.ariaLabel=123">Continue</button>');
   });
-  const hub = http.createServer((req, res) => {
-    if (req.headers['x-agent-token'] !== 'synthetic' || req.url !== '/session/browser') {
+  const actions = [];
+  const hub = http.createServer(async (req, res) => {
+    if (req.headers['x-agent-token'] !== 'synthetic' || req.method !== 'POST' ||
+        !['/session/browser', '/session/browser/page'].includes(req.url)) {
       res.writeHead(403).end();
       return;
     }
     asked.push([req.headers['x-agent-run'], req.headers['x-agent-pod']]);
-    res.end(JSON.stringify({ phase: 'Running', cdpEndpoint }));
+    // Keep the debugging address with the supervisor so a direct connection cannot pass the proof.
+    if (req.url === '/session/browser') return res.end(JSON.stringify({ phase: 'Running' }));
+    try {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const request = JSON.parse(body);
+      actions.push(request.action);
+      res.end(JSON.stringify(await tools.handle(request)));
+    } catch (error) {
+      console.error(error);
+      res.writeHead(500).end();
+    }
   });
   const client = new Client({ name: 'proof', version: '1' });
   const asked = [];
-  let cdpEndpoint, chrome;
+  let tools, chrome;
   try {
     for (const server of [hub, page]) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const env = {
@@ -72,7 +87,7 @@ await import('./shipped.mjs');
     }
     chrome = spawn(process.env.CHROMIUM, ['--headless', '--remote-debugging-port=0', '--user-data-dir=' + path.join(home, 'profile'),
       ...(process.env.CHROMIUM_FLAGS || '').split(' ').filter(Boolean), 'about:blank'], { env: { HOME: home, PATH: env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH, FONTCONFIG_FILE: process.env.FONTCONFIG_FILE }, stdio: ['ignore', 'ignore', 'pipe'] });
-    cdpEndpoint = await new Promise((resolve, reject) => {
+    const cdpEndpoint = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(Error('Chromium startup timed out')), 30000);
       chrome.on('error', reject);
       chrome.on('exit', () => { clearTimeout(timer); reject(Error('Chromium stopped')); });
@@ -81,6 +96,7 @@ await import('./shipped.mjs');
         if (match) { clearTimeout(timer); resolve(match[1]); }
       });
     });
+    tools = new PageTools(cdpEndpoint, new PageText().read);
     await client.connect(new StdioClientTransport(entry));
     assert.match(client.getInstructions(), mode === 'scheduled' ? /nobody can help/ : /shown live to the user/);
     async function call(name, args = {}) {
@@ -93,11 +109,12 @@ await import('./shipped.mjs');
     assert.match(snapshot, /Continue/);
     await call('browser_click', { ref: snapshot.match(/e\d+-\d+/)[0] });
     assert.equal(JSON.parse(await call('browser_snapshot')).elements[0].name, '123');
-    assert.ok(asked.length);
+    assert.deepEqual(actions, ['open', 'navigate', 'snapshot', 'click', 'snapshot']);
     for (const headers of asked) assert.deepEqual(headers, run);
     console.log(mode + ': navigation, snapshot, click and changed snapshot passed.');
   } finally {
     await client.close();
+    tools?.close();
     if (chrome?.exitCode === null && chrome.pid) {
       const done = new Promise(resolve => chrome.once('exit', resolve));
       chrome.kill();
