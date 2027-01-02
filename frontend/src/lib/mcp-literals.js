@@ -16,3 +16,5 @@ export function hasLiteralMcpValues(configJson) {
     })
   })
 }
+
+export const LITERAL_WARNING = 'This raw entry contains literal header or environment values. When shared, it is delivered as written: recipients cannot see these values in the UI, but their agents can read them from the session MCP config. Use an API entry or a secret reference supported by your agent instead.'
