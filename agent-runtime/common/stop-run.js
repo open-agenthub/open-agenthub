@@ -16,9 +16,18 @@ function stopRun(term) {
   const root = identity(term.pid);
   if (!root || root.parent !== process.pid) return null;
   const tree = new Map([[term.pid, root.born]]);
+  const skipped = new Set();
+  let unreadable = false;
   function collect() {
     const children = new Map();
-    for (const name of fs.readdirSync('/proc')) {
+    let names;
+    try { names = fs.readdirSync('/proc'); }
+    catch {
+      if (!unreadable) console.warn('[agent] Cannot list processes. Stopping known children only.');
+      unreadable = true;
+      names = [];
+    }
+    for (const name of names) {
       if (!/^\d+$/.test(name)) continue;
       const item = identity(Number(name));
       if (!item) continue;
@@ -35,10 +44,12 @@ function stopRun(term) {
   }
   function signalTree(signal, includeRoot) {
     for (const [pid, born] of tree) {
-      if (!includeRoot && pid === term.pid) continue;
+      if ((!includeRoot && pid === term.pid) || skipped.has(pid)) continue;
       if (identity(pid)?.born !== born) continue;
       try { process.kill(pid, signal); } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
+        if (error.code === 'ESRCH') continue;
+        skipped.add(pid);
+        console.warn('[agent] Cannot signal process ' + pid + '. Skipping it.');
       }
     }
   }
@@ -60,6 +71,8 @@ function stopRun(term) {
       signalTree(attempt < 20 ? 'SIGTERM' : 'SIGKILL', false);
       await new Promise(resolve => setTimeout(resolve, 50));
     }
+    collect();
+    if (tree.size) console.warn('[agent] Processes still running after stop: ' + tree.size);
   };
 }
 

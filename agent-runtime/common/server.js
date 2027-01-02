@@ -1684,7 +1684,10 @@ function createCommonServer(options = {}) {
     if (finishStop) {
       const finish = finishStop;
       finishStop = null;
-      return finish().then(() => handleAgentExit(0));
+      // A cleanup failure must not prevent the final snapshot and status report.
+      return finish().catch(() => {
+        console.warn('[agent] Could not finish process cleanup. Saving the run.');
+      }).then(() => handleAgentExit(0));
     }
     const message = endMessage(exitCode, signal);
     remember(message);
