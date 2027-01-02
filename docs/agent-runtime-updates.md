@@ -336,11 +336,12 @@ the old 5-minute timeout.
 
 ### Slash command lists
 
-Each runtime's `slash-commands.js` records the built-in commands of its pinned CLI for the
-Workspace composer's completion (`docs/slash-commands.md`), read off the CLI's own "/" menu in a
-PTY. After a bump, read the menu of the new version the same way and update the list and the
-`cli` label. A stale list fails nothing: a removed command is still offered and the CLI answers it
-as unknown, a new one is missing from the completion but still runs when typed.
+Each runtime records the built-in commands of its pinned CLI for the Workspace composer's completion
+(`docs/slash-commands.md`). After a bump a session-agent test fails until the list is from the new version:
+
+- Claude Code, Codex, Cursor: run `node tests/SlashCommandProof/record.mjs <agent>` and commit the file it writes. It
+  needs no account and no answers, so a bump for a security fix does not wait for somebody who reads menus.
+- OpenCode, OpenClaw: read the "/" menu of the new version and change `slash-commands.js` by hand.
 
 ### Model list probes
 

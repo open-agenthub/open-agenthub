@@ -136,6 +136,23 @@ describe('slash commands in the composer', () => {
     expect(none.find('[data-slash-menu]').exists()).toBe(false)
   })
 
+  it('says when a command opens a screen in the terminal, in the list and before it is sent', async () => {
+    const wrapper = composer({ loadCommands: vi.fn().mockResolvedValue({ commands: [...commands,
+      { name: 'status', source: 'builtin', description: 'Show the status', terminal: true },
+      { name: 'goal', source: 'builtin', description: 'Set a goal', argumentHint: '<condition>', terminal: true }] }) })
+    await type(wrapper, '/')
+    const marked = wrapper.findAll('[data-slash-option]').filter(option => option.find('.slash-source').exists())
+      .map(option => option.get('.slash-source').text())
+    expect(marked).toEqual(['in the terminal', 'in the terminal', 'custom'])
+    await type(wrapper, '/status ')
+    expect(wrapper.get('[data-slash-terminal]').text()).toContain('/status opens a screen in the agent terminal')
+    // With its argument it does its work without the screen.
+    await type(wrapper, '/goal all tests pass')
+    expect(wrapper.find('[data-slash-terminal]').exists()).toBe(false)
+    await type(wrapper, '/compact ')
+    expect(wrapper.find('[data-slash-terminal]').exists()).toBe(false)
+  })
+
   it('does not offer commands mid-message, where the CLI would not run them', async () => {
     const wrapper = composer()
     await type(wrapper, '/')

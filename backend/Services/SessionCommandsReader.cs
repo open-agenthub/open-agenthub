@@ -18,7 +18,7 @@ public interface ISessionCommandsReader
 public sealed class SessionCommandsReader(
     IAgentPodRequests pods, ISessionService sessions, IConfiguration configuration) : ISessionCommandsReader
 {
-    // The session agent caps its list at 400 entries of short text, well under this.
+    // The session agent caps its list at 800 entries of short text, under this.
     private const int MaxBytes = 512 * 1024;
 
     public async Task<string?> ReadAsync(SessionRecord session, CancellationToken ct)
