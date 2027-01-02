@@ -421,10 +421,11 @@ messages, with the owner's secret store.
 - *Rejected: the copies of each session, as for messages.* A list of 15 sessions would take 45 reads, and a
   deleted session has none.
 
-## Copies for direct Collaborators
+## Copies for Collaborators
 
 On Enterprise, a private Telegram chat, the bot's direct message in Slack or a verified Signal number can receive results, failures
-and decisions from a session shared directly with its account as Collaborator.
+and decisions from a session shared directly with its account as Collaborator. People with access through a group, a project or
+a parent session get them when they [switch them on](session-sharing.md#messages-for-access-through-a-group-a-project-or-a-parent-session-949).
 A command approval notice names the owner and offers no approval action.
 See [session sharing](session-sharing.md#private-chat-copies-for-direct-collaborators-949) for eligibility and removal.
 
@@ -439,9 +440,21 @@ can give up after three seconds, less than the time a chat needs for a long
 answer. Sharing the request deadline would lose copies or the owner's message.
 The copies use `ChatDeliveries` like the owner's messages, but an instance of their own. In a common one a session
 shared with many people could use up the room and the owner's message would be dropped. One queue for each
-session keeps its events in order. It hands over to one for each person and chat, so nobody waits for a slow chat of
-somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
+session keeps its events in order. It hands over to one for each person and chat, across all sessions, so nobody waits for
+a slow chat of somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
 delivery receipt and the same conditional update as a web answer.
+
+Somebody can switch on a project with many sessions, and their own sessions write to the same conversation. Telegram and
+Slack take about one message a second there. So the copies go out two seconds apart. When a chat refuses a message, the
+person's own ones come first: they are repeated up to three times within 30 seconds, as soon as the chat allows. A
+copy waits two seconds longer and is repeated until the two minutes of its delivery are over. Rejected: one
+repetition for both. A copy could take the place again, and the person's own message was lost (`TelegramClient.Pause`).
+At most 100 copies wait for one person and chat; more are dropped with a line in the log.
+
+`chat_completions.failed` marks a waiting notice as a failure, for people who get failures but no results. A hub of the
+version before does not write it. Without the mark the notice counts as a result, and people who chose failures only do not get it.
+There is one exception to what they chose: a result and a failure reported within the same three seconds become one
+notice. It counts as a failure, so they get the text of the result with it. Dropping the notice would lose the failure.
 
 In Slack the parts of a long message follow in the thread of the first one. Only the first has buttons and a receipt:
 a reply in the thread names no part. Parts beside each other would leave open which one a reply belongs to.

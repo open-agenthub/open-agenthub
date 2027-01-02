@@ -87,7 +87,7 @@ public sealed partial class SharedChatRelay
         var t = copy.Target;
         var info = await sessions.GetSessionAsync(t.Owner, t.Session, ct);
         if (info is not { Phase: "Running", PodIp.Length: > 0 }) return Failed;
-        var input = $"[Reply from {Name(t.Recipient)}] {text}";
+        var input = TypedText.Reply(Name(t.Recipient), text);
         string result = "Answer accepted.";
         Task Report(string message) { result = message; return Task.CompletedTask; }
         if (await SendAsync(info.Agent, id, t.Session, t.Recipient, info.PodIp, input, copy, null, Report, ct))

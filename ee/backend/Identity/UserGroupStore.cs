@@ -60,6 +60,8 @@ public sealed class UserGroupStore
                 PRIMARY KEY (owner, group_name)
             );
             CREATE INDEX IF NOT EXISTS idx_user_groups_group ON user_groups(group_name);
+            -- Whose identity-provider groups were dropped because it did not answer, not because they left them.
+            CREATE TABLE IF NOT EXISTS user_groups_expired (owner TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS group_roles (
                 group_name TEXT PRIMARY KEY,
                 role       TEXT NOT NULL CHECK (role IN ('admin', 'user')),
@@ -95,7 +97,7 @@ public sealed class UserGroupStore
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
-        await using (var del = new NpgsqlCommand("DELETE FROM user_groups WHERE owner = @o", conn, tx))
+        await using (var del = new NpgsqlCommand("DELETE FROM user_groups WHERE owner = @o; DELETE FROM user_groups_expired WHERE owner = @o", conn, tx))
         {
             del.Parameters.AddWithValue("o", owner);
             await del.ExecuteNonQueryAsync(ct);
@@ -122,13 +124,19 @@ public sealed class UserGroupStore
     {
         // Every successful sync rewrites all rows, so the newest updated_at is the last success.
         const string sql = """
-            DELETE FROM user_groups WHERE owner = @o
-              AND (SELECT max(updated_at) FROM user_groups WHERE owner = @o) < now() - @age
+            WITH dropped AS (
+                DELETE FROM user_groups WHERE owner = @o
+                  AND (SELECT max(updated_at) FROM user_groups WHERE owner = @o) < now() - @age
+                RETURNING owner
+            ), marked AS (
+                INSERT INTO user_groups_expired SELECT DISTINCT owner FROM dropped ON CONFLICT DO NOTHING
+            )
+            SELECT count(*)::int FROM dropped
             """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("o", owner);
         cmd.Parameters.AddWithValue("age", maxAge);
-        return await cmd.ExecuteNonQueryAsync(ct);
+        return await cmd.ExecuteScalarAsync(ct) is int dropped ? dropped : 0;
     }
 
     /// <summary>The owner's groups from both sources.</summary>

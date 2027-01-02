@@ -7,7 +7,8 @@ numbers are made up.
 
 With a licence key it also shows the copies for Collaborators
 ([docs/session-sharing.md](../../docs/session-sharing.md)): who gets one, that the first answer counts, that a
-Collaborator cannot decide about a command, `!off`, and a removed share.
+Collaborator cannot decide about a command, `!off`, and a removed share. The same for people who come in through
+a group, a project or a parent session and switched messages on.
 
 The tests of the backend answer for the service themselves. They answered with a number where the service sends a
 string, so they passed while nothing worked. This proof takes the answer from the program that we ship.
