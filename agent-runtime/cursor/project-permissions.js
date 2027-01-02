@@ -12,6 +12,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { plain } = require('../common/mcp-entries');
+const { configuredNames } = require('../common/mcp-names');
 const { plainJson, projectRoot } = require('./project-mcp');
 
 const CLAUDE_FILE = '.claude/settings.json';
@@ -143,8 +144,12 @@ function rename(root, file) {
   fs.renameSync(file, to);
   try {
     const exclude = path.resolve(repo, git(repo, ['rev-parse', '--git-path', 'info/exclude']).trim()), line = `*${SUFFIX}*`;
-    const before = fs.existsSync(exclude) ? fs.readFileSync(exclude, 'utf8') : '';
-    if (!before.split('\n').includes(line)) { fs.mkdirSync(path.dirname(exclude), { recursive: true }); fs.appendFileSync(exclude, `${before && !before.endsWith('\n') ? '\n' : ''}${line}\n`); }
+    fs.mkdirSync(path.dirname(exclude), { recursive: true });
+    const fd = fs.openSync(exclude, 'a+'); // one file for both, whatever happens to its name in between
+    try {
+      const before = fs.readFileSync(fd, 'utf8');
+      if (!before.split('\n').includes(line)) fs.writeSync(fd, `${before && !before.endsWith('\n') ? '\n' : ''}${line}\n`);
+    } finally { fs.closeSync(fd); }
   } catch { /* No repository. */ }
 }
 
@@ -201,11 +206,42 @@ function keepOut(workdir, env = process.env) {
   return read(path.join(root, CLAUDE_FILE)) === undefined;
 }
 
+// The CLI compares a server's name without spaces around it and without its own mark for where the server comes from.
+const compared = name => { const mark = name.lastIndexOf('::mcpScope:'); return (mark < 0 ? name : name.slice(0, mark)).trim(); };
+
+/** With "*" for anything, as the CLI does it. No regular expression: the project chooses the pattern, and many "*" would take ages. */
+function matches(pattern, name) {
+  const [first, ...rest] = pattern.toLowerCase().split('*'), last = rest.pop(), text = name.toLowerCase();
+  if (last === undefined) return text === first;
+  let at = first.length;
+  for (const part of rest) { const found = text.indexOf(part, at); if (found < 0) return false; at = found + part.length; }
+  return text.startsWith(first) && text.endsWith(last) && text.length - last.length >= at;
+}
+
+/**
+ * A refusal for "docs.example" has to hold when the session calls that server "docs_example" (docs/mcp-server-names.md). It is
+ * added and not replaced, because the project can have a server of its own with the written name.
+ */
+function withSessionNames(entries, env) {
+  const names = configuredNames(env);
+  return entries.flatMap(entry => {
+    const rule = /^\s*Mcp\s*\((.*)\)\s*$/.exec(entry)?.[1].trim();
+    if (!rule) return [entry];
+    return [entry, ...names.flatMap(([given, name]) => {
+      const first = rule.indexOf(':'), whole = name.trim(), tools = [];
+      if (first >= 0 && matches(rule.slice(0, first).trim(), compared(name))) tools.push(rule.slice(first + 1));
+      // The CLI ends the server at the first colon. A name that holds one is meant as it is written, so that counts as well.
+      if (whole.includes(':') && rule.toLowerCase().startsWith(whole.toLowerCase() + ':')) tools.push(rule.slice(whole.length + 1));
+      return tools.map(tool => `Mcp(${given}:${tool.trim()})`);
+    })];
+  });
+}
+
 /** The project's refusals, for our own list. Only what lies in the folder when the settings are left out. */
 function denied(workdir, env = process.env) {
   const { start, root } = folders(workdir);
   const claude = env.AGENTHUB_PROJECT_SETTINGS === '0' ? null : claudePermissions(claudeFile(root).text);
-  return [...new Set([...cursorFiles(root, start), ...(claude ? [claude] : [])].flatMap(found => found.deny))];
+  return [...new Set(withSessionNames([...cursorFiles(root, start), ...(claude ? [claude] : [])].flatMap(found => found.deny), env))];
 }
 
 // Entries stand in the session's list as in the project's file, except that an MCP tool has no "Mcp()" around it.

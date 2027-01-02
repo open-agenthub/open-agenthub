@@ -88,6 +88,12 @@ What a routine still has to be told is marked on the routine, in the transaction
 goes only after its configuration is written. Looking for routines that select a server is not enough: one that missed
 the removal of its last server selects nothing any more, and only its stored configuration still names it.
 
+Saving a library edit waits only for routines selecting that server directly or through a project.
+Including every pending repair in a save made each unrelated locked routine add about 2.7 seconds
+and appear in the failure count. Deletions and sharing changes still check every marked routine.
+Deferring them to the regular pass could leave a removed server in a routine's mounted configuration
+until the next successful repair. The mark records a change, not the IDs in the previous configuration.
+
 An own server a routine cannot use is left out and named behind ⚠, where any other session refuses to start: nobody is
 there to read the refusal, and the stored configuration would stay as it was, with the server that was taken away.
 
