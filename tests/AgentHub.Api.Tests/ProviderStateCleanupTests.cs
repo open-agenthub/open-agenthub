@@ -27,6 +27,9 @@ public class ProviderStateCleanupTests
     [InlineData(AgentKind.OpenCode, ".opencode/.mcp-auth.json.123.tmp")]
     [InlineData(AgentKind.OpenClaw, ".openclaw/.auth-profiles.json.123.tmp")]
     [InlineData(AgentKind.OpenClaw, ".openclaw/agents/main/agent/.auth-profiles.json.123.tmp")]
+    [InlineData(AgentKind.OpenClaw, ".openclaw/agents/another/agent/codex-home/auth.json")]
+    [InlineData(AgentKind.OpenClaw, ".openclaw/agents/main/agent/codex-home/.credentials.json")]
+    [InlineData(AgentKind.OpenClaw, ".openclaw/.agenthub-left-out/agents/main/agent/codex-home/auth.json")]
     public async Task RemovesOnlyKnownLoginEntries(AgentKind agent, string login)
     {
         using var input = new MemoryStream();
@@ -65,6 +68,9 @@ public class ProviderStateCleanupTests
     [InlineData(AgentKind.Codex, ".codex/.history.123.tmp")]
     [InlineData(AgentKind.Codex, ".cursor/.auth.json.123.tmp")]
     [InlineData(AgentKind.OpenClaw, ".openclaw/agents/main/sessions/.auth-profiles.json.123.tmp")]
+    [InlineData(AgentKind.OpenClaw, ".openclaw/agents/main/agent/codex-home/sessions/auth.json")]
+    [InlineData(AgentKind.OpenClaw, ".openclaw/agents/main/agent/other-home/auth.json")]
+    [InlineData(AgentKind.OpenClaw, ".openclaw/.agenthub-left-out/workspace/auth.json")]
     public void KeepsUnrelatedNamesAndOtherProviders(AgentKind agent, string path)
         => Assert.False(StateArchiveCredentials.Contains(agent, path));
 }

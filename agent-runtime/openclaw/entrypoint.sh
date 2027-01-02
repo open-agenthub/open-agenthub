@@ -67,6 +67,7 @@ node "$RUNTIME/openclaw/session-rules.js" limit
 # Scrub AgentHub root auth file and every nested agent-store credential path.
 rm -f "$OPENCLAW_AUTH_FILE" \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/auth-profiles.json \
+  "$OPENCLAW_STATE_DIR"/{,.agenthub-left-out/}agents/*/agent/codex-home/{auth,.credentials}.json \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-wal \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-shm

@@ -223,6 +223,10 @@ module.exports = {
     '.openclaw/agents/*/agent/openclaw-agent.sqlite',
     '.openclaw/agents/*/agent/openclaw-agent.sqlite-wal',
     '.openclaw/agents/*/agent/openclaw-agent.sqlite-shm',
+    // Codex as the engine of a model keeps a home directory here, and session-rules.js may set it aside. OpenClaw writes these
+    // files again at its start. The threads beside them are saved: without them Codex begins a new one.
+    ...['.openclaw', '.openclaw/.agenthub-left-out'].flatMap(root => ['auth.json', '.credentials.json', 'config.toml*', 'logs_*', 'log', 'tmp', '.tmp', 'shell_snapshots']
+      .map(name => `${root}/agents/*/agent/codex-home/${name}`)),
     // Copies of session files (terminalAttachmentPath); the originals stay in session storage.
     '.openclaw/media/agenthub',
     // OpenClaw rotates up to five copies of openclaw.json on every config write. Copies written
