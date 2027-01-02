@@ -206,6 +206,9 @@ function keepOut(workdir, env = process.env) {
   return read(path.join(root, CLAUDE_FILE)) === undefined;
 }
 
+// The CLI compares a server's name without spaces around it and without its own mark for where the server comes from.
+const compared = name => { const mark = name.lastIndexOf('::mcpScope:'); return (mark < 0 ? name : name.slice(0, mark)).trim(); };
+
 /** With "*" for anything, as the CLI does it. No regular expression: the project chooses the pattern, and many "*" would take ages. */
 function matches(pattern, name) {
   const [first, ...rest] = pattern.toLowerCase().split('*'), last = rest.pop(), text = name.toLowerCase();
@@ -225,9 +228,11 @@ function withSessionNames(entries, env) {
     const rule = /^\s*Mcp\s*\((.*)\)\s*$/.exec(entry)?.[1].trim();
     if (!rule) return [entry];
     return [entry, ...names.flatMap(([given, name]) => {
-      // The name can hold a colon itself; the CLI takes the first one as the end of the server.
-      const end = rule.toLowerCase().startsWith(name.toLowerCase() + ':') ? name.length : rule.indexOf(':');
-      return end > 0 && matches(rule.slice(0, end).trim(), name) ? [`Mcp(${given}:${rule.slice(end + 1).trim()})`] : [];
+      const first = rule.indexOf(':'), whole = name.trim(), tools = [];
+      if (first >= 0 && matches(rule.slice(0, first).trim(), compared(name))) tools.push(rule.slice(first + 1));
+      // The CLI ends the server at the first colon. A name that holds one is meant as it is written, so that counts as well.
+      if (whole.includes(':') && rule.toLowerCase().startsWith(whole.toLowerCase() + ':')) tools.push(rule.slice(whole.length + 1));
+      return tools.map(tool => `Mcp(${given}:${tool.trim()})`);
     })];
   });
 }

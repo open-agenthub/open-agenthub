@@ -30,6 +30,8 @@ const CASES = {
   // The session calls this server "docs_example" (docs/mcp-server-names.md). The CLI's own comparison is asked what it refuses.
   'it forbids a tool of a server that has another name in the session': { servers: ['docs.example'], files: { '.cursor/cli.json': list([], ['Mcp(docs.example:ping)']) }, refuses: { 'docs_example:ping': true, 'docs_example:other': false } },
   'the same in the Claude file, with a wildcard': { servers: ['docs.example', 'notes'], files: { '.claude/settings.json': list([], ['Mcp(Docs.*:*)']) }, refuses: { 'docs_example:ping': true, 'notes:ping': false } },
+  'the same with a space or a mark of Cursor in the name': { servers: [' docs.x ', 'docs.y::mcpScope:user'], files: { '.cursor/cli.json': list([], ['Mcp(docs.x:ping)', 'Mcp(docs.y:ping)']) }, refuses: { 'docs_x:ping': true, 'docs_y_mcpScope_user:ping': true, 'docs_x:other': false } },
+  'the same with a colon in the name': { servers: ['a:b'], files: { '.cursor/cli.json': list([], ['Mcp(a:b:ping)']) }, refuses: { 'a_b:ping': true, 'a_b:other': false } },
   'it forbids a server whose name stays': { servers: ['notes'], files: { '.cursor/cli.json': list([], ['Mcp(notes:*)']) }, refuses: { 'notes:ping': true, 'docs_example:ping': false } },
   // Show that the cases above test something: without our part the project's entries count in this version of the CLI.
   'check of this proof, Cursor file': { without: 'option', files: { '.cursor/cli.json': list(['Shell(**)']) }, want: { allow: ['Shell(**)'], deny: [] } },
@@ -114,6 +116,7 @@ async function start(dir, scenario) {
 }
 
 const cli = prepareCli(), only = process.argv.slice(2), names = Object.keys(CASES).filter(name => !only.length || only.includes(name))
+if (!names.length) { console.error('no case has a name like that'); process.exit(2) }
 let failed = 0
 for (const name of names) {
   const scenario = CASES[name], dir = path.join(ROOT, String(Object.keys(CASES).indexOf(name)))

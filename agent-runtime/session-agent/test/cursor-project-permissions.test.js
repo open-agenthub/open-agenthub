@@ -353,6 +353,11 @@ test('a refusal for a server holds under its name in the session too', t => {
   for (const server of ['docs.*', 'DOCS.Example', '*.example', 'd*s*e', '*']) assert.ok(refused([` Mcp( ${server} : * ) `]).includes('Mcp(docs_example:*)'), server);
   for (const server of ['docsXexample', 'docs.exampl', 'docs', 'docs.example*e', 'notes', '']) assert.deepEqual(refused([`Mcp(${server}:*)`]), [`Mcp(${server}:*)`], server);
   assert.deepEqual(refused(['Mcp(a:b:ping)']), ['Mcp(a:b:ping)', 'Mcp(a_b-2:ping)']);
+  assert.deepEqual(refused(['Mcp(a*:b:ping)']), ['Mcp(a*:b:ping)', 'Mcp(a_b-2:b:ping)']); // the CLI's own reading
+  const odd = { AGENTHUB_MCP_NAMES: JSON.stringify({ docs_x: ' docs.x ', docs_y_mcpScope_user: 'docs.y::mcpScope:user', a_b: 'a:b' }) };
+  assert.deepEqual(refused(['Mcp(docs.x:ping)'], odd), ['Mcp(docs.x:ping)', 'Mcp(docs_x:ping)']);
+  assert.deepEqual(refused(['Mcp(docs.y:ping)'], odd), ['Mcp(docs.y:ping)', 'Mcp(docs_y_mcpScope_user:ping)']);
+  assert.deepEqual(refused(['Mcp(*:b:ping)'], odd).slice(1).sort(), ['Mcp(a_b:b:ping)', 'Mcp(docs_x:b:ping)', 'Mcp(docs_y_mcpScope_user:b:ping)']);
   assert.deepEqual(refused(['Mcp(docs.example)', 'Mcp()']), ['Mcp(docs.example)', 'Mcp()']);
   assert.deepEqual(refused(['Mcp(docs.example:ping)'], {}), ['Mcp(docs.example:ping)']);
   const began = Date.now(); refused([`Mcp(${'*e'.repeat(5000)}x:*)`]); assert.ok(Date.now() - began < 3000);
