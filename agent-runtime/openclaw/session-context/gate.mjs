@@ -105,27 +105,35 @@ const AGENTHUB = 'AgentHub: ';
 const ONLY_AUTO = 'Only a session with auto-approve may do that.';
 
 /** The reason why a call is refused, or ''. */
-export function refusal(event, place) {
+export function refusal(event, place, session = {}) {
   const tool = String(event?.toolName ?? ''), params = event?.params ?? {};
   // The longest name first: "a" and "a__b" can both be servers.
   const server = [...place.servers].sort((a, b) => b.length - a.length).find(({ tools }) => tool.startsWith(tools + '__'));
-  if (server) return ofServer(server, tool.slice(server.tools.length + 2), params, place, event);
+  if (server) return ofServer(server, tool.slice(server.tools.length + 2), params, place, event, session);
   if (tool === 'exec') {
     const asked = ['elevated', 'security', 'ask', 'node'].filter(name => params[name]);
     if (params.host && !['auto', 'gateway'].includes(params.host)) asked.push('host');
+    // The list of the session has commands, and not the variables they may get.
+    if (params.env && Object.keys(params.env).length) return `${AGENTHUB}"env" cannot be used here. Leave it out, or use an option of the command itself.`;
     if (asked.length) return `${AGENTHUB}"${asked.join('", "')}" cannot be used here. Leave it out.`;
     if (place.rulesIntact()) return '';
     return place.forGood?.() ? `${AGENTHUB}the file with the rules for commands was changed again and again, so no command runs until this session is paused and resumed.`
       : `${AGENTHUB}the file with the rules for commands had been changed. It is set again, so try once more.`;
   }
   if (tool === 'sessions_spawn' && params.attachments?.length) return `${AGENTHUB}files cannot be handed to a sub-agent here. Write them to the workspace and name their path.`;
+  if (tool === 'sessions_spawn') {
+    // The folder it works in, as if it wrote a file there. OpenClaw drops the spaces around it, and an empty one.
+    const folder = typeof params.cwd === 'string' ? params.cwd.trim() : params.cwd;
+    if (relative(folder) && !inOurFolders(session, place)) return `${AGENTHUB}Use a full cwd starting with /, or leave it out.`;
+    return folder === undefined || folder === '' ? '' : ofFiles([typeof folder === 'string' ? `${folder}/file` : undefined], place, event, session);
+  }
   if (PASS.has(tool)) return '';
   if (!Object.hasOwn(WRITES, tool)) return `${AGENTHUB}the tool "${tool.replace(/[^\w.-]/g, '').slice(0, 60)}" is not available in this session. ${ONLY_AUTO}`;
   const files = WRITES[tool](params);
-  return ofFiles(files.length ? files : [undefined], place, event);
+  return ofFiles(files.length ? files : [undefined], place, event, session);
 }
 
-function ofServer(server, tool, params, place, event) {
+function ofServer(server, tool, params, place, event, session) {
   const known = Object.hasOwn(FILE_ARGUMENTS, server.name) ? FILE_ARGUMENTS[server.name] : undefined;
   // What a server of the person may write is the person's choice.
   if (!known) return '';
@@ -135,11 +143,17 @@ function ofServer(server, tool, params, place, event) {
     if (!kind) return `${AGENTHUB}the argument "${name.replace(/[^\w.-]/g, '').slice(0, 60)}" of this tool is not checked yet, so it cannot be used here.`;
     if (kind === 'write') files.push(value);
   }
-  return ofFiles(files, place, event);
+  return ofFiles(files, place, event, session);
 }
 
-function ofFiles(files, place, event) {
+const relative = file => typeof file === 'string' && file !== '' && !/^@?[~/]/.test(file);
+
+/** Whether a relative path starts in a folder that `place` knows. Only the conversation of the main agent says so. */
+const inOurFolders = (session, place) => typeof session?.sessionKey === 'string' && session.sessionKey.toLowerCase().startsWith(`agent:${place.agent.toLowerCase()}:`) && !/:(?:subagent|acp):/i.test(session.sessionKey);
+
+function ofFiles(files, place, event, session) {
   for (const file of files) {
+    if (relative(file) && !inOurFolders(session, place)) return `${AGENTHUB}Use a full path starting with / in this conversation.`;
     // Relative to the folder OpenClaw works in, and to the agent's workspace: the two tools do not agree which one it is.
     // And both ways to read ".." after a link: the system goes up from where it leads, OpenClaw shortens a relative path before.
     for (const cwd of place.folders(event)) for (const shorten of [false, true]) {
