@@ -106,7 +106,7 @@ public sealed class LibraryController(
             var saved = await store.SetSharesAsync(
                 type, id, request.All, request.Users, request.Groups, Owner, ct);
             // Routines of people it is no longer shared with mount a copy until their configuration is written again.
-            if (type == LibraryItemTypes.Mcp && sessions is not null) await sessions.SyncMcpServerAsync(id, ct);
+            if (type == LibraryItemTypes.Mcp && sessions is not null) await sessions.SyncMcpServerAsync(id, ct, includePending: true);
             return Ok(saved);
         }
         catch (RoutineMcpPendingException pending)
