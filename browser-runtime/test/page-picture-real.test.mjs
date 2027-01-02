@@ -98,7 +98,7 @@ test('real browser: a picture covers a value the page shows as text', {
       const picture = await session.screenshot();
       if (selector) await isCovered(picture, await place(selector), name);
       else assert.ok((await grey(picture)).all > 1000, name);
-      assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0, 'the cover is gone again');
+      assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0, 'the scrollbar is back');
     });
   }
 
@@ -209,7 +209,7 @@ test('real browser: a picture covers a value the page shows as text', {
       }, VALUE);
       await assert.rejects(session.screenshot(), { message: 'browser_picture_unchecked' }, change);
       assert.equal(taken, 1, 'a second try would tell the page that something was found');
-      assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+      assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0);
     }
     // A frame that comes meanwhile was never searched, whatever is in it.
     await show('<p id="it">a page</p>', `<p>${VALUE}</p>`);
@@ -269,9 +269,9 @@ test('real browser: a picture covers a value the page shows as text', {
   await t.test('a picture that fails keeps its own error and is not tried again', async () => {
     await show(`<p id="it">${VALUE}</p>`);
     meanwhile = async () => { throw new Error('no picture'); };
-    await assert.rejects(session.screenshot(), { message: 'no picture' });
+    await assert.rejects(session.screenshot('png', true), { message: 'no picture' });
     assert.equal(taken, 1);
-    assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+    assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0);
   });
 
   await t.test('many pictures of an open page leave one world in each document', async () => {
@@ -295,7 +295,7 @@ test('real browser: a picture covers a value the page shows as text', {
     await show(`<p id="it">${VALUE}</p>`);
     meanwhile = count => new Promise(resolve => setTimeout(resolve, count * 150));
     for (const picture of await Promise.all([session.screenshot('png', true), session.screenshot('png', true)])) await isCovered(picture, await place('#it'));
-    assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+    assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0);
   });
 
   await t.test('a JPEG is a PNG once a value has to be covered', async () => {
