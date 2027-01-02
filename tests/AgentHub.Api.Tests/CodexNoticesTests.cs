@@ -41,8 +41,34 @@ public class CodexNoticesTests
     [Fact]
     public void AnUnknownFormOfAShellLineIsStillReadable()
     {
-        var note = Shown("<user_shell_command>new form</user_shell_command>", "shell.user_command")!;
-        Assert.Equal(("Shell command", "<user_shell_command>new form</user_shell_command>"), (note.Text, note.Notice!.Body));
+        foreach (var text in new[]
+        {
+            "<user_shell_command>new form</user_shell_command>",
+            Shell("ls", 0, "a").Replace("Exit code: 0", "Exit code: none"),
+            Shell("ls", 0, "a").Replace("Output:", "Result:"),
+            Shell("ls", 0, "a")[..^5],
+            "<user_shell_command>\n<command>\nls\n</command>\n<result>\nExit code: 0\n</result>\n</user_shell_command>",
+            "<user_shell_command>\n<command>\nls\n</command>\n<result>\nExit code: 0\nOutput:\n</result>\n</user_shell_command>"
+        })
+        {
+            var note = Shown(text, "shell.user_command")!;
+            Assert.Equal(("Shell command", text), (note.Text, note.Notice!.Body));
+        }
+        // Without its duration and with space behind it, it is still understood.
+        Assert.Equal("Shell: ls", Shown(Shell("ls", 0, "a").Replace("Duration: 0.0053 seconds\n", "") + "\n ", "shell.user_command")!.Text);
+    }
+
+    // A command's output can be long and hold these tags again and again.
+    [Theory]
+    [InlineData("\n</command>\n<result>\nExit code: 1\nOutput:\n")]
+    [InlineData("\n</command>\n<result>\nExit code: 1\nOutput:\n\n</result>\n</user_shell_command>")]
+    public void ALongLineOfRepeatedPartsIsReadAtOnce(string part)
+    {
+        var text = "<user_shell_command>\n<command>\n" + string.Concat(Enumerable.Repeat(part, 4_000_000 / part.Length));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal("command", Shown(text + "x", "shell.user_command")!.Notice!.Kind);
+        Assert.Equal("command", Shown(text, "shell.user_command")!.Notice!.Kind);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), watch.Elapsed.ToString());
     }
 
     [Fact]

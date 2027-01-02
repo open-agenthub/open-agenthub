@@ -1,5 +1,5 @@
+using System.Globalization;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace AgentHub.Api.Services;
 
@@ -7,9 +7,28 @@ namespace AgentHub.Api.Services;
 // says so, never the text: a prompt with the same markup pasted into it has the kind "user.text".
 public static partial class NativeTranscript
 {
-    // As 0.180.0 writes it. The output is free text and may hold any of these tags, so it ends at the last one.
-    [GeneratedRegex(@"^<user_shell_command>\n<command>\n([\s\S]*?)\n</command>\n<result>\nExit code: (-?\d{1,10})\n(?:Duration: [^\n]*\n)?Output:\n([\s\S]*)\n</result>\n</user_shell_command>\s*$")]
-    private static partial Regex CodexShell();
+    private const string ShellStart = "<user_shell_command>\n<command>\n", ShellMiddle = "\n</command>\n<result>\nExit code: ",
+        ShellOutput = "Output:\n", ShellEnd = "\n</result>\n</user_shell_command>";
+
+    /// <summary>
+    /// The parts of a shell line as 0.180.0 writes it. Plain searches, each once over the text: the output may
+    /// hold any of these tags, so it ends at the last one, and a pattern tried every pair of them.
+    /// </summary>
+    private static (string Command, int Code, string Output)? CodexShell(string text)
+    {
+        text = text.TrimEnd();
+        if (!text.StartsWith(ShellStart, StringComparison.Ordinal) || !text.EndsWith(ShellEnd, StringComparison.Ordinal)) return null;
+        var middle = text.IndexOf(ShellMiddle, ShellStart.Length, StringComparison.Ordinal);
+        if (middle < 0) return null;
+        var line = middle + ShellMiddle.Length;
+        var next = text.IndexOf('\n', line) + 1;
+        if (next == 0 || !int.TryParse(text.AsSpan(line, next - 1 - line), NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var code)) return null;
+        if (string.CompareOrdinal(text, next, "Duration: ", 0, "Duration: ".Length) == 0) next = text.IndexOf('\n', next) + 1;
+        var start = next + ShellOutput.Length;
+        var end = text.Length - ShellEnd.Length;
+        if (next == 0 || start > end || string.CompareOrdinal(text, next, ShellOutput, 0, ShellOutput.Length) != 0) return null;
+        return (text[ShellStart.Length..middle], code, text[start..end]);
+    }
 
     /// <summary>
     /// The note the Workspace shows for a hidden Codex message, or null where it stays hidden: startup context and
@@ -32,12 +51,12 @@ public static partial class NativeTranscript
 
     private static WorkspaceView CodexShellView(string text)
     {
-        if (CodexShell().Match(text) is not { Success: true } run) return Note("command", "Shell command", null, text, MaxToolChars);
-        var command = run.Groups[1].Value.Trim();
+        if (CodexShell(text) is not { } run) return Note("command", "Shell command", null, text, MaxToolChars);
+        var command = run.Command.Trim();
         var line = OneLine(command);
-        var output = run.Groups[3].Value;
+        var output = run.Output;
         // Escape is recorded as code -1, which no command returns by itself.
-        var end = run.Groups[2].Value switch { "0" => "", "-1" => " (stopped)", var code => $" (exit code {code})" };
+        var end = run.Code switch { 0 => "", -1 => " (stopped)", var code => $" (exit code {code})" };
         if (end == " (stopped)" && output.Trim() == "command aborted by user") output = "";
         // The line shows a command of several lines as one, and a long one cut.
         return Note("command", $"Shell: {line}{end}", null, line == command ? output : command + "\n\n" + output, MaxToolChars);
