@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { BrowserSession } from '../../agent-runtime/browser/session.mjs';
+import { takeCovered } from '../page-picture.mjs';
+import { PageText } from '../page-text.mjs';
 import { readPng } from '../png.mjs';
 import { launchBrowser } from './launch-browser.mjs';
 
@@ -60,3 +62,31 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     assert.deepEqual(await shot(2), { part: 2, parts: 1, image: undefined });
   });
 }
+
+test('real browser: a page that gets shorter before its picture says how many parts are left', {
+  skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 60_000,
+}, async t => {
+  const cleanup = [];
+  t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+  const endpoint = await launchBrowser(t, cleanup, undefined, ['--window-size=800,600']);
+  const known = new PageText();
+  let meanwhile;
+  const session = new BrowserSession({
+    start: async () => ({ cdpEndpoint: endpoint }),
+    takePicture: async (page, take, fullPage, clip) => {
+      await meanwhile();
+      return takeCovered(known, page, take, fullPage, clip);
+    }
+  }, chromium);
+  cleanup.push(() => session.drop());
+  await session.start();
+  for (const secret of [false, true]) {
+    if (secret) known.remember('synthetic value', 'login', ['https://signin.example']);
+    await session.page.setContent(page(lines(300)));
+    meanwhile = () => session.page.setContent(page(lines(120)));
+    assert.deepEqual(await session.screenshot('png', true, 3), { part: 3, parts: 2 });
+    // Another failure keeps its own error.
+    meanwhile = async () => { throw new Error('no picture'); };
+    await assert.rejects(session.screenshot('png', true, 2), { message: 'no picture' });
+  }
+});

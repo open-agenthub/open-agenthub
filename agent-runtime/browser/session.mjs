@@ -243,7 +243,14 @@ export class BrowserSession {
       mask: page.frames().map(frame => frame.locator(`[${SECRET_MARK}]`)), maskColor: '#808080'
     });
     // The browser's own process knows what was typed by name, and covers it where the page shows it as text.
-    const data = await (this.backend.takePicture?.(page, take, fullPage, clip) ?? take());
+    let data;
+    try { data = await (this.backend.takePicture?.(page, take, fullPage, clip) ?? take()); }
+    catch (error) {
+      // The page can have become shorter since it was measured, and the part is behind its end now.
+      const now = clip && await this.#partOf(page, part).catch(() => undefined);
+      if (part > now?.parts) return { part, parts: now.parts };
+      throw error;
+    }
     return { data: data.toString('base64'), mimeType: `image/${data[0] === 0xff ? 'jpeg' : 'png'}`, ...(clip && { part, parts: cut.parts }) };
   }
 
