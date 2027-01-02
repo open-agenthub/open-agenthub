@@ -10,7 +10,7 @@ const apiMocks = vi.hoisted(() => ({
     listSessionShares: vi.fn(),
     createShareUser: vi.fn(), updateShareUser: vi.fn(), deleteShareUser: vi.fn(),
     createShareLink: vi.fn(), updateShareLink: vi.fn(), deleteShareLink: vi.fn(),
-    updateMcpPolicy: vi.fn(),
+    updateMcpPolicy: vi.fn(), mcpServers: vi.fn(), listProjects: vi.fn(),
     findShareRecipients: vi.fn().mockResolvedValue([]),
     listShareGroups: vi.fn().mockResolvedValue([]), upsertShareGroup: vi.fn(), deleteShareGroup: vi.fn(),
     getCredentialStatus: vi.fn(), switchSessionGitPats: vi.fn()
@@ -47,10 +47,12 @@ describe('ShareSessionDialog MCP policy', () => {
     const wrapper = mount(ShareSessionDialog, { props: { session } })
     await flushPromises()
 
-    expect(wrapper.get('[data-blocked-servers]').element.value).toBe('filesystem\ngithub')
+    expect(wrapper.get('input[value="filesystem"]').element.checked).toBe(true)
+    expect(wrapper.get('input[value="github"]').element.checked).toBe(true)
+    expect(wrapper.text()).toContain('not found in this session now')
     expect(wrapper.get('[data-blocked-tools]').element.value).toBe('mcp__github__create_issue')
 
-    await wrapper.get('[data-blocked-servers]').setValue('filesystem\ngithub\nslack')
+    await wrapper.get('[data-blocked-servers]').setValue('slack')
     await wrapper.findAll('button').find(b => b.text() === 'Save MCP policy').trigger('click')
     await flushPromises()
 
@@ -58,6 +60,36 @@ describe('ShareSessionDialog MCP policy', () => {
       blockedServers: ['filesystem', 'github', 'slack'],
       blockedTools: ['mcp__github__create_issue']
     })
+  })
+
+  it('combines inline, selected library and project names, preserving exact names', async () => {
+    apiMocks.api.listSessionShares.mockResolvedValue({ mcpPolicy: { blockedServers: ['old', 'a,b'] } })
+    apiMocks.api.mcpServers.mockResolvedValue([{ id: 'm', name: 'catalog' }, { id: 'other', name: 'unused' }])
+    apiMocks.api.listProjects.mockResolvedValue([{ id: 'p', mcpServers: [{ name: 'catalog' }, { name: 'reports' }] }])
+    const wrapper = mount(ShareSessionDialog, { props: { session: {
+      ...session, projectId: 'p', mcpServerIds: ['m'], mcpConfigJson: '{"mcpServers":{"inline":{}}}'
+    } } })
+    await flushPromises()
+    expect(wrapper.findAll('input[value="catalog"]')).toHaveLength(1)
+    expect(wrapper.find('input[value="unused"]').exists()).toBe(false)
+    await wrapper.get('input[value="old"]').setValue(false)
+    for (const name of ['inline', 'catalog', 'reports', 'agenthub_files'])
+      await wrapper.get(`input[value="${name}"]`).setValue(true)
+    await wrapper.get('[data-blocked-servers]').setValue('reports\nextra')
+    await wrapper.findAll('button').find(b => b.text() === 'Save MCP policy').trigger('click')
+    expect(apiMocks.api.updateMcpPolicy).toHaveBeenCalledWith('s1', {
+      blockedServers: ['a,b', 'inline', 'catalog', 'reports', 'agenthub_files', 'extra'], blockedTools: []
+    })
+  })
+
+  it('keeps saved blocks even if the library is unavailable', async () => {
+    apiMocks.api.listSessionShares.mockResolvedValue({ mcpPolicy: { blockedServers: ['reports'] } })
+    apiMocks.api.mcpServers.mockRejectedValueOnce(new Error())
+    const wrapper = mount(ShareSessionDialog, { props: { session: { ...session, mcpServerIds: ['m'] } } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('could not verify')
+    expect(wrapper.get('input[value="reports"]').element.checked).toBe(true)
+    expect(wrapper.get('[data-share-secrets-note]').element.closest('details')).toBeNull()
   })
 
   it.each(['Cursor', 'OpenClaw'])('shows %s capabilities and preserves saved tool rules', async agent => {

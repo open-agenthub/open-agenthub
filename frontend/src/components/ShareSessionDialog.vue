@@ -5,6 +5,7 @@ import { initials } from '../lib/text.js'
 import { isLicenseError } from '../lib/license.js'
 import { gitPatHosts, gitPatName, gitPatSelectionFor } from '../lib/agent.js'
 import LicenseGate from './LicenseGate.vue'
+import BlockedServers from './BlockedServers.vue'
 import RecipientPicker from './RecipientPicker.vue'
 import { foundByText } from '../lib/recipients.js'
 import { groupLabel, groupName, groupSource } from '../lib/groups.js'
@@ -101,7 +102,9 @@ watch(recipient, value => {
 // every link created, and only changes when the owner picks it for that link.
 const personRole = ref('Viewer'); const linkRole = ref('Viewer'); const expiresAt = ref('')
 const createdLinkRole = ref('')
-const blockedServers = ref(''); const blockedTools = ref(''); const oneTimeUrl = ref(''); const error = ref('')
+const policyLoaded = ref(false)
+const checkedServers = ref([])
+const additionalServers = ref(''); const blockedTools = ref(''); const oneTimeUrl = ref(''); const error = ref('')
 const linkDrafts = ref({})
 // 'load' — the overview itself answered 402, so there is nothing to edit and the gate replaces
 // the form. 'save' — the overview loaded but a change was refused (the license lapsed in the
@@ -113,7 +116,6 @@ let loadGeneration = 0
 const links = computed(() => data.value.links || [])
 const projectShares = computed(() => data.value.projectShares || [])
 const supportsToolRestrictions = computed(() => !['cursor', 'openclaw'].includes(String(props.session.agent).toLowerCase()))
-const serverNames = computed(() => { try { return Object.keys(JSON.parse(props.session.mcpConfigJson || '{}').mcpServers || {}) } catch { return [] } })
 function list(value) { return value.split(/[\n,]/).map(item => item.trim()).filter(Boolean) }
 async function load() {
   const generation = ++loadGeneration
@@ -121,11 +123,13 @@ async function load() {
   try {
     const result = await api.listSessionShares(sessionId)
     if (generation !== loadGeneration || sessionId !== props.session.id) return
+    policyLoaded.value = true
     data.value = result
     linkDrafts.value = Object.fromEntries((result.links || []).map(link => [link.id, { role: link.role, expiresAt: link.expiresAt ? link.expiresAt.slice(0, 16) : '' }]))
     // The overview spells it mcpPolicy (SessionSharingOverview). Reading `policy` here meant the
     // textareas came up empty on every open, and saving one restriction dropped the others.
-    blockedServers.value = (result.mcpPolicy?.blockedServers || []).join('\n')
+    checkedServers.value = [...(result.mcpPolicy?.blockedServers || [])]
+    additionalServers.value = ''
     blockedTools.value = (result.mcpPolicy?.blockedTools || []).join('\n')
   } catch (e) {
     if (generation !== loadGeneration) return
@@ -188,7 +192,12 @@ async function createLink() {
 }
 async function saveLink(link) { const draft = linkDrafts.value[link.id]; await change(() => api.updateShareLink(props.session.id, link.id, { role: draft.role, expiresAt: draft.expiresAt || null })) }
 async function removeLink(link) { await change(() => api.deleteShareLink(props.session.id, link.id)) }
-async function savePolicy() { await change(() => api.updateMcpPolicy(props.session.id, { blockedServers: list(blockedServers.value), blockedTools: list(blockedTools.value) })) }
+async function savePolicy() {
+  const names = new Set([...checkedServers.value, ...list(additionalServers.value)])
+  await change(() => api.updateMcpPolicy(props.session.id, {
+    blockedServers: [...names], blockedTools: list(blockedTools.value)
+  }))
+}
 async function copyLink() { await navigator.clipboard?.writeText(oneTimeUrl.value) }
 onMounted(() => { load(); loadGit(); loadGroups() })
 function reset() {
@@ -204,7 +213,9 @@ function reset() {
   linkRole.value = 'Viewer'
   createdLinkRole.value = ''
   expiresAt.value = ''
-  blockedServers.value = ''
+  policyLoaded.value = false
+  checkedServers.value = []
+  additionalServers.value = ''
   blockedTools.value = ''
   oneTimeUrl.value = ''
   error.value = ''
@@ -225,19 +236,21 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
     <h3 v-if="!embedded" class="form-title">Share session</h3>
     <LicenseGate v-if="licenseLock" class="gate" feature="Sharing sessions with other users" />
     <template v-if="licenseLock !== 'load'">
-    <p class="note">Roles control terminal input. Session settings, shell access, projects, and sharing remain owner-only.</p>
-    <p class="note" data-share-secrets-note>Anyone with terminal input can read whatever this session holds, including the files in
-      <code>~/.secrets</code> and the secret environment variables it was given. Values are masked in stored
-      transcripts and chat messages, not in a live terminal.</p>
-
     <section>
-      <p class="sub" id="recipient-help">Enter a name or username (at least two characters), or an exact email, or pick a group — your own are listed first. Select the sign-in username to share. Suggestions may be disabled by your administrator.</p>
-      <div class="add-row">
+      <div class="add-row recipient">
         <RecipientPicker v-model:query="recipient" v-model:selected="recipientChoice" :options="recipientSuggestions"
           input-label="Recipient username, email or group" list-label="Matching recipients" placeholder="Name, username, exact email, or group…"
           describedby="recipient-help" :open-on-focus="matchingGroups.length > 0" span-row @submit="addPerson" />
         <select v-model="personRole" class="fit" aria-label="Role for this person or group" data-person-role><option>Viewer</option><option>Collaborator</option></select><button @click="addPerson">Add</button>
       </div>
+      <p class="note" data-share-secrets-note>Viewers can read. Collaborators can type in the terminal and read secrets in
+        <code>~/.secrets</code> and environment variables. The live terminal does not mask values.</p>
+      <details>
+        <summary>Learn more about sharing</summary>
+        <p class="sub" id="recipient-help">Type at least two characters to find a person or group, or enter an exact email.
+          Suggestions may be disabled by your administrator. Only the owner can change session settings, open the shell,
+          manage projects or share the session.</p>
+      </details>
       <p v-if="recipientBusy" class="sub" role="status">Checking recipient…</p>
       <p v-if="recipientChoice?.kind === 'group'" class="sub" role="status" data-recipient-chosen>Selected group {{ recipientChoice.label }}. Everyone in it gets this role, and loses it on leaving the group. Choose a role and press Add.</p>
       <p v-else-if="recipientChoice" class="sub" role="status" data-recipient-chosen>Selected {{ recipientChoice.label }} (Username: {{ recipientChoice.value }}). Choose a role and press Add.
@@ -298,15 +311,17 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
       <p v-if="gitNote" class="sub" data-share-git-note>{{ gitNote }}</p>
     </section>
 
-    <section class="bordered">
+    <section v-if="policyLoaded" class="bordered">
       <div class="sect-title">MCP security</div>
-      <p class="sub">Restrictions apply to every participant, including you. Restart the session after changing blocked servers so its MCP configuration is rebuilt. Earlier transcript content may already contain tool results.</p>
-      <p class="sub">Built-in servers can also be blocked: agenthub_files, agenthub_browser, agenthub_network, agenthub_sessions, skill-library.</p>
+      <p class="sub">Blocks apply to everyone’s turns, including yours. Restart the session and affected child sessions
+        after changing blocked servers. Earlier results stay in the transcript.</p>
+      <BlockedServers v-model="checkedServers" :session="session" :saved="data.mcpPolicy?.blockedServers || []" />
+      <div class="field"><label>Other servers to block (one per line)
+        <textarea v-model="additionalServers" data-blocked-servers placeholder="server-name"></textarea></label></div>
       <p class="sub" v-if="!supportsToolRestrictions">Tool-level restrictions are not available for {{ session.agent }}. Use blocked servers and restart the session.</p>
       <p class="sub" v-else>Tool-level changes apply on the next MCP call.</p>
-      <p v-if="serverNames.length" class="servers">Configured servers: {{ serverNames.join(', ') }}</p>
-      <div class="field"><label>Blocked servers (one per line)</label><textarea v-model="blockedServers" data-blocked-servers placeholder="server-name"></textarea></div>
-      <div class="field"><label>Blocked exact tool names (one per line)</label><textarea v-model="blockedTools" :disabled="!supportsToolRestrictions" data-blocked-tools placeholder="mcp__server__tool"></textarea></div>
+      <div class="field"><label>Blocked exact tool names (one per line)
+        <textarea v-model="blockedTools" :disabled="!supportsToolRestrictions" data-blocked-tools placeholder="mcp__server__tool"></textarea></label></div>
       <button @click="savePolicy">Save MCP policy</button>
     </section>
     </template>
@@ -347,7 +362,13 @@ section.bordered { border-top: 1px solid var(--border); margin-top: 14px; paddin
 .person.link-edit { flex-wrap: wrap; }
 .link-head { flex-basis: 100%; }
 .role-badge.collaborator { border-color: var(--danger); color: var(--danger); }
-.servers { font: 12px var(--mono); color: var(--muted-2); }
+summary { cursor: pointer; font-size: 13px; display: list-item; padding-block: 6px; }
+@media (max-width: 760px), (pointer: coarse) {
+  summary, button, select { min-height: 44px; }
+  .recipient { flex-wrap: wrap; }
+  .recipient :deep(.picker) { flex-basis: 100%; }
+  .recipient select { flex: 1; }
+}
 .git-in-use { font-size: 13px; margin: 8px 0 0; }
 .git-row { margin: 6px 0; }
 .git-host { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--mono); font-size: 12px; }
