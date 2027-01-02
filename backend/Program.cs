@@ -70,6 +70,7 @@ builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserRequestAuthorizer, Ag
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
 builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<AgentHub.Api.Browser.RunBlocks>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserService, AgentHub.Api.Browser.KubernetesBrowserService>();
 builder.Services.AddHostedService<AgentHub.Api.Browser.BrowserReconcileService>();
 // One instance serves both roles: the hosted service owns the LISTEN connection that the
@@ -312,6 +313,7 @@ builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpCl
 var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Api.Chat.Signal.SignalOptions>() ?? new();
 builder.Services.AddSingleton(signalOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
+AgentHub.Api.Chat.Signal.SignalClient.AddHttpClient(builder.Services);
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatLinkCodeStore>();
 builder.Services.AddSingleton(sp => new AgentHub.Api.Chat.ChatTitles(sp.GetRequiredService<ISessionService>));
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramConversationFactory>();

@@ -41,6 +41,7 @@ public sealed class BrowserReconcileService(
             {
                 if (lease.Phase != BrowserPhase.Stopping
                     && await sessions.GetByIdAsync(lease.SessionId, ct) is { } session && _options.AllowsRunsOf(session)
+                    && !await browsers.IsRunBlockedAsync(lease.SessionId, lease.RunUid!, ct)
                     && await pods.IsRunLiveAsync(lease.SessionId, new(lease.RunUid!, lease.AgentPodUid!), ct)) continue;
                 // By lease: since it was listed, a new run may have started its own.
                 await browsers.StopLeaseAsync(lease.SessionId, lease.LeaseId, ct);

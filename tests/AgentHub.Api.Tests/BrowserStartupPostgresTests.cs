@@ -194,9 +194,9 @@ public sealed partial class KubernetesBrowserServiceTests
             await db.Leases.InitializeAsync();
             return db;
         }
-        public KubernetesBrowserService Service(IBrowserClusterClient cluster, IAgentPodIdentityResolver? pods = null) =>
+        public KubernetesBrowserService Service(IBrowserClusterClient cluster, IAgentPodIdentityResolver? pods = null, RunBlocks? blocks = null) =>
             KubernetesBrowserServiceTests.Service(Leases, cluster, new RecordingArtifacts(),
-                new PostgresBrowserSessionLock(config), configuration: config, pods: pods);
+                new PostgresBrowserSessionLock(config), configuration: config, pods: pods, blocks: blocks);
         public async Task ExecAsync(string sql)
         {
             await using var connection = new NpgsqlConnection(config["ConnectionStrings:Postgres"]);

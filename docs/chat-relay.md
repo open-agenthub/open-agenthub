@@ -211,6 +211,25 @@ Normalization lives in `ChatFormatting` rather than each relay, so displayed tag
 bare prefixes follow the same uniqueness and owner checks. Status and reply routing use
 bindings or message context, not typed tags; the thread-based relay has no tag command.
 
+## What the Signal service answers (#1161)
+
+Everything that refers to a sent Signal message needs its timestamp: the conversation of a session, a quote, a
+reaction to a permission prompt. `signal-cli-rest-api` answers a send with the timestamp as a string, but delivers
+incoming messages with numbers. Reading only a number made every sent message look failed, so an owner saw the header
+of a session and never its question. `SignalClient` accepts both. Rejected: only the string, because nothing in the
+service's interface promises it, and the failure is silent for the person.
+
+A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. The version in the chart
+(0.94) answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
+ignores it and sends a message without text. Rejected here: a newer image, which can change the stored account data
+and needs a check of its own.
+
+That route has the sender's number in its path, and the default log lines of .NET's HTTP client contain the whole
+address. `SignalClient` therefore has an HTTP client without them, as the one for Telegram has.
+
+`tests/SignalServiceProof` runs the hub against the real service program, because a stand-in that answered with a
+number had hidden this.
+
 ## Completion delivery (#656)
 
 A question used to be the only event that could open a conversation. A job that ran

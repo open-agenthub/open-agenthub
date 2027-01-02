@@ -23,6 +23,8 @@ const canResume = computed(() => canManage.value && props.session.canResume)
 // same way, and the field was three steps away: ⋯, Edit session, More options. A routine's resources are
 // not set in Edit session.
 const outOfMemory = computed(() => props.session.phase === 'Failed' && !props.session.interruption && /^Ran out of memory\b/.test(props.session.failureReason || ''))
+// A run that stopped at a sign-in, a code or a captcha (RunBlocks.Prefix): its second sentence says what to do instead.
+const runBlocked = computed(() => props.session.phase === 'Failed' && (props.session.failureReason || '').startsWith('The run stopped: '))
 // Only the whole sentence that asks for a higher limit. At the hub's maximum it says something else, and
 // the field would refuse a higher value.
 const asksForMore = computed(() => /^Ran out of memory(?: \(limit [^()]+\)|\. The last estimate was [\d.<]+ of [\d.<]+ GiB, \d+ s before it stopped\. The session probably reached its limit)?\. Increase the session's memory limit, then resume it\.$/.test(props.session.failureReason || ''))
@@ -34,7 +36,7 @@ const canRaise = computed(() => outOfMemory.value && asksForMore.value && canMan
     <div class="stopped-text">
       <strong v-if="session.scheduleState !== 'missing'">{{ title }}</strong>
       <span v-if="interruption" data-session-interruption>{{ interruption }}</span>
-      <span v-if="session.failureReason && !session.interruption" class="failure-summary" :class="{ whole: outOfMemory }">{{ session.failureReason.split('\n')[0] }}</span>
+      <span v-if="session.failureReason && !session.interruption" class="failure-summary" :class="{ whole: outOfMemory || runBlocked }">{{ session.failureReason.split('\n')[0] }}</span>
       <button v-if="session.failureReason && !session.interruption" type="button" class="link" data-stopped-failure-details @click="$emit('failure-details')">View failure details</button>
       <span v-if="session.mode === 'Scheduled' && session.nextRunAt" data-scheduled-next-run>Next planned run · {{ formatNextRun(session.nextRunAt, session.timeZone) }}. A previous job may delay it.</span>
       <MissingSchedule :session="session" :readonly="!!sharedToken" />
