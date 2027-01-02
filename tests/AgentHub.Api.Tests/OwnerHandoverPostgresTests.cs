@@ -28,6 +28,28 @@ public class OwnerHandoverPostgresTests
     private const string To = "alice";
 
     [PostgreSqlFact]
+    public async Task FullSessionWritesFollowTheCurrentOwner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var original = (await sessions.GetAsync(From, "s2"))!;
+        var store = db.Store();
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+
+        Task<string> Row() => db.ScalarAsync<string>("SELECT to_jsonb(s)::text FROM sessions s WHERE id='s2'");
+        var before = await Row();
+        original.AutoUpdateRuntimeImages = original.AutoUpdateRuntimeImages != true;
+        await Assert.ThrowsAsync<SessionOwnerChangedException>(() => sessions.UpsertAsync(original));
+        Assert.Equal(before, await Row());
+
+        var current = (await sessions.GetAsync(To, "s2"))!;
+        current.AutoUpdateRuntimeImages = original.AutoUpdateRuntimeImages;
+        await sessions.UpsertAsync(current);
+        Assert.Equal(current.AutoUpdateRuntimeImages, (await sessions.GetAsync(To, "s2"))!.AutoUpdateRuntimeImages);
+    }
+
+    [PostgreSqlFact]
     public async Task Apply_moves_every_owned_row_renames_clashes_and_records_the_audit()
     {
         await using var db = await HandoverDatabase.CreateAsync();
