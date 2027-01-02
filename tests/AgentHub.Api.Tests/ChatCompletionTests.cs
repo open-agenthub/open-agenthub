@@ -13,6 +13,31 @@ public class ChatCompletionTests
         Assert.Equal(new string('x', 198) + "…", ChatCompletions.Line(new string('x', 198) + "🚀more"));
     }
 
+    // #1150
+    [PostgreSqlFact]
+    public async Task AnEarlierResultIsClaimedOnceAcrossReplicas_AndAWebPromptStillDropsIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        var stores = new[] { new ChatCompletions(db.Configuration), new ChatCompletions(db.Configuration) };
+        await stores[0].InitializeAsync();
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        session.Mode = SessionMode.Scheduled;
+        foreach (var platform in new[] { "telegram", "slack" }) await stores[0].QueueAsync(session, platform, $"to {platform}", default);
+
+        await Task.WhenAll(stores.Select(store => store.ResetAsync("s1", true, default)));
+        await db.ExecuteAsync("UPDATE chat_earlier_results SET due=now()");
+        var claims = await Task.WhenAll(Enumerable.Range(0, 8).Select(i => stores[i % 2].ClaimAsync(default)));
+        // A claim that meets a row another one just takes finds nothing, and the worker asks again.
+        var texts = claims.Append(await stores[0].ClaimAsync(default)).Append(await stores[1].ClaimAsync(default))
+            .Where(claim => claim is not null).Select(claim => claim!.Value.Text).Order();
+        Assert.Equal(["to slack", "to telegram"], texts);
+
+        await stores[0].QueueAsync(session, "telegram", "seen in the web", default);
+        await stores[0].ResetAsync("s1", false, default);
+        Assert.Equal(0L, await db.ScalarAsync<long>("SELECT count(*) FROM chat_earlier_results"));
+    }
+
     [PostgreSqlFact]
     public async Task OnlyAnUnansweredChannelCanClaimOnceAcrossReplicas()
     {
