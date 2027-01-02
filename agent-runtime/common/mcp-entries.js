@@ -75,7 +75,7 @@ function convertEach(servers, convert, report = []) {
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // An editor asks the person for it. Nobody does here, and a server would get these very characters.
 const asksFor = value => typeof value === 'string' ? value.includes('${input:')
-  : value !== null && typeof value === 'object' && Object.values(value).some(asksFor);
+  : value !== null && typeof value === 'object' && Object.entries(value).flat().some(asksFor);
 
 /**
  * The document with nothing but servers in it, before any agent sees it (#1111). Editors write more into
@@ -85,7 +85,7 @@ const asksFor = value => typeof value === 'string' ? value.includes('${input:')
 function onlyServers(document, report = []) {
   const beside = Object.keys(document).filter(key => key !== 'mcpServers');
   const servers = isObject(document.mcpServers) ? document.mcpServers : {};
-  const asking = Object.keys(servers).filter(name => isObject(servers[name]) && servers[name].disabled !== true && asksFor(servers[name]));
+  const asking = Object.keys(servers).filter(name => isObject(servers[name]) && servers[name].disabled !== true && asksFor([name, servers[name]]));
   if (!beside.length && !asking.length) return document;
   if (beside.length) report.push({ name: plain(beside.sort().join(', '), 64) || '?', reason: 'beside' });
   for (const name of asking.slice(0, MAX_SERVERS - 1)) report.push({ name: plain(name, 64) || '?', reason: 'input' });
