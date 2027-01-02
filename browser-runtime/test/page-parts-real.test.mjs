@@ -34,12 +34,14 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     const { image: whole, parts: none } = await shot();
     assert.equal(none, undefined, 'who does not ask for parts gets the whole page');
     const { parts } = await shot(1);
+    // With the scrollbar. Chromium's window is not exactly 800 wide at every scale.
+    const full = (await readPng(await session.page.screenshot())).width;
     assert.equal(parts, Math.ceil((6000 * scale - 100) / 1900));
     let end = 0;
     for (let part = 1; part <= parts; part++) {
       const { image, parts: now } = await shot(part);
       assert.equal(now, parts);
-      assert.deepEqual([image.width, whole.width], [800 * scale, 800 * scale]);
+      assert.deepEqual([image.width, whole.width], [full, full]);
       assert.ok(image.height <= 2000, `${image.height}`);
       const start = part === 1 ? 0 : Math.floor(Math.floor(1900 / scale / 4) * 4 * (part - 1) * scale);
       assert.ok(part === 1 || end - start >= 90, `part ${part} begins ${end - start} pixels before the end of the one before`);
@@ -147,3 +149,134 @@ test('real browser: a part of a page that does not answer ends in a timeout', {
   await assert.rejects(session.screenshot('png', true, 1), { name: 'TimeoutError' });
   assert.ok(performance.now() - began < 22_000);
 });
+
+const red = async file => {
+  const { width, height, size, data } = await readPng(file);
+  let count = 0;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const [r, g, b] = data.subarray(y * (width * size + 1) + 1 + x * size).subarray(0, 3);
+    if (r - g > 8 && r - b > 8) count++;
+  }
+  return count;
+};
+const shown = page('<div style="height:300px"></div><b style="background:#f00;color:#f00;font-size:30px">synthetic Value 1</b><div style="height:900px"></div>');
+
+test('real browser: a picture during which the scale changes is taken again or refused', {
+  skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 60_000,
+}, async t => {
+  const cleanup = [];
+  t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+  const endpoint = await launchBrowser(t, cleanup, undefined, ['--window-size=800,600']);
+  const browser = await chromium.connectOverCDP(endpoint);
+  cleanup.push(() => browser.close());
+  const tab = browser.contexts()[0].pages()[0];
+  const pageText = new PageText();
+  pageText.remember('synthetic Value 1', 'login', ['https://signin.example']);
+  await tab.setContent(shown);
+  const cdp = await tab.context().newCDPSession(tab);
+  const scaleTo = deviceScaleFactor => cdp.send('Emulation.setDeviceMetricsOverride', { width: 800, height: 600, deviceScaleFactor, mobile: false });
+  // Not Playwright's picture, which sets the scale back.
+  const capture = async () => Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64');
+  let taken = 0;
+  const picture = change => takeCovered(pageText, tab, async () => { await change(++taken); return capture(); });
+
+  await scaleTo(1);
+  assert.ok(await red(await capture()) > 5000, 'the value is there');
+  // Back to 1, because Chromium does not scale the places for a scale set like this.
+  assert.equal(await red(await picture(count => scaleTo(count === 1 ? 1.5 : 1))), 0);
+  assert.equal(taken, 3, 'changed in the first and in the second');
+
+  taken = 0;
+  await assert.rejects(picture(count => scaleTo(1.5 + count / 4)), { message: 'browser_picture_unchecked' });
+  assert.equal(taken, 3);
+});
+
+test('real browser: a zoomed page gets no picture', {
+  skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 60_000,
+}, async t => {
+  const cleanup = [];
+  t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+  const endpoint = await launchBrowser(t, cleanup, undefined, ['--window-size=800,600']);
+  const browser = await chromium.connectOverCDP(endpoint);
+  cleanup.push(() => browser.close());
+  const [context] = browser.contexts();
+  const [tab] = context.pages();
+  const settings = await context.newPage();
+  // As with Ctrl and +. Another device scale is not the same: the page's own pixels stay those of the picture.
+  const canZoom = await settings.goto('chrome://settings/appearance').then(() => settings.evaluate(() => !!globalThis.chrome?.settingsPrivate), () => false);
+  if (!canZoom) return t.skip('The headless shell has no settings');
+  await tab.bringToFront();
+  const zoom = async factor => {
+    await settings.evaluate(factor => new Promise(resolve => chrome.settingsPrivate.setDefaultZoom(factor, resolve)), factor);
+    await tab.waitForFunction(factor => Math.abs(devicePixelRatio - factor) < 0.01, factor);
+  };
+  await context.route('https://**/*', route => route.fulfill({ contentType: 'text/html', body: shown }));
+  await tab.goto('https://blank.example/');
+  const pageText = new PageText();
+  pageText.remember('synthetic Value 1', 'login', ['https://signin.example']);
+  const clip = { x: 0, y: 200, width: 5000, height: 500 };
+  const nothing = new PageText();
+  const pictures = known => ({
+    view: () => takeCovered(known, tab, () => tab.screenshot()),
+    whole: () => takeCovered(known, tab, () => tab.screenshot({ fullPage: true }), true),
+    part: () => takeCovered(known, tab, () => tab.screenshot({ fullPage: true, clip }), true, clip),
+  });
+  const pages = { 'a value': shown, 'a value in a frame': page('<iframe src="https://frame.example/" width=600 height=900></iframe>'), 'no value': page(lines(100)) };
+  // Refused also without a value: a picture with a missing piece would look whole.
+  for (const factor of [1.1, 1.5, 0.67]) {
+    await zoom(factor);
+    for (const [content, html] of Object.entries(pages)) {
+      await tab.setContent(html);
+      for (const [typed, known] of Object.entries({ 'a secret': pageText, nothing }))
+        for (const [name, take] of Object.entries(pictures(known)))
+          await assert.rejects(take(), { message: 'browser_picture_zoomed' }, `${name} of ${content} at ${factor}, ${typed} typed`);
+    }
+  }
+  assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0);
+  await zoom(1);
+  await tab.setContent(shown);
+  for (const [name, take] of Object.entries(pictures(pageText))) assert.equal(await red(await take()), 0, name);
+  for (const [name, take] of Object.entries(pictures(nothing))) assert.ok(await red(await take()) > 5000, name);
+});
+
+for (const scale of [1, 1.25]) {
+  test(`real browser: a value is covered where a style zooms, scale ${scale}`, {
+    skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 120_000,
+  }, async t => {
+    const cleanup = [];
+    t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+    const endpoint = await launchBrowser(t, cleanup, undefined, ['--site-per-process', '--window-size=801,700', `--force-device-scale-factor=${scale}`]);
+    const browser = await chromium.connectOverCDP(endpoint);
+    cleanup.push(() => browser.close());
+    const [context] = browser.contexts();
+    const [tab] = context.pages();
+    const value = '<b style="background:#f00;color:#f00;font-size:30px">synthetic Value 1</b>';
+    await context.route('https://**/*', route => route.fulfill({ contentType: 'text/html', body: page(route.request().url().includes('zoomed') ? `<div style="zoom:1.5">${value}</div>` : value) }));
+    await tab.goto('https://blank.example/');
+    const pageText = new PageText();
+    pageText.remember('synthetic Value 1', 'login', ['https://signin.example']);
+    const frame = address => `<iframe src="https://${address}" width=500 height=90 style="border:0"></iframe>`;
+    const above = '<div style="height:300px"></div>';
+    const below = '<div style="height:900px"></div>';
+    const clip = { x: 0, y: 100, width: 5000, height: 900 };
+    for (const [name, html] of Object.entries({
+      page: `<style>html{zoom:1.5}</style>${above}${value}${below}`,
+      element: `${above}<div style="zoom:0.67">${value}</div>${below}`,
+      'frame of another site in an element': `${above}<div style="zoom:1.5">${frame('frame.example/')}</div>${below}`,
+      'frame of the same site on a page': `<style>html{zoom:0.67}</style>${above}${frame('blank.example/')}${below}`,
+      'inside a frame': `${above}${frame('frame.example/zoomed')}${below}`,
+    })) {
+      await tab.setContent(page(html));
+      await tab.evaluate(() => scrollTo(0, 170));
+      for (const [kind, options, part] of [['view', {}], ['whole', { fullPage: true }], ['part', { fullPage: true, clip }, clip]]) {
+        const take = () => tab.screenshot(options);
+        // A frame of another site is painted a little after it has loaded.
+        for (let wait = 0; await red(await take()) < 2000; wait++) {
+          assert.ok(wait < 100, `${name}, ${kind}: the value is not shown`);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        assert.equal(await red(await takeCovered(pageText, tab, take, !!options.fullPage, part)), 0, `${name}, ${kind}`);
+      }
+    }
+  });
+}

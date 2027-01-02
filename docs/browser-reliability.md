@@ -221,6 +221,19 @@ ends in a timeout after 20 seconds, and the sheet goes as soon as the page answe
 - The price: a page can notice the sheet. It is the same for every page and every picture of the whole page, whether a
   secret was typed or not.
 
+### No picture of a zoomed page
+
+When the person zooms a page (Ctrl and +), Playwright still cuts the picture by the page's own measures. At 150 % the
+right and the lower third are missing, in the view, in the whole page and in its parts, and the picture looks complete.
+The places for covering secrets would be wrong too. So there is no picture, whether a secret was typed or not, and the
+agent is told to ask for a zoom of 100 % or to read the text (`browser_picture_zoomed`). A zoom in a style sheet, and
+another scale of the screen, are not affected.
+
+- *Rejected: a note beside the picture.* A model can overlook it and take the missing part for an empty one.
+- *Rejected: setting the zoom back for the picture.* The person would see the page jump.
+- *Rejected: refusing only pictures that lose something.* A smaller zoom keeps the whole page, but the rule would be harder
+  to explain, and a place in the picture would still not be the one on the screen.
+
 ### Where page actions run
 
 The browser supervisor runs page tools against the same visible window as the viewer.

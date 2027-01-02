@@ -121,12 +121,13 @@ is.
 4. If a value is in the second snapshot at a place that was not covered, there is no picture. The agent gets
    `browser_picture_unchecked`, which says what to do instead. The same happens with more than 200 places in a frame, when
    the search takes longer than five seconds, or when a place cannot be calculated. The error and the log name neither a
-   value nor a place.
+   value nor a place. A page that the person has zoomed gets no picture at all
+   ([why](../browser-reliability.md#no-picture-of-a-zoomed-page)).
 
 A page must not learn whether something was found. So nothing is drawn in the page, and it is asked the same for every
-picture before the search begins. Another attempt is made only if a frame came, went or navigated, or a secret was typed
-meanwhile, never because something was found. The picture is also taken apart and put together again when there is
-nothing to cover or when it is refused, because a page notices on its clock that the machine is busy.
+picture before the search begins. Another attempt is made only if a frame came, went or navigated, a secret was typed or
+the scale changed meanwhile, never because something was found. The picture is also taken apart and put together again
+when there is nothing to cover or when it is refused, because a page notices on its clock that the machine is busy.
 `tests/PagePictureClockProof` measures that. What it cannot measure: a picture with a value takes the agent slightly
 longer, and so does what the agent does next.
 

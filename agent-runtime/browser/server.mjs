@@ -23,6 +23,8 @@ const ACTION_ERRORS = {
   browser_text_unavailable: 'The page text could not be checked for secrets, so it is not shown. Try again.',
   browser_picture_unchecked: 'The page changed too fast, or shows too much, to cover secrets in the picture, so there is none. '
     + 'Read the text with browser_snapshot, or try again once the page is still.',
+  browser_picture_zoomed: 'The page is zoomed in the browser. A picture of it would miss a part, so there is none. '
+    + 'Ask the person to set the zoom to 100 % (Ctrl and 0 in the browser pane), or read the text with browser_snapshot.',
   browser_picture_too_large: 'The picture of the whole page is too large. Take one part after the other (fullPage true, part 1, 2, ...), or read the text with browser_snapshot.',
   browser_parts_unknown: 'This browser is older than this session and cannot show parts yet. Restart it with browser_stop and browser_start, or read the text with browser_snapshot.',
   browser_part_of_view: 'Parts exist only of the whole page. Set fullPage to true as well.',

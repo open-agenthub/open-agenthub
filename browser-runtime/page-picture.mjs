@@ -13,6 +13,7 @@ const ATTEMPTS = 3;
 const FRAMES = ['frameattached', 'framedetached', 'framenavigated'];
 const UNCHECKED = 'browser_picture_unchecked';
 const TOO_LARGE = 'browser_picture_too_large';
+const ZOOMED = 'browser_picture_zoomed';
 // 5 MB as base64, the lowest limit for one picture that we know of a model provider.
 const MAX_BYTES = 5 * 1024 * 1024 / 4 * 3;
 // In pixels of the picture, for smoothed edges and places between two pixels.
@@ -192,7 +193,7 @@ class Part {
 }
 
 // All that is asked from the page: its texts, and where its frames are. For every frame, whatever is in it.
-async function look(parts, ratio) {
+async function look(parts) {
   const documents = (await Promise.all(parts.map(part => part.documents()))).flat();
   await Promise.all(documents.filter(({ frameId }) => frameId !== parts[0].main).map(async item => {
     for (const part of parts) {
@@ -201,7 +202,8 @@ async function look(parts, ratio) {
     }
   }));
   const { cssVisualViewport } = await parts[0].session.send('Page.getLayoutMetrics');
-  return { documents, main: parts[0].main, ratio, pinched: cssVisualViewport.scale !== 1 };
+  const ratio = await runInMain(parts[0], scaleInPage);
+  return { documents, main: parts[0].main, ratio, pinched: cssVisualViewport.scale !== 1, zoomed: cssVisualViewport.zoom !== 1 };
 }
 
 // Positions of a document in the picture, or undefined if its frame is not shown. `clip` is what the frame leaves visible.
@@ -327,17 +329,27 @@ async function inTime(work, limit) {
 
 // Nothing was typed, so nothing is looked for. But without the style Chromium cuts off the right edge, and the scrollbar
 // does not come back to the person's view (#1183).
-async function takeWhole(page, take, isLate) {
+async function takePlain(page, take, fullPage, isLate) {
   let part;
   let hidden = false;
   try {
     part = new Part(await page.context().newCDPSession(page));
     await part.open();
-    hidden = true;
-    await runInMain(part, hideScrollbarInPage);
+    if (fullPage) {
+      hidden = true;
+      await runInMain(part, hideScrollbarInPage);
+    }
   } catch { /* The picture is worth more than its edge, and its own error says more than this one. */ }
   // Nobody waits for it any more, and it would hold up the next one.
-  try { return isLate() ? undefined : await take(); }
+  try {
+    if (isLate()) return undefined;
+    const picture = await take();
+    // Playwright cuts a picture of a page that the person zoomed at the wrong place: at 150 % the right and the lower
+    // third are missing, and nothing shows it.
+    const metrics = await part?.session.send('Page.getLayoutMetrics').catch(() => undefined);
+    if (metrics && metrics.cssVisualViewport.zoom !== 1) throw new Error(ZOOMED);
+    return picture;
+  }
   finally {
     if (hidden) await runInMain(part, showScrollbarInPage).catch(() => undefined);
     if (part) await close([part]);
@@ -350,7 +362,7 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const revision = pageText.revision;
     if (!pageText.active) {
-      const picture = await (fullPage ? inTime(isLate => takeWhole(page, take, isLate), limit) : take());
+      const picture = await inTime(isLate => takePlain(page, take, fullPage, isLate), limit);
       // Typed meanwhile, perhaps in another tab of the same site.
       if (revision === pageText.revision) return picture;
       continue;
@@ -362,8 +374,8 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
     let after;
     let hidden = false;
     let late = false;
-    // Another document in a frame, or a frame that moves to another process, is not in `parts`. This and a new value are
-    // the only reasons to try again: trying again because something was found would tell the page so.
+    // Another document in a frame, or a frame that moves to another process, is not in `parts`. This, a new value and
+    // another scale are the only reasons to try again: trying again because something was found would tell the page so.
     let moved = false;
     const move = () => { moved = true; };
     for (const event of FRAMES) page.on(event, move);
@@ -376,12 +388,11 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
           hidden = true;
           await runInMain(parts[0], hideScrollbarInPage);
         }
-        const ratio = await runInMain(parts[0], scaleInPage);
-        before = await look(parts, ratio);
+        before = await look(parts);
         if (late) return;
         // Only PNG can be painted into without loss and without a library.
         picture = await take('png').catch(error => { failure = error; });
-        after = await look(parts, ratio);
+        after = await look(parts);
       } catch {
         // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason, and its event can
         // come after the error.
@@ -401,6 +412,9 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
     if (failure) throw failure;
     if (moved || revision !== pageText.revision) continue;
     if (!after) break;
+    // The places in the page can be the same at every scale, so nothing else shows that it changed.
+    if (before.ratio !== after.ratio) continue;
+    if (after.zoomed) throw new Error(ZOOMED);
     try { return await next(() => paint(picture, before, after, pageText, fullPage, clip)); }
     catch (error) {
       if (error.message === TOO_LARGE) throw new Error(TOO_LARGE);

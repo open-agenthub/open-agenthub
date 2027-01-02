@@ -32,7 +32,8 @@ function run(session, { action, url, ref, transferId, text, submit, format, full
 }
 
 const errors = new Set(['download_busy', 'browser_field_unclear', 'browser_text_not_entered', 'browser_text_unconfirmed', 'stale_browser_reference',
-  'invalid_browser_url', 'invalid_tab_index', 'browser_context_unavailable', 'browser_picture_unchecked', 'browser_picture_too_large']);
+  'invalid_browser_url', 'invalid_tab_index', 'browser_context_unavailable', 'browser_picture_unchecked', 'browser_picture_too_large',
+  'browser_picture_zoomed']);
 
 // Each tool process has its own selected tab and revision numbers. Bound abandoned
 // connections because a process can disappear without closing its session.
