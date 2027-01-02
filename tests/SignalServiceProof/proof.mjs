@@ -128,14 +128,16 @@ if (licenceKey) {
   receive({ reaction: { emoji: '👍', targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: bob.id, isRemove: false } }, BOB); await quiet()
   quote(VERA, '1', bob.id); await quiet()
   same('a reaction and somebody else decide nothing', [state(asked), to(mark, BOB).length], ['pending', 0])
-  quote(CAROL, 'Green', carol.id); quote(BOB, '2', bob.id); await quiet()
+  // Not in the same moment: the service itself drops a message while it hands over the one before (docs/chat-relay.md).
+  quote(CAROL, 'Green', carol.id); await wait(50); quote(BOB, '2', bob.id); await quiet()
   const winner = state(asked).includes(' carol ') ? CAROL : BOB, other = winner === BOB ? CAROL : BOB
   same('the first answer counts', ['answered Green carol signal', 'answered Blue bob signal'].includes(state(asked)), true)
   same('the winner hears it once', to(mark, winner).map(m => m.text), ['Answer accepted.'])
   same('the other hears who answered', to(mark, other).every(m => /(answered by|by) (bob|carol)/.test(m.text)) && to(mark, other).length, 2)
 
   mark = requests.length
-  const waiting = await agent('POST', 'permission', { tool: 'Bash', input: 'rm -r build' }); await quiet()
+  // Not Bash: alice allowed that for the whole run above.
+  const waiting = await agent('POST', 'permission', { tool: 'Write', input: 'build.txt' }); await quiet()
   const notice = to(mark, BOB)[0]
   same('a command: the notice for a Collaborator', notice.text.endsWith('An approval is waiting for alice.'), true)
   for (const id of [notice.id, to(mark, ALICE)[0].id]) for (const emoji of ['👍', '👎']) receive({ reaction: { emoji, targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: id, isRemove: false } }, BOB)
@@ -150,7 +152,7 @@ if (licenceKey) {
   asked = await decide('And now?'); same('quiet for one, not for the other', [to(mark, BOB).length, to(mark, CAROL).length], [0, 1])
   const open = to(mark, CAROL)[0]; same('share removed', await call('DELETE', '/api/ee/sessions/aaaa1111/shares/users/carol'), 204)
   mark = requests.length
-  const left = await agent('POST', 'permission', { tool: 'Bash', input: 'rm -r dist' }); await quiet()
+  const left = await agent('POST', 'permission', { tool: 'Write', input: 'dist.txt' }); await quiet()
   same('no notice after the share ended', [to(mark, CAROL).length, to(mark, ALICE).length], [0, 1])
   for (const id of [open.id, to(mark, ALICE)[0].id]) for (const emoji of ['👍', '👎']) receive({ reaction: { emoji, targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: id, isRemove: false } }, CAROL)
   await quiet()

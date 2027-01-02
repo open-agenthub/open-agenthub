@@ -68,8 +68,8 @@ public sealed partial class SharedChatRelay
 
     private async Task UpdateCopiesAsync(string session, Guid id, CancellationToken ct)
     {
-        foreach (var copy in await store.ReceiptsAsync(null, null, null, ct, id))
-            if (copy.Target.Session == session) ForRecipient(copy.Target, token => UpdateCopyAsync(copy, token));
+        foreach (var copy in (await store.ReceiptsAsync(null, null, null, ct, id)).Where(c => c.Target.Session == session))
+            ForRecipient(copy.Target, token => UpdateCopyAsync(copy, token));
     }
 
     private async Task UpdateCopyAsync(SharedReceipt copy, CancellationToken ct)

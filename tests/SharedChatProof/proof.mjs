@@ -177,7 +177,7 @@ const sent = posted(mark)
 same('asked at the new hub', sent.map(c => [c.chat, c.to]).sort(), [['slack', 'DUBOB'], ['slack', 'DUCAROL'], ['telegram', '22']])
 same('the secret is masked', [sent.some(c => JSON.stringify(c.body).includes(callback)), sent.every(c => c.text.includes('Deploy with '))], [false, true])
 same('bob is told why', sent.find(c => c.to === 'DUBOB').text.includes('alice shared this session with you'), true)
-const bob = sent.find(c => c.to === 'DUBOB'), carol = sent.find(c => c.to === 'DUCAROL')
+const bob = sent.find(c => c.to === 'DUBOB')
 // Answered at the released hub: its edits do not touch the Slack copies, and nobody can answer a second time.
 mark = calls.length
 same('answered at the released hub', (await call(old, 'alice', 'POST', `/api/decisions/${second}/answer`, { option: 0 })).status, 200)
