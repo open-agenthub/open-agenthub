@@ -287,6 +287,22 @@ describe('messaging the agent from the session view', () => {
     await flushPromises()
   }
 
+  it('clears the previous status before the same delivery notice arrives again', async () => {
+    const wrapper = await openForm({ agent: 'Claude' })
+    const result = { deliveredVia: 'injected' }
+    mocks.api.sendSessionMessage.mockResolvedValueOnce(result)
+    await write(wrapper, 'first')
+    const status = wrapper.get('[data-send-message-note]')
+    expect(status.text()).toBe('Sent to the running session.')
+    let finish
+    mocks.api.sendSessionMessage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await write(wrapper, 'second')
+    expect(status.text()).toBe('')
+    finish(result)
+    await flushPromises()
+    expect(status.text()).toBe('Sent to the running session.')
+  })
+
   for (const agent of ['Codex', 'Cursor', 'OpenClaw', 'OpenCode']) {
     for (const mode of ['Autonomous', 'Scheduled']) {
       it(`offers an unattended ${agent} run (${mode}) only the plain message`, async () => {

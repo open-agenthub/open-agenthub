@@ -464,6 +464,7 @@ async function sendMessage() {
   const body = sendText.value.trim()
   if (!body || sendBusy.value) return
   sendBusy.value = true
+  sendNote.value = ''
   try {
     const priority = canPush.value && sendPriority.value
     const interrupt = canPush.value && sendInterrupt.value

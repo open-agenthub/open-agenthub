@@ -44,8 +44,7 @@ try {
       }
     }
     await page.locator('[data-send-message-submit]').press('Enter')
-    const note = await page.locator('[data-send-message-note]').innerText()
-    assert.match(note, before ? /Delivered/ : /Queued/)
+    await page.locator('[data-send-message-note]').filter({ hasText: before ? /Delivered/ : /Queued/ }).waitFor()
     await page.evaluate(() => document.fonts.ready)
     await shot(before ? 'before' : 'after')
     await page.close()
