@@ -116,8 +116,8 @@ export class PageClient {
     return this.call({ action: 'downloadClick', ref }, () => { throw new Error('browser_restart_needed'); });
   }
   type(ref, text, submit) { return this.call({ action: 'type', ref, text, submit }, s => s.type(ref, text, submit)); }
-  screenshot(format = 'png', fullPage = false) {
-    return this.call({ action: 'screenshot', format, fullPage }, s => s.screenshot(format, fullPage));
+  screenshot(format = 'png', fullPage = false, part) {
+    return this.call({ action: 'screenshot', format, fullPage, part }, s => s.screenshot(format, fullPage, part));
   }
   tabs(tab, index, url) { return this.call({ action: 'tabs', tab, index, url }, s => s.tabs(tab, index, url)); }
 }

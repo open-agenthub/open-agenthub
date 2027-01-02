@@ -2,6 +2,7 @@ import { BrowserUploads } from './uploads.mjs';
 import { join } from 'node:path';
 import { BrowserDownloads } from './downloads.mjs';
 import { BrowserPort, BrowserProcess } from './browser-process.mjs';
+import { takeCovered } from './page-picture.mjs';
 import { PageText } from './page-text.mjs';
 import { PageTools } from './page-tools.mjs';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
@@ -341,7 +342,8 @@ export class BrowserSupervisor {
     this.pageText = new PageText();
     this.uploads = new BrowserUploads(options.dataDirectory && join(options.dataDirectory, 'uploads'));
     this.downloads = new BrowserDownloads(this, options.downloadDirectory);
-    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read, this.downloads);
+    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read, this.downloads,
+      (page, take, fullPage, clip) => takeCovered(this.pageText, page, take, fullPage, clip));
     this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
       (this.callbackUrl ? this.callbackUrl + '/values' : ''));
     this.process = options.launcher;

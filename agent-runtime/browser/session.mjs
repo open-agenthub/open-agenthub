@@ -6,6 +6,12 @@ import { SnapshotRefs, accessibilitySnapshot } from './snapshot.mjs';
 // leaves the WebSocket open with nobody behind it, and Playwright still reports it connected.
 const PROBE_TIMEOUT_MS = 5_000;
 
+// In pixels of the picture. The agents' own programs make a higher one smaller, until nobody can read it (#1204).
+const PART_HEIGHT = 2000;
+// So that a line cut at the end of one part is whole in the next.
+const PART_OVERLAP = 100;
+// For a picture, and for the size of the page before it.
+const PICTURE_MS = 20_000;
 // On a field that got a secret, so that a screenshot covers it. On the element rather than in this
 // process, which can start anew while the page stays.
 const SECRET_MARK = 'data-agenthub-secret';
@@ -228,14 +234,53 @@ export class BrowserSession {
     return { submitted: true };
   }
 
-  async screenshot(format = 'png', fullPage = false) {
+  async screenshot(format = 'png', fullPage = false, part) {
     const page = await this.#activePage();
-    const data = await page.screenshot({
-      type: format, fullPage, timeout: 20_000,
+    const cut = fullPage && part ? await this.#partOf(page, part) : {};
+    if (part > cut.parts) return { part, parts: cut.parts };
+    const { clip } = cut;
+    const take = (type = format) => page.screenshot({
+      type, fullPage, clip, timeout: PICTURE_MS,
       // Many sites have a button that shows the password.
       mask: page.frames().map(frame => frame.locator(`[${SECRET_MARK}]`)), maskColor: '#808080'
     });
-    return { data: data.toString('base64'), mimeType: `image/${format === 'jpeg' ? 'jpeg' : 'png'}` };
+    // The browser's own process knows what was typed by name, and covers it where the page shows it as text.
+    let data;
+    try { data = await (this.backend.takePicture?.(page, take, fullPage, clip) ?? take()); }
+    catch (error) {
+      // The page can have become shorter since it was measured, and the part is behind its end now.
+      const now = clip && error.name !== 'TimeoutError' && await this.#partOf(page, part).catch(() => undefined);
+      if (now && part > now.parts) return { part, parts: now.parts };
+      throw error;
+    }
+    return { data: data.toString('base64'), mimeType: `image/${data[0] === 0xff ? 'jpeg' : 'png'}`, ...(clip && { part, parts: cut.parts }) };
+  }
+
+  // Where a part of the page is, and how many there are now. Without `clip` the page is not longer than one part.
+  async #partOf(page, part) {
+    const session = await page.context().newCDPSession(page);
+    let timer;
+    try {
+      // A busy page does not answer, and the protocol has no timeout of its own.
+      const { layoutViewport, cssLayoutViewport, cssContentSize } = await Promise.race([
+        session.send('Page.getLayoutMetrics'),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' })), PICTURE_MS);
+        })
+      ]);
+      // Both are whole numbers, so the scale is not exact, and a scrollbar would change where the parts begin.
+      const ratio = Math.round(layoutViewport.clientWidth / cssLayoutViewport.clientWidth * 100) / 100;
+      // Steps of four, so that a part begins at a whole pixel at the usual scales.
+      const inPage = pixels => Math.floor(pixels / ratio / 4) * 4;
+      const [height, step] = [inPage(PART_HEIGHT), inPage(PART_HEIGHT - PART_OVERLAP)];
+      const parts = 1 + Math.max(0, Math.ceil((cssContentSize.height - height) / step));
+      // Playwright cuts the width to the page's.
+      return parts === 1 ? { parts } : { parts, clip: { x: 0, y: (part - 1) * step, width: 1_000_000, height } };
+    } finally {
+      clearTimeout(timer);
+      // Not awaited: that, too, waits for a busy page.
+      void session.detach().catch(() => undefined);
+    }
   }
 
   async tabs(action, index, url) {

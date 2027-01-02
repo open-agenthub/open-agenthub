@@ -2,12 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserSupervisor, viewerToken } from '../supervisor.mjs';
 import { PageClient } from '../../agent-runtime/browser/page-client.mjs';
+import { readPng } from '../png.mjs';
 import { emptyBrowserState, launchBrowser } from './launch-browser.mjs';
 
 // The agent runtime's own Playwright, as in clipboard-real.test.mjs.
 const agentPlaywright = new URL('../../agent-runtime/session-agent/node_modules/playwright-core/index.mjs', import.meta.url);
 const VALUE = 'synthetic value 1';
 const SITE = 'https://signin.example';
+
+// Every pixel of the field in the picture.
+async function allGrey(data, page, name = 'field') {
+  const { width, size, data: pixels } = await readPng(Buffer.from(data, 'base64'));
+  const box = await page.locator('#field').boundingBox();
+  for (let y = Math.ceil(box.y); y < Math.floor(box.y + box.height); y++)
+    for (let x = Math.ceil(box.x); x < Math.floor(box.x + box.width); x++)
+      for (let part = 0; part < 3; part++) assert.equal(pixels[y * (width * size + 1) + 1 + x * size + part], 128, `${name} at ${x},${y}`);
+}
 
 test('real browser: the agent types a secret by its name and never sees the value', {
   skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 240_000,
@@ -74,9 +84,44 @@ test('real browser: the agent types a secret by its name and never sees the valu
     const covered = (await session.screenshot()).data;
     assert.notEqual(dots, empty.data);
     assert.notEqual(shown, covered);
-    // Covered, another value makes no difference.
+    await allGrey(covered, page);
+    // Another value is not known by its text, but the field is.
     await page.evaluate(() => { document.querySelector('#field').value = 'something else'; });
+    await allGrey((await session.screenshot()).data, page);
+  });
+
+  await t.test('a picture covers the value where the page repeats it (#1027)', async () => {
+    const page = supervisor.context.pages()[0];
+    const repeat = text => page.evaluate(text => { document.querySelector('p').textContent = 'You entered ' + text; }, text);
+    await repeat(VALUE);
+    const open = (await page.screenshot()).toString('base64');
+    const covered = (await session.screenshot()).data;
+    assert.notEqual(covered, open);
+    // Under the cover, letters make no difference.
+    await page.evaluate(() => { document.querySelector('p').style.webkitTextFillColor = 'red'; });
     assert.equal((await session.screenshot()).data, covered);
+    await page.evaluate(() => { document.querySelector('p').textContent = ''; });
+  });
+
+  await t.test('a part of a long page covers the value at its place in the part (#1204)', async () => {
+    const page = supervisor.context.pages()[0];
+    await page.evaluate(value => {
+      const box = document.createElement('div');
+      box.id = 'long';
+      box.innerHTML = `<div style="height:3000px"></div><b style="color:#f00">${value}</b><div style="height:2000px"></div>`;
+      document.body.append(box);
+    }, VALUE);
+    const at = Math.round(await page.evaluate(() => document.querySelector('#long b').getBoundingClientRect().y + scrollY)) - 1900;
+    const { data, part, parts } = await session.screenshot('png', true, 2);
+    assert.deepEqual([part, parts], [2, 3]);
+    const { width, size, data: pixels } = await readPng(Buffer.from(data, 'base64'));
+    const pixel = (x, y) => [...pixels.subarray(y * (width * size + 1) + 1 + x * size).subarray(0, 3)];
+    assert.deepEqual([pixel(20, at + 5), pixel(20, at - 20), pixel(20, at + 50)], [[128, 128, 128], [255, 255, 255], [255, 255, 255]]);
+    for (let y = 0; y < 2000; y++) for (let x = 0; x < width; x++) {
+      const [red, green] = pixel(x, y);
+      assert.ok(red - green < 9, `a rest of the value at ${x},${y}`);
+    }
+    await page.evaluate(() => document.querySelector('#long').remove());
   });
 
   await t.test('the content of a filled field is in no snapshot or screenshot at the minimum length', async () => {
@@ -92,9 +137,7 @@ test('real browser: the agent types a secret by its name and never sees the valu
       const snapshot = await run(session.snapshot());
       assert.equal(JSON.stringify([snapshot.title, snapshot.text, snapshot.elements.map(({ name }) => name)]).includes('47110000'), false, html);
       await field.evaluate(element => element.blur());
-      const covered = (await session.screenshot()).data;
-      await field.evaluate(element => { element.value = ''; });
-      assert.equal((await session.screenshot()).data, covered, html);
+      await allGrey((await session.screenshot()).data, supervisor.context.pages()[0], html);
     }
     secret = { text: VALUE, anyField: false };
   });

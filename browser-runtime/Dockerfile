@@ -37,7 +37,7 @@ RUN npm ci --omit=dev && npm cache clean --force \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 COPY browser-runtime/agenthub-browser.json /etc/chromium/policies/managed/agenthub-browser.json
 COPY agent-runtime/browser/connection.mjs agent-runtime/browser/session.mjs agent-runtime/browser/snapshot.mjs /opt/agent-runtime/browser/
-COPY browser-runtime/uploads.mjs browser-runtime/browser-process.mjs browser-runtime/supervisor.mjs browser-runtime/downloads.mjs browser-runtime/page-tools.mjs browser-runtime/page-text.mjs browser-runtime/viewer_auth.py browser-runtime/entrypoint.sh ./
+COPY browser-runtime/uploads.mjs browser-runtime/browser-process.mjs browser-runtime/supervisor.mjs browser-runtime/downloads.mjs browser-runtime/page-tools.mjs browser-runtime/page-text.mjs browser-runtime/page-picture.mjs browser-runtime/png.mjs browser-runtime/viewer_auth.py browser-runtime/entrypoint.sh ./
 RUN chmod 0555 /opt/browser/entrypoint.sh \
     && mkdir -p /data/chromium /data/home \
     && chown -R 1000:1000 /data /opt/browser
