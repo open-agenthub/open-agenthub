@@ -2,7 +2,6 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { launchBrowser } from '../../browser-runtime/test/launch-browser.mjs';
@@ -30,7 +29,6 @@ for (const name of fs.readdirSync(runtime, { recursive: true }).filter(name => /
   fs.writeFileSync(file, text.replaceAll('/opt/session-agent', runtime).replaceAll("'/tmp", `'${tmp}`).replaceAll('/secrets/', `${home}/none/`));
 }
 fs.symlinkSync(path.resolve(MODULES), path.join(runtime, 'node_modules'));
-const { sessionSystemPrompt } = createRequire(import.meta.url)(path.join(runtime, 'common/platform-capabilities.js'));
 
 const site = await listen((request, response) => {
   response.setHeader('Content-Type', 'text/html');
