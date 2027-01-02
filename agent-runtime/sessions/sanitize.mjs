@@ -3,7 +3,7 @@ const SAFE_KEYS = [
   // What the pod requests and is limited to, so a caller can read back the cpu/memory it asked for.
   'resources',
   'accessRole', 'sharedBy', 'canWrite', 'canManage',
-  'id', 'title', 'description', 'owner', 'mode', 'agent', 'authMode', 'phase', 'status', 'failureReason',
+  'id', 'title', 'description', 'owner', 'mode', 'agent', 'authMode', 'phase', 'status', 'failureReason', 'startProblem',
   'parentSessionId', 'projectId', 'prompt', 'schedule', 'timeZone', 'questionPending',
   'createdAt', 'hasMcp', 'autoApprove', 'nextRunAt',
   // The self-deletion setting and the deadline it yields (docs/session-expiry.md).
@@ -14,7 +14,12 @@ const SAFE_KEYS = [
   // read back that its child was created the way it asked.
   'credentialId', 'gitPatIds',
   // The account the last start mounted and the failover setting (docs/account-limits.md).
-  'resolvedCredentialId', 'accountFailover'
+  'resolvedCredentialId', 'accountFailover',
+  // Whether the repository's own agent settings start with it, and why not when nobody asked for that, so that the
+  // agent can tell its owner (docs/project-agent-settings.md).
+  'repositorySettings', 'repositorySettingsReason',
+  // Which secret values the hub replaced in the texts of session_create.
+  'note'
 ];
 
 /**

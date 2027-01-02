@@ -1,9 +1,10 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { saveTime, useProgressWarnings } from '../lib/progress-warning.js'
 import SessionMark from './SessionMark.vue'
 import NavIcon from './NavIcon.vue'
 import { readingBars } from '../lib/reading-bars.js'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import TerminalPane from './TerminalPane.vue'
 import SessionWorkspace from './SessionWorkspace.vue'
 import WorkspaceStream from './workspace/WorkspaceStream.vue'
@@ -15,16 +16,21 @@ import ApprovalDetails from './workspace/ApprovalDetails.vue'
 import CliMenuNotice from './workspace/CliMenuNotice.vue'
 import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
+import StopRun from './workspace/StopRun.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
 import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
 import { visibleText } from '../lib/visible-text.js'
 import { CANCEL_KEYS, CONFIRM_KEYS, keysForAnswer, keysForOption, keysForStep, withQuestions } from '../lib/cli-menu.js'
 import ConvertSessionCard from './ConvertSessionCard.vue'
+import RuntimeMcpNote from './RuntimeMcpNote.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
+import RepositoryCommandsNote from './RepositoryCommandsNote.vue'
+import RepositorySettingsNote from './RepositorySettingsNote.vue'
+import { couldNotLeaveOut, repositorySettingsState } from '../lib/repository-settings.js'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
+import { canPause, canPushMessage, isSessionStopped, isUnattended, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -38,7 +44,7 @@ import { agentSteps } from '../lib/work-steps.js'
 import MessageQueueDialog from './workspace/MessageQueueDialog.vue'
 import { useMessageQueue } from '../lib/message-queue.js'
 import { FLEET_WAITING, sentEntry, stillPending, trackable } from '../lib/pending-messages.js'
-import { workspaceSent } from '../lib/session-drafts.js'
+import { addToDraft, chatDrafts, workspaceDrafts, workspaceSent } from '../lib/session-drafts.js'
 import { permissionTitle } from '../lib/permissions.js'
 import { deletesSoon, deletesWhen } from '../lib/expiry.js'
 import { useClock } from '../lib/clock.js'
@@ -48,6 +54,7 @@ import DecisionBanner from './DecisionBanner.vue'
 import SessionAccount from './workspace/SessionAccount.vue'
 import SessionModelSwitch from './workspace/SessionModelSwitch.vue'
 import ProviderSwitch from './workspace/ProviderSwitch.vue'
+import ControlHistory from './workspace/ControlHistory.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import SessionTask from './SessionTask.vue'
 import AutoApproveToggle from './workspace/AutoApproveToggle.vue'
@@ -56,7 +63,13 @@ import { notify } from '../lib/toasts.js'
 import { AUTO_APPROVE_QUESTION, autoApproveWarning } from '../lib/auto-approve.js'
 import { busyReason } from '../lib/model-switch.js'
 import { focusableIn, trapKeydown } from '../lib/focus-trap.js'
+import ConversationPanel from './workspace/ConversationPanel.vue'
+import { createConversation } from '../lib/speech/conversation.js'
+import { finalAnswer, lastAsked } from '../lib/speech/final-answer.js'
+import { inputUnavailable } from '../lib/speech/input.js'
+import { giveUp, speechSources } from '../lib/speech/sources.js'
 
+const actionDialog = ref(null)
 const progress = useProgressWarnings()
 const now = useClock()
 const props = defineProps({ session: Object, sharedToken: { type: String, default: null }, initialUi: { type: String, default: null },
@@ -140,14 +153,18 @@ watch(() => props.session.id, () => { historyGap.value = false; handoverProblem.
 // #684: what used to stand as lines above the conversation — the startup failure, a secret change
 // waiting for a restart, a refused git sign-in — is listed here instead, each with its action, so
 // the conversation keeps that height for as long as the state lasts.
-const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSession.value)
+const gitSignIn = useRefusedGitProviders(() => props.session, () => managesSession.value, actionDialog)
 const secretProblems = computed(() => !managesSession.value ? 0
   : (props.session.secretsWithdrawn ? 1 : 0) + (props.session.scheduleSecretsOutdated || props.session.secretsPendingRestart ? 1 : 0))
 const startupFailure = computed(() => props.session.failureReason || '')
 // The hub lists these to the owner only; a recipient learns nothing about the owner's project.
+const runtimeMcpProblems = computed(() => managesSession.value ? props.session.runtimeMcpProblems || [] : [])
 const projectMcpProblems = computed(() => managesSession.value ? props.session.projectMcpProblems || [] : [])
-const problemCount = computed(() => [startupFailure.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
-  + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length)
+const settingsProblem = computed(() => managesSession.value && !couldNotLeaveOut(props.session) && ['kept', 'noAnswer'].includes(repositorySettingsState(props.session)?.kind))
+const problemCount = computed(() => [startupFailure.value, settingsProblem.value, saveWarning.value, historyGap.value, stateWithheld.value, replacementPending.value, handoverProblem.value].filter(Boolean).length
+  + secretProblems.value + gitSignIn.refused.value.length + projectMcpProblems.value.length + runtimeMcpProblems.value.length)
+const settingsNote = ref(null)
+const settingsInfo = ref(null)
 const problemsMenu = ref(null)
 const secretNote = ref(null)
 // Viewers without manage rights get no Edit session, so this is where they see what the session holds.
@@ -161,7 +178,8 @@ const workspaceActivity = computed(() => {
   // saying its turn waits in a permission dialog. A question, a CLI menu or a waiting turn the
   // runtime did not label is an answer the person owes.
   if (pendingPermissions.value.length || (agentActivity.value.state === 'waiting' && agentActivity.value.reason === 'approval'))
-    return { state: 'waiting', reason: 'approval' }
+    // With a request at the hub there is somebody to answer it, whatever the runtime said before.
+    return { state: 'waiting', reason: 'approval', hubAway: !pendingPermissions.value.length && Boolean(agentActivity.value.hubAway) }
   // Not the session's questionPending (#343): the hub sets it for the chat relays whenever a turn
   // ends — Claude Code's idle notification a minute after every answer, the Codex, Cursor and
   // OpenCode turn hooks at once — so it said "Waiting for your answer" at nearly every idle prompt.
@@ -190,10 +208,20 @@ const answerBehindPane = computed(() => view.value === 'chat' ? '' : secretsAske
 // The approval row below says it with the tool's name; the activity line would be the same sentence
 // twice. It stays for a screen reader, whose live region it is, and for people without that row.
 const activityRepeated = computed(() => waitsForOthers.value || pendingPermissions.value.length > 0 && workspaceActivity.value.reason === 'approval')
-// Someone who only watches: what they can know about a turn that waits. A new turn clears the hub's
-// flag, so set while the agent works it is a decision or a secret somebody has to give. A tool
-// approval is not told to a viewer at all, and then this says no more than "Read-only".
+// Only the hub can distinguish an owner approval from other waits without exposing the tool.
+// A finished turn also sets questionPending, so that flag alone cannot tell a Viewer to wait.
 const watching = computed(() => !capabilities.value.canWrite)
+const signalNotice = computed(() => {
+  if (props.sharedToken || watching.value) return ''
+  switch (props.session.signalNotice) {
+    case 'failed-question': return 'Signal couldn’t deliver this question to you. Answer here.'
+    case 'unknown-question': return 'Signal delivery of this question is unconfirmed. You can answer here.'
+    case 'failed': return 'Signal couldn’t deliver a message to you. Check the conversation here.'
+    case 'unknown': return 'Signal delivery is unconfirmed. Check the conversation here.'
+    default: return ''
+  }
+})
+const viewerApproval = computed(() => watching.value && props.session.phase === 'Running' && props.session.approvalPending === true)
 const waitsForOthers = computed(() => watching.value && isLive.value
   && (workspaceActivity.value.state === 'waiting' || (workspaceActivity.value.state === 'working' && Boolean(props.session.questionPending || props.session.questionOpen))))
 const turnRunning = computed(() => canCompose.value &&
@@ -228,6 +256,9 @@ onBeforeUnmount(() => phoneQuery?.removeEventListener?.('change', onPhoneChange)
 const readingOn = ref(false)
 const bars = readingBars()
 const decisionSheet = ref(false)
+// Conversation mode, below; up here because the bars wait for it too.
+const voice = shallowRef(null)
+const talking = computed(() => !!voice.value?.state.on)
 const decisionBanner = ref(null)
 // On a phone the questions stand below the conversation in the page too, not only on the screen:
 // moved by CSS alone, Tab went to them first and to the composer only after every message.
@@ -238,6 +269,7 @@ const writingToAgent = () => phone.value && Boolean(composerBox()?.contains(docu
 // where Tab goes on to the field.
 async function leaveQuestions(typing) {
   await nextTick()
+  if (talking.value) { document.querySelector('[data-conversation-main]')?.focus(); return }
   const box = composerBox()
   if (!box) { focusBarStart(); return }
   if (typing) { box.querySelector('textarea')?.focus(); return }
@@ -251,7 +283,7 @@ async function quoteMessage(text) {
   composer.value?.quote(text)
 }
 const barsNeeded = computed(() => !['chat', 'browser'].includes(view.value) || isStopped.value || decisionSheet.value || pendingPermissions.value.length > 0 || secretsAsked.value > 0
-  || Boolean(cliMenu.value) || workspaceActivity.value.state === 'waiting')
+  || talking.value || Boolean(cliMenu.value) || workspaceActivity.value.state === 'waiting')
 const barsHidden = computed(() => readingOn.value && !barsNeeded.value)
 const BARS = '.phone-head, .session-bar, .message-composer'
 async function onReading(event) {
@@ -366,6 +398,7 @@ function openQueue() {
 }
 const workspace = ref(null)
 const sessionMenu = ref(null)
+const actionsOpen = ref(false)
 const providerSwitch = ref(null)
 const statuses = reactive({ agent: 'connecting…', shell: '' })
 // The connection is a dot with its words in the tooltip and the accessible name (#551): as a
@@ -433,6 +466,10 @@ const sendInterrupt = ref(false)
 const sendBusy = ref(false)
 const sendNote = ref('')
 const showSendMessage = computed(() => showMessages.value && isLive.value)
+const unattended = computed(() => isUnattended(props.session))
+const canStopRun = computed(() => unattended.value && props.session.phase === 'Running' && !props.session.stoppedBy &&
+  !props.session.waitingForFiles && !props.sharedToken && capabilities.value.canWrite)
+const canPush = computed(() => canPushMessage(props.session))
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
 watch(sendPriority, urgent => { if (!urgent) sendInterrupt.value = false })
 
@@ -440,16 +477,27 @@ async function sendMessage() {
   const body = sendText.value.trim()
   if (!body || sendBusy.value) return
   sendBusy.value = true
+  sendNote.value = ''
   try {
-    const result = await api.sendSessionMessage(props.session.id, {
-      body, priority: sendPriority.value, interrupt: sendInterrupt.value
-    })
+    const priority = canPush.value && sendPriority.value
+    const interrupt = canPush.value && sendInterrupt.value
+    const result = await api.sendSessionMessage(props.session.id, { body, priority, interrupt })
     sendText.value = ''
-    sendNote.value = result?.deliveredVia === 'injected' || result?.deliveredVia === 'mod'
-      ? 'Delivered to the agent.'
-      : result?.deliveredVia === 'next_turn'
-        ? 'The agent gets it as soon as its current turn ends.'
-        : 'Waiting. The agent reads it when it next checks its messages.'
+    switch (result?.deliveredVia) {
+      case 'mod':
+        if (interrupt) sendNote.value = 'Interruption requested. The session has the message.'
+        else if (priority) sendNote.value = 'Sent to the session. The agent may finish a running tool first.'
+        else sendNote.value = 'Queued. The message can wait until the current turn ends. For urgent messages, choose priority.'
+        break
+      case 'injected':
+        sendNote.value = 'Sent to the running session.'
+        break
+      case 'next_turn':
+        sendNote.value = 'Waiting for the next turn or an inbox check.'
+        break
+      default:
+        sendNote.value = result?.note || (canPush.value ? 'Waiting. The agent reads it when it next checks its messages.' : 'Sent.')
+    }
     await refreshMessages()
   } catch (e) {
     sendNote.value = e?.message || 'The message could not be sent.'
@@ -548,6 +596,19 @@ const autoSwitchedLabel = computed(() => {
 // over is what the person wants to know — the hub has already tried (or was told not to).
 const accountAtLimit = computed(() => !props.sharedToken && capabilities.value.canManage && isLive.value
   && props.session?.authMode === 'Subscription' && isAccountExhausted(currentAccount.value))
+// What the session agent reports about its own start (docs/claude-setup-token.md).
+const openSettings = inject('openSettings', null)
+const hasRuntimeNotice = name => !props.sharedToken && capabilities.value.canManage && isLive.value && !!props.session?.runtimeNotices?.includes(name)
+const tokenRefused = computed(() => hasRuntimeNotice('setup-token-refused'))
+// Said once per session in this browser: nothing is broken, so a reload must not bring it back.
+const extensionKey = id => `agenthub:extension-note:${id}`
+const extensionSeen = id => { try { return localStorage.getItem(extensionKey(id)) === '1' } catch { return false } }
+const extensionDismissed = ref('')
+const extensionMissing = computed(() => hasRuntimeNotice('extension-missing') && extensionDismissed.value !== props.session.id && !extensionSeen(props.session.id))
+function dismissExtension() {
+  extensionDismissed.value = props.session.id
+  try { localStorage.setItem(extensionKey(props.session.id), '1') } catch { /* private mode: until the next reload */ }
+}
 const hasAlternative = computed(() => availableAlternatives(accountList.value, currentAccountId.value).length > 0)
 const pendingAccountId = ref('')
 const pendingAccount = computed(() =>
@@ -838,6 +899,86 @@ function cancelCliMenu() {
   const keys = cliMenu.value?.cancel === 'interrupt' ? '\x03' : CANCEL_KEYS
   void agentTerminal.value?.sendKeys([keys]).catch(() => {})
 }
+// Conversation mode (#833, docs/conversation-mode.md). It lives here and not in a composer: a question
+// sheet takes the composer's place, and the mode has to go on under it.
+const voiceMode = computed(() => (!props.sharedToken && speechSources.value[0]) || 'off')
+const stream = ref(null)
+const streamed = ref([])
+const talksTo = () => isChat.value ? stream.value : composer.value
+// What the composers show: 'on', null where the mode is not offered, else the reason it cannot start.
+const voiceOffer = computed(() => {
+  if (!['hub', 'browser'].includes(voiceMode.value)) return null
+  if (talking.value) return 'on'
+  // Cursor and OpenClaw report no turns and keep no conversation the hub reads; what the screen shows
+  // has no beginning or end of an answer.
+  if (!isChat.value && (!['Claude', 'Codex', 'OpenCode'].includes(props.session.agent) || conversation.value?.source === 'scrollback'))
+    return { reason: `It needs the agent’s answers as text, and ${props.session.agent || 'this agent'} offers only its terminal here.` }
+  return { reason: inputUnavailable(voiceMode.value) }
+})
+const voiceEntries = computed(() => isChat.value ? streamed.value
+  : conversation.value?.source === 'native' ? transcriptItems.value.map((item, i) => ({ ...item, index: conversation.value.offset + i })) : [])
+const voiceAttention = computed(() => {
+  if (secretsAsked.value) return { kind: 'secret', key: 'secret' }
+  if (pendingPermissions.value.length) return { kind: 'approval', key: 'permission:' + pendingPermissions.value[0].id }
+  if (decisionSheet.value) return { kind: 'question', key: 'decision' }
+  // Only what can be answered on the screen. The runtime says "waiting" a moment before the approval's
+  // row or the CLI's menu is there, and one question was announced twice.
+  const menu = questionMenu.value
+  return menu ? { kind: menu.approval || agentActivity.value.reason === 'approval' ? 'approval' : 'question', key: 'menu:' + (menu.question || menu.title || '') } : null
+})
+// Behind another pane, and Stop with it.
+const voiceCovered = ref(false)
+const voiceGone = computed(() => isChat.value ? !chatComposer.value : !canTask.value)
+function voiceSees() {
+  const entries = voiceEntries.value
+  return {
+    turn: statuses.agent === 'connected' ? agentActivity.value.state : 'unknown', attention: voiceAttention.value, covered: voiceCovered.value,
+    answer: finalAnswer(entries), asked: lastAsked(entries), last: entries.at(-1)?.index ?? -1, queued: !!talksTo()?.waiting,
+    log: isChat.value ? null : conversation.value?.conversationId || null, loaded: isChat.value || conversation.value?.source === 'native'
+  }
+}
+// Sync for what closes the microphone: a render later is a render too late.
+watch([voiceAttention, voiceCovered, voiceGone], () => { if (talking.value) voice.value.update(voiceSees()) }, { flush: 'sync' })
+watch([talking, voiceEntries, () => agentActivity.value.state, () => statuses.agent, () => talksTo()?.waiting], () => { if (talking.value) voice.value.update(voiceSees()) }, { flush: 'post' })
+function startVoice(refused) {
+  // Bound to this session: a late answer of the microphone must reach neither another session's agent nor its field.
+  const id = props.session.id, drafts = isChat.value ? chatDrafts : workspaceDrafts
+  const here = () => props.session.id === id && !voiceGone.value
+  const toDraft = words => addToDraft(drafts, id, words)
+  voice.value ||= createConversation({
+    sources: speechSources.value.slice(), onSwitch: giveUp, allowed: here, toDraft,
+    send: words => here() && talksTo() ? talksTo().sendWords(words) : (toDraft(words), false),
+    stopAgent: () => Promise.resolve().then(() => isChat.value ? stream.value.interrupt() : interruptWorkspaceAgent()).catch(() => { if (voice.value) voice.value.state.note = 'Could not stop the agent. Open the terminal to check the connection.' })
+  })
+  if (typeof refused === 'string') { voice.value.state.note = refused; return }
+  if (isChat.value) streamed.value = stream.value?.entries() || []
+  voiceCovered.value = false
+  voice.value.start(voiceSees())
+}
+function endVoice() { voice.value?.dispose(); voice.value = null; streamed.value = [] }
+watch(() => props.session.id, endVoice, { flush: 'sync' })
+// The mode itself moves on to the next source; a mode at rest starts anew with what is left.
+watch(voiceMode, () => { if (!talking.value) endVoice() })
+const onVoiceShown = () => voice.value?.shown()
+document.addEventListener('visibilitychange', onVoiceShown)
+onBeforeUnmount(() => { document.removeEventListener('visibilitychange', onVoiceShown); endVoice() })
+watch(() => view.value, async () => {
+  if (!talking.value) return
+  await nextTick()
+  voiceCovered.value = !document.querySelector('[data-conversation-stop]')?.getClientRects().length
+})
+// The question itself, never one of its buttons: the next Enter would answer it.
+function showAttention() {
+  const card = document.querySelector('[data-secret-request-heading]') || document.querySelector('[data-decision-heading]')
+    || document.querySelector('[data-approval]') || document.querySelector('[data-cli-menu]')
+  if (!card) return
+  card.tabIndex = -1
+  card.focus()
+}
+function leaveVoice() {
+  void nextTick(() => (document.querySelector('[data-conversation-start]') || document.querySelector('.message-composer textarea'))?.focus())
+}
+
 function sendWorkspaceMessage(text, options) {
   if (!canCompose.value || !agentTerminal.value) {
     throw Object.assign(new Error('Agent is disconnected. Your draft is still here.'), { retryable: true })
@@ -917,6 +1058,7 @@ function interruptWorkspaceAgent() {
 </script>
 <template>
   <div class="term-wrap" :class="{ 'bars-hidden': barsHidden, 'sheet-open': decisionSheet }" :data-shown-view="view">
+    <ActionDialog ref="actionDialog" />
     <!-- A phone's own row for the session's name (#783). In the bar below it shared one row with five
          views, ⚠ and ⋯, and with all of them it was down to one letter. -->
     <header class="phone-head" data-phone-head>
@@ -928,6 +1070,7 @@ function interruptWorkspaceAgent() {
       <template v-else><SessionMark :session="session" /><span class="title">{{ session.title }}</span></template>
       <span v-if="!capabilities.canWrite" class="head-role" data-head-role>{{ session.accessRole || 'Read-only' }}</span>
     </header>
+    <div role="status" data-signal-notice :class="{ perm: signalNotice }">{{ signalNotice }}</div>
     <div v-if="runtimeUpdating || session.maintenanceInProgress" class="perm" role="status">Updating…</div>
     <p v-if="runtimeUpdateError && !runtimeUpdateConfirmation" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
@@ -965,6 +1108,19 @@ function interruptWorkspaceAgent() {
       </div>
       <div class="perm-actions"><button class="bar-btn" data-account-switched-dismiss @click="autoSwitched = null">Dismiss</button></div>
     </div>
+    <div v-if="tokenRefused" class="perm" data-setup-token-refused>
+      <span class="ask-dot"></span>
+      <div class="perm-text">
+        <strong>Claude no longer accepts the setup token{{ currentAccount ? ` “${currentAccount.label}”` : '' }}.</strong>
+        <span class="perm-summary whole">Replace it in the settings and this session restarts with the new one, or switch the session to another account.</span>
+      </div>
+      <div v-if="openSettings" class="perm-actions"><button class="bar-btn" data-setup-token-settings @click="openSettings('credentials')">Open settings</button></div>
+    </div>
+    <div v-if="extensionMissing" class="perm calm" data-extension-missing>
+      <span class="ask-dot msg-dot"></span>
+      <div class="perm-text"><span class="perm-summary whole">With this account, messages from other sessions arrive when the agent has finished its turn.</span></div>
+      <div class="perm-actions"><button class="bar-btn" data-extension-missing-dismiss @click="dismissExtension">Dismiss</button></div>
+    </div>
     <div v-if="accountAtLimit" class="perm" data-account-at-limit :data-has-alternative="hasAlternative ? 'true' : 'false'">
       <span class="ask-dot"></span>
       <div class="perm-text">
@@ -995,11 +1151,16 @@ function interruptWorkspaceAgent() {
           <strong>Message this agent</strong>
           <textarea v-model="sendText" rows="2" maxlength="4000" placeholder="What should the agent know or do?"
             data-send-message-text :disabled="sendBusy" @keydown.ctrl.enter.prevent="sendMessage"></textarea>
-          <div class="send-flags">
-            <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — deliver into the running prompt now</label>
-            <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — stop the current work first</label>
+          <p v-if="unattended" class="send-note" data-send-message-unattended>
+            {{ canPush ? 'This run works without a person.' : 'This run works without a person. It sees the message only if it checks its messages.' }}
+            <!-- A routine's run cannot be paused, and deleting it would delete the routine. -->
+            <template v-if="canPause(session)">To stop it, pause or delete the session.</template>
+          </p>
+          <div v-if="canPush" class="send-flags">
+            <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — request delivery during the current turn</label>
+            <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — ask to stop the current work first</label>
           </div>
-          <span v-if="sendNote" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
+          <span role="status" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
         </div>
         <div class="perm-actions">
           <button class="bar-btn primary" data-send-message-submit :disabled="sendBusy || !sendText.trim()" @click="sendMessage">{{ sendBusy ? 'Sending…' : 'Send' }}</button>
@@ -1062,12 +1223,12 @@ function interruptWorkspaceAgent() {
           :error="transcriptError" :empty-text="session.mode === 'Scheduled' ? 'No conversation yet. It appears here after this routine has run.' : undefined" :source="conversation?.source" :can-quote="canCompose" :inviting="canTask"
           :start-index="conversation?.source === 'native' ? conversation.offset : 0" :has-earlier="conversation?.offset > 0" @load-earlier="loadEarlier" :pending="pendingItems" @retry="loadTranscript" @quote="quoteMessage" @dismiss-pending="dismissPending" @send-pending="sendPendingNow"
           :decided="decidedPermissions" :steps="steps" />
-        <WorkspaceStream v-if="isChat" :dictation="!sharedToken ? config.dictationMode : 'off'" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
+        <WorkspaceStream v-if="isChat" ref="stream" :conversation="voiceOffer" @converse="startVoice" @converse-refused="startVoice" @entries="streamed = $event" :dictation="voiceMode" :session="session" :shared-token="sharedToken" :readonly="!capabilities.canWrite" @status="statuses.agent = $event" @activity="agentActivity = $event">
           <!-- The session's controls and the Shell drawer's toggle sit in the chat composer's row too
                (#665), as in the terminal session's composer (#579): a row of their own under it cost
                a line of conversation. -->
           <template #activity>
-            <WorkspaceActivity :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+            <WorkspaceActivity v-if="!viewerApproval" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
           </template>
           <template v-if="chatComposer" #controls>
             <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
@@ -1078,7 +1239,11 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
-        <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+        <WorkspaceActivity v-if="!isChat && !viewerApproval" :class="{ 'said-below': activityRepeated && !canStopRun }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn">
+          <template v-if="canStopRun" #stop>
+            <StopRun :key="session.id" :session="session" @refresh="emit('runtime-updated')" />
+          </template>
+        </WorkspaceActivity>
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
@@ -1089,7 +1254,7 @@ function interruptWorkspaceAgent() {
              colour: where the answer is typed, and impossible to miss without a banner over the
              conversation. Decided ones leave a line in the conversation instead. -->
         <div v-if="pendingPermissions.length" class="approvals" role="region" aria-label="Approvals waiting" data-approvals>
-          <div v-for="p in pendingPermissions" :key="p.id" class="perm approval" :class="{ detailed: requestedCall(p.id) }" data-approval :data-expanded="expandedPermissions.has(p.id) || requestedCall(p.id) ? 'true' : null">
+          <div v-for="p in pendingPermissions" :key="p.id" role="group" :aria-label="permissionTitle(p.tool)" class="perm approval" :class="{ detailed: requestedCall(p.id) }" data-approval :data-expanded="expandedPermissions.has(p.id) || requestedCall(p.id) ? 'true' : null">
             <span class="ask-dot"></span>
             <div class="perm-text">
               <strong>{{ permissionTitle(p.tool) }}</strong>
@@ -1127,8 +1292,9 @@ function interruptWorkspaceAgent() {
           <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
             :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
         </div>
+        <ConversationPanel v-if="voice" :conversation="voice" :sources="voice.sources" :can-stop-agent="turnRunning || isChat" @attention="showAttention" @left="leaveVoice" />
         <WorkspaceComposer v-if="composerShown"
-          :dictation="!sharedToken ? config.dictationMode : 'off'"
+          :dictation="voiceMode" :conversation="voiceOffer" @converse="startVoice" @converse-refused="startVoice"
           ref="composer" :session-id="session.id" :enabled="canCompose" :queueable="canTask && !canCompose" :working="turnRunning"
           :suggestion="canCompose && !questionMenu && agentActivity.state !== 'working' ? promptSuggestion : ''" :send="sendWorkspaceMessage" :interrupt="interruptWorkspaceAgent" @sent="onComposerSent" :load-commands="sharedToken ? undefined : loadAgentCommands"
           :attach="sharedToken ? undefined : attachWorkspaceFiles">
@@ -1141,7 +1307,7 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceComposer>
-        <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
+        <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ viewerApproval ? ' · Waiting for the owner to approve a tool' : waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
         <div v-if="isStopped" class="session-input-state" data-session-input-state>
           <SessionStoppedNotice :session="session" :shared-token="sharedToken" :conversation-empty="conversationEmpty" @resume="$emit('resume', $event)" @memory-limit="$emit('edit', session.id, 'memoryLimit')" @failure-details="problemsMenu?.open()" />
           <ConvertSessionCard v-if="showConvert" :session="session" @converted="onConverted" />
@@ -1205,12 +1371,13 @@ function interruptWorkspaceAgent() {
         <button class="bar-btn icon-btn wide-only" aria-label="Share session" title="Share session" :aria-expanded="shareOpen ? 'true' : 'false'" data-share-toggle
           @click="shareOpen = !shareOpen; localOpen = false"><NavIcon name="share" /></button>
       </template>
-      <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || secretNote?.disarm()"
+      <SessionMenu v-if="problemCount" ref="problemsMenu" class="problems" placement="up" data-session-problems @open-change="open => open || (secretNote?.disarm(), settingsNote?.disarm())"
         :label="`${problemCount} session problem${problemCount === 1 ? '' : 's'}`">
         <template #trigger><span class="warning" aria-hidden="true">⚠ {{ problemCount }}</span></template>
         <div v-if="startupFailure" class="menu-info" data-startup-failure-problem>
           <SessionStartupFailure compact :reason="startupFailure" :failed="session.phase === 'Failed'" />
         </div>
+        <RepositorySettingsNote v-if="managesSession" ref="settingsNote" :session="session" @restarted="emit('runtime-updated')" />
         <SecretRestartNote v-if="secretProblems" ref="secretNote" menu :session="session" @restarted="emit('runtime-updated')" />
         <div v-for="p in gitSignIn.refused.value" :key="p.id" class="menu-info" :data-git-sign-in="p.id">
           <strong>{{ p.displayName }} sign-in expired</strong>
@@ -1218,6 +1385,7 @@ function interruptWorkspaceAgent() {
           <button type="button" class="menu-item" data-git-sign-in-button @click="gitSignIn.signIn(p)">Sign in to {{ p.displayName }} again</button>
           <small v-if="gitSignIn.error.value" class="problem-error" role="alert">{{ gitSignIn.error.value }}</small>
         </div>
+        <RuntimeMcpNote v-if="runtimeMcpProblems.length" :problems="runtimeMcpProblems" />
         <ProjectMcpNote v-if="projectMcpProblems.length" :problems="projectMcpProblems" :routine="session.mode === 'Scheduled'" />
         <div v-if="saveWarning" class="menu-info" data-save-warning>
           <strong>Conversation save</strong>
@@ -1243,7 +1411,7 @@ function interruptWorkspaceAgent() {
           <button v-if="!isChat" type="button" class="menu-item" data-menu-closes @click="show('agent')">Check agent terminal</button>
         </div>
       </SessionMenu>
-      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention">
+      <SessionMenu ref="sessionMenu" placement="up" :attention="menuAttention" @open-change="open => { actionsOpen = open; if (!open) settingsInfo?.disarm() }">
         <!-- What the old header said about the session next to its title (#648). -->
         <div class="menu-info" data-session-info>
           <strong class="menu-title" role="heading" aria-level="2">{{ session.title }}</strong>
@@ -1253,6 +1421,7 @@ function interruptWorkspaceAgent() {
             <span v-if="converted" class="converted" data-converted-from> ({{ converted }})</span>
             <span v-if="session.agent"> · {{ session.agent }}<template v-if="session.authMode"> / {{ authLabel(session.authMode) }}</template></span>
           </span>
+          <ControlHistory v-if="actionsOpen && managesSession && session.mode !== 'Scheduled'" :key="session.id" :id="session.id" />
           <span v-if="repoLabel" class="menu-meta mono">{{ repoLabel }}</span>
           <span v-if="session.schedule" class="menu-meta cron">▶ {{ session.schedule }} {{ session.timeZone || 'Etc/UTC' }}</span>
           <!-- Two lines and its own Edit link (#728 review): on a phone the task pushed Edit session
@@ -1270,8 +1439,12 @@ function interruptWorkspaceAgent() {
           <!-- Read-only (#684): the grants are changed in Edit session, where each row shows the same. -->
           <details v-if="effectiveSecrets.length" class="menu-secrets" data-session-secrets>
             <summary>Secrets ({{ effectiveSecrets.length }})</summary>
-            <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}</span>
+            <span v-for="secret in effectiveSecrets" :key="secret.id" class="menu-meta" :data-session-secret="secret.id"><code>{{ secret.name }}</code> · {{ secret.delivery }} · {{ secret.provenance }} · {{ secret.inheritToChildren ? 'inherits to children' : 'this session only' }}<template v-if="secret.notice"> · {{ secret.notice }}</template></span>
           </details>
+        </div>
+        <div class="settings-info">
+          <RepositoryCommandsNote v-if="managesSession" :session="session" />
+          <RepositorySettingsNote v-if="managesSession" ref="settingsInfo" menu :session="session" @restarted="emit('runtime-updated')" />
         </div>
         <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">
           Message queue <span class="msg-badge">{{ queueCount }}</span>
@@ -1401,8 +1574,8 @@ function interruptWorkspaceAgent() {
 /* :deep, because some entries come from child components (SecretRestartNote, the startup failure). */
 .problems :deep(.menu-info) { display: flex; flex-direction: column; gap: 3px; padding: 6px 10px 8px; margin-bottom: 2px; border-bottom: 1px solid var(--border-2); font-size: 13px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .problems :deep(.menu-info:last-child) { border-bottom: none; }
-.problems :deep(.menu-item) { display: flex; align-items: center; width: 100%; min-height: 24px; padding: 7px 0; border: none; border-radius: 8px; background: none; color: var(--accent); font-size: 12px; text-align: left; }
-.problems :deep(.menu-item:hover), .problems :deep(.menu-item:focus-visible) { background: var(--panel-2); }
+.problems :deep(.menu-item), .settings-info :deep(.menu-item) { display: flex; align-items: center; width: 100%; min-height: 24px; padding: 7px 0; border: none; border-radius: 8px; background: none; color: var(--accent); font-size: 12px; text-align: left; }
+.problems :deep(.menu-item:hover), .problems :deep(.menu-item:focus-visible), .settings-info :deep(.menu-item:hover), .settings-info :deep(.menu-item:focus-visible) { background: var(--panel-2); }
 .problems :deep(.menu-item.armed) { color: var(--warn); }
 .problems :deep(.menu-info code) { font-family: var(--mono); font-size: 12px; }
 .problem-error { color: var(--danger); font-family: var(--mono); font-size: 11px; }
@@ -1503,9 +1676,10 @@ function interruptWorkspaceAgent() {
 .send-form { gap: 8px; }
 .send-form textarea { width: 100%; resize: vertical; font: 13px/1.5 var(--mono); }
 .send-flags { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); }
+.send-flags label, [data-send-message-close], [data-send-message-submit] { min-height: var(--composer-hit); min-width: var(--composer-hit); }
 .send-flags label { display: flex; align-items: center; gap: 6px; margin: 0; }
 .send-flags input { width: auto; margin: 0; }
-.send-note { white-space: normal; color: var(--muted); }
+.send-note { margin: 0; white-space: normal; color: var(--muted); }
 .bar-btn.on { background: var(--border-2); color: var(--strong); }
 .msg-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
 .messages-panel { display: flex; flex-direction: column; border-bottom: 1px solid var(--border-2); background: var(--bg); max-height: 48vh; overflow-y: auto; }
@@ -1562,6 +1736,7 @@ function interruptWorkspaceAgent() {
   .phone-head > .title { flex: 1; }
   .bars-hidden .show-bars { position: absolute; z-index: 3; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; place-items: center; width: 52px; height: 52px; padding: 0;
     border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 16px var(--shadow-md); }
+  .bars-hidden .terminal-stack:has(.stop) .show-bars { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
   .bars-hidden .show-bars.worded { grid-auto-flow: column; gap: 6px; width: auto; height: 44px; padding: 0 16px; border-radius: 22px; font-size: 14px; }
   /* A question's sheet has its own field and stands where the composer was; "Later" brings that back. */
   .sheet-open .terminal-stack :deep(.message-composer) { display: none; }
@@ -1602,7 +1777,7 @@ function interruptWorkspaceAgent() {
   .terminal-tabs { --composer-target: 44px; --composer-hit: 44px; }
   .terminal-tabs > button[data-terminal-tab] { min-height: 44px; }
   /* The popover scrolls, so reserve the full hit area inside each row. */
-  .menu-item, .problems :deep(.menu-item) { min-height: var(--composer-hit); }
+  .menu-item, .problems :deep(.menu-item), .settings-info :deep(.menu-item) { min-height: var(--composer-hit); }
   .menu-secrets summary { min-height: var(--composer-hit); line-height: var(--composer-hit); }
   .session-bar { padding-top: 7px; }
   .term-keys { padding-block: 7px; padding-inline: 8px; gap: 4px; }
@@ -1625,7 +1800,7 @@ function interruptWorkspaceAgent() {
 /* Allow and Deny are the most consequential taps here: full targets, not the bar's reach. */
 @media (pointer: coarse) { .perm .bar-btn { min-height: 44px; } }
 @media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
-  .share-pop :deep(:is(button, input, select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
+  .share-pop :deep(:is(button, input:not([type=checkbox]), select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
   .tabs { align-items: stretch; }
 }
 /* Last in the sheet: these override the bar rules above at equal specificity. */
@@ -1703,4 +1878,9 @@ function interruptWorkspaceAgent() {
 @container session-view (min-width: 1100px) {
   .bar-status { display: inline; }
 }
+/* News without a problem: not in the colour of a warning. */
+.perm.calm { color: var(--text); background: var(--panel-2); border-bottom-color: var(--border-2); }
+.perm.calm .ask-dot { background: var(--muted-3); }
+/* Advice, not a command to recognise: cut after a few words it says nothing. */
+.perm-summary.whole { white-space: normal; overflow: visible; }
 </style>

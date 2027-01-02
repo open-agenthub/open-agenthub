@@ -385,6 +385,9 @@ public sealed record CreatedShareLinkResponse(SessionShareLink Link, string Url)
 public sealed record SharedSessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignalNotice { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReportedModel { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentAuthMode? AuthMode { get; init; }
@@ -396,16 +399,22 @@ public sealed record SharedSessionInfo
     public required string Owner { get; init; }
     public required SessionMode Mode { get; init; }
     public string UiMode { get; init; } = SessionUiMode.Terminal;
+    public string? StoppedBy { get; init; }
     public required string Phase { get; init; }
     public DateTime CreatedAt { get; init; }
     public string? Schedule { get; init; }
     public string? TimeZone { get; init; }
     public DateTimeOffset? NextRunAt { get; init; }
+    /// <summary>As in SessionInfo. Named recipients only.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ScheduleState { get; init; }
     public bool QuestionPending { get; init; }
     public bool QuestionOpen { get; init; }
     public string? QuestionTitle { get; init; }
     public IReadOnlyList<string> RepositoryUrls { get; init; } = [];
     public required string AccessRole { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ApprovalPending { get; init; }
     public string? SharedBy { get; init; }
     // Current membership on the recipient list can differ from the project granting access.
     public string? ProjectId { get; init; }
@@ -419,15 +428,66 @@ public sealed record SharedSessionInfo
     public string? SharedViaProject { get; init; }
     /// <summary>The group key whose session share opens this session (#630); null otherwise.</summary>
     public string? SharedViaGroup { get; init; }
+    /// <summary>Whether this person gets messages about the session in their chats. Null when they may not write to it.</summary>
+    public bool? SendMessages { get; init; }
+    /// <summary>Which ones (<see cref="SharedMessages"/>). Null when they may not write to it.</summary>
+    public string? Messages { get; init; }
+    /// <summary>They switched on the session's project, so the session follows that until they choose for it alone.</summary>
+    public bool ProjectMessages { get; init; }
     public bool CanWrite { get; init; }
     public bool CanManage { get; init; }
     public bool CanShell { get; init; }
     public string? McpConfigJson { get; init; }
     public BrowserSummary Browser { get; init; } = BrowserSummary.Stopped;
+    // Named recipients only (SharedSessionSanitizer.WithDeadline).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AutoDeleteAfterSeconds { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? AutoDeleteFrom { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? ExpiresAt { get; init; }
 }
+
+public static class SharedMessages
+{
+    public const string All = "all";
+    /// <summary>From a switched-on project: questions, decisions and failures.</summary>
+    public const string Questions = "questions";
+    public const string None = "none";
+}
+
+/// <summary>A project this person may write to, and whether they get messages from all its sessions.</summary>
+public sealed record SharedProjectMessages(string Id, string Name, string Owner, bool Enabled);
 
 public static class SharedSessionSanitizer
 {
+    public static async Task<IReadOnlyList<SharedSessionInfo>> WithApprovalsAsync(
+        this IReadOnlyList<SharedSessionInfo> shared, Permissions.PermissionStore? store, CancellationToken ct)
+    {
+        static bool Watching(SharedSessionInfo s) => s.AccessRole == nameof(SessionAccessLevel.Viewer) && s.Phase == "Running";
+        var ids = shared.Where(Watching).Select(s => s.Id).ToArray();
+        if (store is null || ids.Length == 0) return shared;
+        var pending = await store.PendingSessionIdsAsync(ids, ct);
+        return shared.Select(s => Watching(s) && pending.Contains(s.Id) ? s with { ApprovalPending = true } : s).ToList();
+    }
+
+    public static async Task<SharedSessionInfo> WithApprovalAsync(this SharedSessionInfo shared,
+        Permissions.PermissionStore? store, CancellationToken ct) => (await WithApprovalsAsync([shared], store, ct))[0];
+
+    /// <summary>Adds when the session deletes itself, for people it is shared with by name. Not part of
+    /// <see cref="Sanitize"/>, which also answers whoever holds a link: counted from the last activity,
+    /// the deadline tells when the owner last worked.</summary>
+    public static SharedSessionInfo WithDeadline(this SharedSessionInfo shared, SessionRecord session) =>
+        Services.SessionExpiry.ExpiresAt(session) is not { } expiresAt ? shared : shared with
+        {
+            AutoDeleteAfterSeconds = session.AutoDeleteAfterSeconds,
+            AutoDeleteFrom = session.AutoDeleteFrom,
+            ExpiresAt = expiresAt
+        };
+
+    public static SharedSessionInfo WithSchedule(this SharedSessionInfo shared, Services.ScheduleCheck? check) => check is null ? shared
+        : shared with { ScheduleState = check.State, NextRunAt = check.State == Services.ScheduleCheck.Missing ? null : shared.NextRunAt };
+
     public static SharedSessionInfo Sanitize(SessionAccessResult access, BrowserSummary? browser = null)
     {
         var session = access.Session;
@@ -438,6 +498,7 @@ public static class SharedSessionSanitizer
             Owner = session.Owner,
             Mode = session.Mode,
             UiMode = session.UiMode,
+            StoppedBy = access.Level is SessionAccessLevel.Collaborator ? session.RunStop?.StoppedBy : null,
             Phase = session.Status,
             CreatedAt = session.CreatedAt,
             Schedule = session.Schedule,

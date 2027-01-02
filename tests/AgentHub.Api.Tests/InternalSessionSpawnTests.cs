@@ -41,6 +41,54 @@ public class InternalSessionSpawnTests
     }
 
     [Fact]
+    public async Task Spawn_ReplacesTheSecretsOfTheCallingSession_BeforeAnythingIsCreated()
+    {
+        const string value = "parent-secret-value", mcp = """{"mcpServers":{"x":{"headers":{"Authorization":"parent-secret-value"}}}}""";
+        var svc = new RecordingSessionService { Mask = text => text.Replace(value, "[secret:TOKEN]") };
+        var request = new CreateSessionRequest { Title = $"Deploy {value}", Prompt = $"Use {value}", Description = $"For {value}", SystemPrompt = $"Know {value}", McpConfigJson = mcp };
+        var ok = Assert.IsType<OkObjectResult>(await Controller(Parent(), svc).Spawn(ParentId, request, default));
+        var created = svc.CreateRequest!;
+        Assert.Equal(("Deploy [secret:TOKEN]", "Use [secret:TOKEN]", "For [secret:TOKEN]", "Know [secret:TOKEN]"), (created.Title, created.Prompt, created.Description, created.SystemPrompt));
+        // The configuration is how the child signs in to its server.
+        Assert.Contains(value, created.McpConfigJson);
+        var answer = JsonSerializer.SerializeToElement(ok.Value, ok.Value!.GetType(), new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        Assert.Equal("new-child", answer.GetProperty("id").GetString());
+        Assert.Equal("1 secret value was replaced by its name: TOKEN. " + AgentMessaging.ChildLacks, answer.GetProperty("note").GetString());
+
+        // Nothing to replace: texts that are not given stay that way, and the answer is the plain session.
+        ok = Assert.IsType<OkObjectResult>(await Controller(Parent(), svc).Spawn(ParentId, new CreateSessionRequest { Title = "child" }, default));
+        Assert.Equal(("child", null, null, null), (svc.CreateRequest!.Title, svc.CreateRequest.Prompt, svc.CreateRequest.Description, svc.CreateRequest.SystemPrompt));
+        Assert.Equal(typeof(SessionInfo), ok.Value!.GetType());
+        // The lookup has a limit of its own, although this request has none.
+        Assert.True(svc.MaskLimit.CanBeCanceled);
+
+        var calls = svc.CreateCalls;
+        svc.Mask = _ => throw new HttpRequestException("no answer");
+        var refused = Assert.IsType<ObjectResult>(await Controller(Parent(), svc).Spawn(ParentId, request, default));
+        Assert.Equal((StatusCodes.Status503ServiceUnavailable, calls), (refused.StatusCode, svc.CreateCalls));
+        Assert.Contains("temporarily_unavailable_try_again", JsonSerializer.Serialize(refused.Value));
+    }
+
+    [Theory]
+    [InlineData(null, null, null, false)]
+    [InlineData(null, false, false, false)]
+    [InlineData(null, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, null, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, false, true)]
+    public async Task Spawn_CanLeaveRepositorySettingsOut_ButNotBringThemIn_AndSaysWhy(bool? parentValue, bool? asked, bool? expected, bool explained)
+    {
+        var svc = new RecordingSessionService();
+        var parent = Parent();
+        parent.RepositorySettings = parentValue;
+        await Controller(parent, svc).Spawn(ParentId, new CreateSessionRequest { Title = "child", Prompt = "p", RepositorySettings = asked }, CancellationToken.None);
+        // What the service makes of the request: the two steps together decide, and a reason lost in the first is never told.
+        var (value, reason) = ChildRepositorySettings.Decide(parent.RepositorySettings, [], svc.CreateRequest!.Repos, svc.CreateRequest.RepositorySettings, new Dictionary<string, bool>());
+        Assert.Equal((expected, explained), (value, reason is not null));
+    }
+
+    [Fact]
     public async Task Spawn_WithoutProjectOrMcp_InheritsBothFromTheParent()
     {
         var svc = new RecordingSessionService();
@@ -587,6 +635,9 @@ public class InternalSessionSpawnTests
 
     private sealed class RecordingSessionService : ISessionService
     {
+        public Func<string, string> Mask { get; set; } = text => text;
+        public CancellationToken MaskLimit { get; private set; }
+        public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) { MaskLimit = ct; return Task.FromResult(Mask(text)); }
         public int CreateCalls { get; private set; }
         public string? CreateOwner { get; private set; }
         public CreateSessionRequest? CreateRequest { get; private set; }

@@ -49,7 +49,8 @@ test('runtime wiring owns the browser server for both Claude and Codex', () => {
   assert.match(codexDocker, /COPY browser \/opt\/session-agent\/browser/);
   for (const name of [
     'browser_start', 'browser_status', 'browser_stop', 'browser_navigate',
-    'browser_snapshot', 'browser_click', 'browser_type', 'browser_screenshot', 'browser_tabs'
+    'browser_snapshot', 'browser_click', 'browser_download_status', 'browser_upload',
+    'browser_upload_status', 'browser_upload_cancel', 'browser_type', 'browser_screenshot', 'browser_tabs'
   ]) assert.match(server, new RegExp(`register\\('${name}'`));
 });
 
@@ -72,5 +73,5 @@ test('Claude driver uses the runtime-owned merged MCP path', () => {
     AGENTHUB_RESUME: '0',
     AGENTHUB_CLAUDE_SESSION_ID: ''
   }, true);
-  assert.deepEqual(command.args, ['--mcp-config', '/tmp/agenthub-mcp.json']);
+  assert.deepEqual(command.args.slice(-2), ['--mcp-config', '/tmp/agenthub-mcp.json']);
 });

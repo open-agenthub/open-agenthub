@@ -27,11 +27,31 @@ public interface ISessionMessageDelivery
 /// "no delivery service, no running pod → it waits in the inbox" rule cannot drift between them.</summary>
 public static class AgentMessageDispatch
 {
+    // A mod acknowledgement can precede the model request by an entire turn.
+    public static string? DeliveryNote(SessionMessageRecord message, MessageDelivery delivery) => delivery.Via switch
+    {
+        MessageDeliveryVia.Mod when message.Interrupt => "Interruption requested. The message is in the session.",
+        MessageDeliveryVia.Mod when message.Priority => "Handed over. The agent may finish a running tool before reading it.",
+        MessageDeliveryVia.Mod => "Queued. The message can wait until the current turn ends. For urgent messages use priority: true.",
+        MessageDeliveryVia.NextTurn => "Waiting for the next turn or agent_inbox.",
+        _ => null
+    };
+
     public static Task<MessageDelivery> PushAsync(ISessionMessageDelivery? delivery, SessionInfo? target,
         SessionMessageRecord message, string? fromTitle, CancellationToken ct)
         => delivery is null || target is null
             ? Task.FromResult(MessageDelivery.Inbox)
             : delivery.TryInjectAsync(target, message, fromTitle, ct);
+
+    public const string NothingStopped = "Nothing was stopped. This run cannot take a message while it works. "
+        + "It sees the message only if it checks its messages.";
+
+    /// <summary>The answer to a person. "inbox" alone reads as if the work had been interrupted and the message were
+    /// next. Decided by the pod's answer and not by the agent: an unattended Claude run takes such a message through
+    /// its mod, and refuses like the others when the mod is not alive.</summary>
+    public static AgentMessageSendResult AnswerToPerson(SessionMessageRecord message, MessageDelivery delivery) =>
+        new(message.Id, message.ToSessionId, delivery.Via, delivery.Reason,
+            delivery.Reason == "non_interactive" && (message.Priority || message.Interrupt) ? NothingStopped : null);
 }
 
 public sealed class SessionMessageDelivery : ISessionMessageDelivery
@@ -75,6 +95,7 @@ public sealed class SessionMessageDelivery : ISessionMessageDelivery
         // The callback token lives on the record, not on the public SessionInfo the callers hold.
         var record = await _sessions.GetByIdAsync(target.Id, ct);
         if (record is null) return new MessageDelivery(MessageDeliveryVia.Inbox, "session_not_found");
+        if (record.StartFiles is { Released: null }) return new MessageDelivery(MessageDeliveryVia.Inbox, "waiting_for_files");
         if (record.ProviderSwitchPending && (!released || _providerSwitches is null ||
             !await _providerSwitches.CanConsumeInboxAsync(record.Owner, record.Id, record.ExecutionGeneration, ct)))
             return new MessageDelivery(MessageDeliveryVia.Inbox, "provider_switch_pending");
@@ -96,8 +117,8 @@ public sealed class SessionMessageDelivery : ISessionMessageDelivery
             {
                 id = message.Id,
                 from = message.FromSessionId,
-                fromTitle,
-                body = message.Body,
+                fromTitle = TypedText.Name(fromTitle),
+                body = TypedText.Body(message.Body),
                 priority = message.Priority,
                 interrupt = message.Interrupt
             });

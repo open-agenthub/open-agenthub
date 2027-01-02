@@ -57,9 +57,15 @@ ingress:
 trustedCa:
   pem: ""
 
-# A configured endpoint takes precedence. Browser speech recognition may send audio
-# to the browser vendor and is never used as a fallback on service errors.
+# Browser speech recognition may send audio to the browser vendor. It is never used as a fallback
+# when the server fails.
 dictation:
+  # Where speech is recognised, tried in this order: "browser", "server" or "browser,server".
+  # "server" is endpoint or bundled below. "browser,server" uses the browser's own recognition and
+  # switches to the server when the browser has none or it fails; the notice names both places.
+  # "server,browser" is refused: audio meant for your service would go to the browser vendor.
+  # Empty: the server when one is configured, else the browser if browserSpeechRecognition is true.
+  order: ""
   browserSpeechRecognition: false
   endpoint: ""
   model: "whisper-1"
@@ -116,26 +122,23 @@ backend:
     limits: { cpu: "1", memory: 512Mi }
   # Postgres connections (docs/postgres-connections.md). Per replica, at most:
   #     maxPoolSize        shared pool, used by every store
-  #   + lockPoolSize       connections holding an advisory lock: one per browser starting
-  #                        right now (held until its pod is ready, up to 90 s), plus brief
-  #                        token refreshes and sweep steps
+  #   + lockPoolSize       advisory locks for token refreshes, execution and role changes
+  #   + 1                  all browser locks together
   #   + 1                  all session locks together
   #   + 1                  event bus LISTEN
   #   + 1                  schema migration lock, at startup only
-  # The total is backend.replicas × (maxPoolSize + lockPoolSize + 3): 64 with 2 replicas and the
+  # The total is backend.replicas × (maxPoolSize + lockPoolSize + 4): 64 with 2 replicas and the
   # defaults. A rolling update adds one surge pod (Kubernetes' default maxSurge of 25%, rounded
   # up), so that is 96 for a short time. That is tight on a plan with max_connections=100. A replica actually holds about 3 after startup and about
   # 20 under load. Idle connections close after 5 minutes.
   # Managed Postgres often allows only max_connections=100, with a few reserved for the
   # provider. Keep the total, plus migrations, backups and other clients, below that limit, and
   # lower maxPoolSize or raise max_connections before adding replicas. maxPoolSize overrides a
-  # "Maximum Pool Size" in externalDatabase.connectionString. lockPoolSize is how many
-  # integrated browsers one replica can start at the same moment. One more waits up to 15 s for
-  # a lock connection, then fails to start. The lock pool never takes connections from the
-  # stores.
+  # "Maximum Pool Size" in externalDatabase.connectionString.
+  # Browser starts and stops share a dedicated connection outside both pools.
   database:
     maxPoolSize: 20
-    lockPoolSize: 9
+    lockPoolSize: 8
 
 frontend:
   replicas: 1
@@ -385,6 +388,11 @@ oidc:
   # Backend startup fetches discovery and signing keys; only isolated HTTP tests should
   # disable HTTPS metadata. Browser access and TLS trust must work independently.
   requireHttpsMetadata: true
+  # Slack messages about a session that somebody else shared go only to an email address the
+  # provider confirms (claim email_verified in the access token). If your provider never sends
+  # that claim because your organisation assigns the addresses itself, set this to true. An
+  # address the provider reports as not confirmed stays excluded. See docs/confirmed-addresses.md.
+  emailsManaged: false
 
 # Login for installs without OIDC (oidc.authority empty), docs/no-oidc-api-key.md. The backend
 # refuses to start unless OIDC, an API key or insecureDevMode is configured.
@@ -481,9 +489,10 @@ chat:
     enabled: false
     number: ""        # registered sender number, e.g. "+15551234567"
     # Pinned version on purpose: the Signal account state (registration/keys) lives
-    # on the PVC — check the signal-cli-rest-api release notes for data/API migration
-    # steps before bumping this tag.
-    image: bbernhard/signal-cli-rest-api:0.94
+    # on the PVC, and a newer version can raise it so that an older one refuses it.
+    # See "Updating the Signal service, and the way back" in docs/chat-relay.md before changing this tag.
+    # Pinned by index digest as well, so the tag cannot start to mean another build.
+    image: bbernhard/signal-cli-rest-api:0.102@sha256:6b35b3527459aec9c459398de33f4f229239b3f17b0989d4bceb5191ad71fca9
     storage: 1Gi      # PVC for the number registration/keys
 
 # Token/cost usage dashboard via OpenTelemetry. When enabled, session pods export

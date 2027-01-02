@@ -16,7 +16,10 @@ function tempDir() {
 test('managed config registers the policy plugin and hands approval to it', () => {
   const config = managedConfig('/opt/agenthub/session-agent/opencode');
   assert.deepEqual(config.plugin, ['file:///opt/agenthub/session-agent/opencode/policy-plugin.mjs']);
-  assert.equal(config.permission, 'allow');
+  // Set by the plugin: here it would outrank a deny of the person or the repository.
+  assert.ok(!('permission' in config));
+  // No model until the plugin has loaded and taken this back.
+  assert.deepEqual(config.enabled_providers, []);
   assert.equal(config.autoupdate, false);
   assert.equal(config.share, 'disabled');
   assert.throws(() => managedConfig('relative/path'), /absolute/);
@@ -43,13 +46,17 @@ test('MCP servers are converted to OpenCode local and remote entries', () => {
 });
 
 test('an unconvertible MCP server is skipped instead of failing the session', () => {
+  const report = [];
   const mcp = userConfig.convertMcp({
     'bad name': { command: 'x' },
+    off: { command: 'x', disabled: true },
     both: { command: 'x', url: 'https://mcp.example.com' },
     ftp: { url: 'ftp://mcp.example.com' },
     ok: { command: 'node' }
-  });
+  }, report);
   assert.deepEqual(Object.keys(mcp), ['ok']);
+  // The same words as for the other agents, for the page and for the agent itself.
+  assert.deepEqual(report, [{ name: 'bad name', reason: 'name' }, { name: 'both', reason: 'both' }, { name: 'ftp', reason: 'url' }]);
 });
 
 test('Go model selection prefers the list, then any paid model the catalogue offers', () => {

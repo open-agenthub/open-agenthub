@@ -11,7 +11,7 @@ namespace AgentHub.Api.Chat.Telegram;
 /// anywhere, the message is edited to say how and the buttons go. Community feature.
 /// </summary>
 public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient tg, ChatBindingStore bindings,
-    UserDirectory users, IDecisionRequestStore requests, ISessionStore sessions, ILogger<TelegramDecisionRelay> log)
+    UserDirectory users, IDecisionRequestStore requests, ILogger<TelegramDecisionRelay> log)
     : IDecisionObserver
 {
     public const string Platform = "telegram";
@@ -33,7 +33,7 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
                 ? (binding.ChatId, binding.ThreadId)
                 : (user.TelegramChatId, null);
 
-            var mid = await tg.SendMessageAsync(chatId, Text(session.Id, session.Title, request), threadId, Keyboard(request), ct);
+            var mid = await tg.SendMessageAsync(chatId, Text(session.Id, ChatTitle.Prepared(request.SessionTitle), request), threadId, Keyboard(request), ct);
             if (mid is not null) await requests.AddPromptAsync(request.Id, new DecisionPrompt(Platform, chatId, mid), ct);
         }
         catch (Exception e) when (e is not OperationCanceledException)
@@ -43,7 +43,6 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
     public async Task ResolvedAsync(DecisionRequest request, CancellationToken ct = default)
     {
         if (!opts.CanRun) return;
-        var title = (await sessions.GetByIdAsync(request.SessionId, ct))?.Title;
         foreach (var prompt in request.Prompts.Where(p => p.Platform == Platform))
         {
             try
@@ -51,7 +50,7 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
                 if (!await users.IsTelegramTargetAsync(request.Owner, prompt.Channel, ct)) continue;
                 // markup null removes the inline keyboard: a closed request must not look answerable.
                 await tg.EditMessageTextAsync(prompt.Channel, prompt.MessageRef,
-                    $"{ChatFormatting.Header(request.SessionId, title)}\n❓ {request.Question}\n{DecisionRelayText.Closed(request)}", null, ct);
+                    $"{ChatFormatting.Header(request.SessionId, ChatTitle.Prepared(request.SessionTitle))}\n❓ {request.Question}\n{DecisionRelayText.Closed(request)}", null, ct);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             { log.LogWarning(e, "Could not close the Telegram decision prompt of {Id}", request.Id); }
@@ -59,12 +58,15 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
     }
 
     /// <summary>The prompt's text (plain, no parse_mode, so the agent's text goes out verbatim).</summary>
-    public static string Text(string sessionId, string? title, DecisionRequest r)
+    public static string Text(string sessionId, ChatTitle title, DecisionRequest r) =>
+        ChatFormatting.Header(sessionId, title) + "\n" + Body(r);
+
+    internal static string Body(DecisionRequest r, string replyHint = ReplyHint)
     {
-        var lines = new List<string> { ChatFormatting.Header(sessionId, title), $"❓ {DecisionRelayText.Urgency(r)}Decision needed: {r.Question}" };
+        var lines = new List<string> { $"❓ {DecisionRelayText.Urgency(r)}Decision needed: {r.Question}" };
         if (DecisionRelayText.Context(r) is { } context) lines.Add(context);
         for (var i = 0; i < r.Options.Count; i++) lines.Add($"{i + 1}. {r.Options[i]}");
-        if (DecisionRelayText.Hint(r, ReplyHint) is { } hint) lines.Add(hint);
+        if (DecisionRelayText.Hint(r, replyHint) is { } hint) lines.Add(hint);
         return string.Join("\n", lines);
     }
 

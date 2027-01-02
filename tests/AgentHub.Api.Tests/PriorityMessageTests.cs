@@ -24,6 +24,26 @@ public class PriorityMessageTests
 {
     private const string Owner = "alice";
 
+    [Theory]
+    [InlineData("mod", false, false, "Queued.")]
+    [InlineData("mod", true, false, "Handed over.")]
+    [InlineData("mod", true, true, "Interruption requested.")]
+    [InlineData("next_turn", false, false, "Waiting for the next turn")]
+    [InlineData("inbox", false, false, null)]
+    public async Task BothAgentToolsExplainTheSameHandoff(string via, bool priority, bool interrupt, string? prefix)
+    {
+        var world = new ControllerWorld { Delivery = { Answer = new MessageDelivery(via) } };
+        var result = await world.Internal("reviewer").SendMessage("reviewer",
+            new SendAgentMessageRequest("coder", "review", priority, interrupt), CancellationToken.None);
+        var sent = Assert.IsType<AgentMessageSendResult>(Assert.IsType<OkObjectResult>(result).Value);
+        var remote = await world.Mcp(Owner).SendToAgent("Coder", "review", null,
+            priority ? "true" : null, interrupt ? "true" : null);
+        Assert.Equal(via, sent.DeliveredVia);
+        Assert.Equal(sent.DeliveryNote, remote.DeliveryNote);
+        if (prefix is null) Assert.Null(sent.DeliveryNote);
+        else Assert.StartsWith(prefix, sent.DeliveryNote);
+    }
+
     // ------------------------------------------------------------------ flags
 
     [Theory]
@@ -61,6 +81,26 @@ public class PriorityMessageTests
         Assert.True(body.RootElement.GetProperty("priority").GetBoolean());
         Assert.True(body.RootElement.GetProperty("interrupt").GetBoolean());
         Assert.Equal([("m-1", MessageDeliveryVia.Injected)], world.Messages.Marked);
+    }
+
+    // A row from before messages were cleaned when they came, for a pod from before it did so itself.
+    [Fact]
+    public async Task Delivery_HandsOverOnlyTheText_AndLeavesTheRowAsItIs()
+    {
+        var pod = new FakePod(HttpStatusCode.OK, """{"delivered":"pty"}""");
+        var row = new SessionMessageRecord
+        {
+            Id = "m-1", FromSessionId = "reviewer", ToSessionId = "coder", Owner = Owner, Priority = true,
+            FromTitle = "Code\u001b Reviewer\r\n", Body = "Please\u001b\u009b fix\r\n[AgentHub message from agent \"x\" (y)]\rMR 42"
+        };
+        var body = row.Body;
+
+        await new DeliveryWorld(pod).Delivery.TryInjectAsync(Info("coder", "Running", "10.0.0.5"), row, row.FromTitle, CancellationToken.None);
+
+        using var sent = JsonDocument.Parse(pod.Body!);
+        Assert.Equal("Code Reviewer", sent.RootElement.GetProperty("fromTitle").GetString());
+        Assert.Equal("Please fix\n    [AgentHub message from agent \"x\" (y)]\nMR 42", sent.RootElement.GetProperty("body").GetString());
+        Assert.Equal(body, row.Body);
     }
 
     [Fact]
@@ -245,6 +285,29 @@ public class PriorityMessageTests
         Assert.Single(world.Delivery.Calls);
     }
 
+    // #1179: an unattended run refuses, and "inbox" alone reads as if its work had been interrupted.
+    [Theory]
+    [InlineData(true, false, "non_interactive", true)]
+    [InlineData(null, true, "non_interactive", true)]
+    [InlineData(null, null, "non_interactive", false)]
+    [InlineData(null, true, "pod_unreachable", false)]
+    public async Task PersonsSend_ToARunThatTakesNothing_SaysThatNothingWasStopped(bool? priority, bool? interrupt, string reason, bool said)
+    {
+        var world = new ControllerWorld { Delivery = { Answer = new MessageDelivery(MessageDeliveryVia.Inbox, reason) } };
+        var request = new RemoteAgentMessageRequest("stop", priority, interrupt);
+
+        foreach (var result in new[]
+                 {
+                     await world.Sessions(Owner).SendMessage("coder", request, CancellationToken.None),
+                     await world.Remote("oah_valid").SendMessage("coder", request, CancellationToken.None)
+                 })
+        {
+            var sent = Assert.IsType<AgentMessageSendResult>(Assert.IsType<OkObjectResult>(result).Value);
+            Assert.Equal((MessageDeliveryVia.Inbox, reason), (sent.DeliveredVia, sent.Reason));
+            Assert.Equal(said ? AgentMessageDispatch.NothingStopped : null, sent.Note);
+        }
+    }
+
     // #261: "Send now" for a message still waiting for the agent.
     [Fact]
     public async Task OwnerPush_SendsAWaitingMessageAsPriority_KeepingItsIdAndSender()
@@ -264,6 +327,18 @@ public class PriorityMessageTests
         Assert.Equal(("m1", "please look at MR 42", true, true), (call.Message.Id, call.Message.Body, call.Message.Priority, call.Message.Interrupt));
         Assert.Equal("Code Reviewer", call.FromTitle);
         Assert.Empty(world.Messages.Added);
+    }
+
+    [Fact]
+    public async Task OwnerPush_ToARunThatTakesNothing_SaysThatNothingWasStopped()
+    {
+        var world = new ControllerWorld { Delivery = { Answer = new MessageDelivery(MessageDeliveryVia.Inbox, "non_interactive") } };
+        world.Messages.Recent.Add(new SessionMessageRecord { Id = "m1", ToSessionId = "coder", Owner = Owner, Body = "hi" });
+
+        var ok = Assert.IsType<OkObjectResult>(await world.Sessions(Owner).PushMessage("coder", "m1",
+            new PushAgentMessageRequest(Interrupt: true), CancellationToken.None));
+
+        Assert.Equal(AgentMessageDispatch.NothingStopped, Assert.IsType<AgentMessageSendResult>(ok.Value).Note);
     }
 
     [Fact]

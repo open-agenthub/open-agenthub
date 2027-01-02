@@ -1,3 +1,5 @@
+import { clearStarts } from './lib/start-blobs.js'
+import { orderedSources } from './lib/speech/order.js'
 import { UserManager, WebStorageStateStore } from 'oidc-client-ts'
 import { reactive } from 'vue'
 import { DEV_VERSION, REPO_URL } from './lib/docs.js'
@@ -25,7 +27,7 @@ let apiKeyUser = null
 // /api/config answers; the backend's version replaces it, since image.tag moves every
 // component together and the backend is the one that actually runs the deployment.
 export const config = reactive({
-  dictationMode: 'off',
+  dictationSources: [],
   mcpEnabled: false, mcpUrl: '', mcpAuthMode: '',
   gitEnabled: false, slackEnabled: false, telegramEnabled: false, signalEnabled: false, browserEnabled: false,
   scheduledBrowserEnabled: false,
@@ -41,7 +43,7 @@ export async function initAuth() {
   config.mcpEnabled = !!cfg.mcpEnabled
   config.mcpUrl = typeof cfg.mcpUrl === 'string' ? cfg.mcpUrl : ''
   config.mcpAuthMode = cfg.authMode || (cfg.authority ? 'oidc' : 'insecureDev')
-  config.dictationMode = ['hub', 'browser'].includes(cfg.dictationMode) ? cfg.dictationMode : 'off'
+  config.dictationSources = orderedSources(cfg)
   config.gitEnabled = !!cfg.gitEnabled
   config.slackEnabled = !!cfg.slackEnabled
   config.telegramEnabled = !!cfg.telegramEnabled
@@ -110,6 +112,16 @@ export function login() {
   return manager?.signinRedirect({ state: { returnTo: location.pathname + location.search } })
 }
 
+// A refused request starts the sign-in by itself, and several are often refused at once. Only the first
+// one leaves the page; the person's own click on "Sign in" always does (login).
+let leaving = false
+export function signInAgain() {
+  if (leaving) return
+  leaving = true
+  // The provider could not be reached: the next refusal may try again.
+  Promise.resolve(login()).catch(e => { leaving = false; console.error('Sign-in could not be started', e) })
+}
+
 function forgetApiKey() {
   apiKey = null
   apiKeyUser = null
@@ -165,8 +177,20 @@ export const auth = {
   get displayName() { return mode === 'oidc' && enabled ? (user?.profile?.name ?? this.user) : this.user },
   get email() { return mode === 'oidc' && enabled ? (user?.profile?.email ?? null) : null },
   login,
+  signInAgain,
+  get startOwner() {
+    if (mode === 'oidc') return user?.profile?.sub ? JSON.stringify([user.profile.iss, user.profile.sub]) : null
+    return this.user === '–' ? null : JSON.stringify([mode, this.user])
+  },
   logout: () => {
-    if (mode === 'apiKey') { forgetApiKey(); location.reload(); return }
-    return manager?.signoutRedirect()
+    const owner = auth.startOwner
+    const cleared = clearStarts(owner)
+    if (mode === 'apiKey') {
+      forgetApiKey()
+      // Without a known account, attachment storage is memory-only.
+      if (!owner) return location.reload()
+      return cleared.then(() => location.reload())
+    }
+    return cleared.then(() => manager?.signoutRedirect())
   }
 }

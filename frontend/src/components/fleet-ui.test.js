@@ -61,6 +61,21 @@ describe('fleet messages panel in the session view', () => {
   })
   afterEach(() => vi.useRealTimers())
 
+  it('keeps Signal delivery personal and distinguishes an unknown outcome', async () => {
+    const current = session({ signalNotice: 'failed-question', accessRole: 'Collaborator', canWrite: true })
+    const wrapper = mountTerminal({ session: current })
+    const notice = wrapper.get('[data-signal-notice]')
+    expect(notice.text()).toContain('Signal couldn’t deliver this question to you')
+    await wrapper.setProps({ session: { ...current, signalNotice: 'unknown' } })
+    expect(notice.text()).toContain('unconfirmed')
+    await wrapper.setProps({ session: { ...current, accessRole: 'Viewer', canWrite: false } })
+    expect(notice.text()).toBe('')
+    await wrapper.setProps({ session: current, sharedToken: 'link' })
+    expect(notice.text()).toBe('')
+    await wrapper.setProps({ session: session(), sharedToken: null })
+    expect(notice.text()).toBe('')
+  })
+
   it('shows undelivered messages with sender and body', async () => {
     mocks.api.listSessionMessages.mockResolvedValue([message()])
     const wrapper = mountTerminal()
@@ -242,6 +257,8 @@ describe('messaging the agent from the session view', () => {
 
     await wrapper.get('[data-send-message-toggle]').trigger('click')
     const card = wrapper.get('[data-send-message]')
+    const status = card.get('[data-send-message-note][role=status]').element
+    expect(status.textContent).toBe('')
     await card.get('[data-send-message-priority]').setValue(false)
     await card.get('[data-send-message-interrupt]').setValue(true)
     expect(card.get('[data-send-message-priority]').element.checked).toBe(true)
@@ -252,7 +269,8 @@ describe('messaging the agent from the session view', () => {
     expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', {
       body: 'Stop and look at MR 42', priority: true, interrupt: true
     })
-    expect(wrapper.get('[data-send-message-note]').text()).toBe('Delivered to the agent.')
+    expect(wrapper.get('[data-send-message-note]').element).toBe(status)
+    expect(status.textContent).toBe('Sent to the running session.')
     expect(wrapper.get('[data-send-message-text]').element.value).toBe('')
     // The banner list is refreshed so the pushed message shows up at once.
     expect(mocks.api.listSessionMessages).toHaveBeenCalledTimes(2)
@@ -272,6 +290,96 @@ describe('messaging the agent from the session view', () => {
     expect(wrapper.get('[data-send-message-note]').text()).toBe('Waiting. The agent reads it when it next checks its messages.')
   })
 
+  const openForm = async extra => {
+    const wrapper = mountTerminal({ session: session(extra) })
+    await flushPromises()
+    await wrapper.get('[data-send-message-toggle]').trigger('click')
+    return wrapper
+  }
+  const write = async (wrapper, text) => {
+    await wrapper.get('[data-send-message-text]').setValue(text)
+    await wrapper.get('[data-send-message-submit]').trigger('click')
+    await flushPromises()
+  }
+
+  it('clears the previous status before the same delivery notice arrives again', async () => {
+    const wrapper = await openForm({ agent: 'Claude' })
+    const result = { deliveredVia: 'injected' }
+    mocks.api.sendSessionMessage.mockResolvedValueOnce(result)
+    await write(wrapper, 'first')
+    const status = wrapper.get('[data-send-message-note]')
+    expect(status.text()).toBe('Sent to the running session.')
+    let finish
+    mocks.api.sendSessionMessage.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    await write(wrapper, 'second')
+    expect(status.text()).toBe('')
+    finish(result)
+    await flushPromises()
+    expect(status.text()).toBe('Sent to the running session.')
+  })
+
+  for (const agent of ['Codex', 'Cursor', 'OpenClaw', 'OpenCode']) {
+    for (const mode of ['Autonomous', 'Scheduled']) {
+      it(`offers an unattended ${agent} run (${mode}) only the plain message`, async () => {
+        mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', to: 's1', deliveredVia: 'inbox', reason: 'not_priority' })
+        const wrapper = await openForm({ mode, agent })
+        expect(wrapper.find('[data-send-message-priority]').exists()).toBe(false)
+        expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(false)
+        // A routine's run cannot be paused, and deleting it would delete the routine.
+        expect(wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')).toBe('This run works without a person. '
+          + 'It sees the message only if it checks its messages.' + (mode === 'Autonomous' ? ' To stop it, pause or delete the session.' : ''))
+
+        await write(wrapper, 'use the other branch')
+        expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'use the other branch', priority: false, interrupt: false })
+        expect(wrapper.get('[data-send-message-note]').text()).toBe('Sent.')
+      })
+    }
+  }
+
+  it('keeps both options for an unattended Claude run and says so when it could not take the message', async () => {
+    const wrapper = await openForm({ mode: 'Autonomous', agent: 'Claude' })
+    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+To stop it, pause or delete the session\.$/)
+    await wrapper.get('[data-send-message-interrupt]').setValue(true)
+    await write(wrapper, 'look here')
+    expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'look here', priority: true, interrupt: true })
+    expect(wrapper.get('[data-send-message-note]').text()).toBe('Sent to the running session.')
+
+    mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', to: 's1', deliveredVia: 'inbox', reason: 'non_interactive', note: 'Nothing was stopped.' })
+    await write(wrapper, 'look here again')
+    expect(wrapper.get('[data-send-message-note]').text()).toBe('Nothing was stopped.')
+  })
+
+  // The form tells how to stop the run, and only who manages the session may pause or delete it.
+  it.each([['Collaborator', {}, false], ['Viewer', {}, false], ['Owner', { sharedToken: 'token' }, false], ['Owner', {}, true]])(
+    'the form of an unattended run is only for who manages the session: %s %o', async (accessRole, props, offered) => {
+      const wrapper = mountTerminal({ session: session({ mode: 'Autonomous', agent: 'Codex', accessRole }), ...props })
+      await flushPromises()
+      const toggle = wrapper.find('[data-send-message-toggle]')
+      expect(toggle.exists()).toBe(offered)
+      if (offered) await toggle.trigger('click')
+      expect(wrapper.find('[data-send-message-form]').exists()).toBe(offered)
+      expect(wrapper.text().includes('pause or delete the session')).toBe(offered)
+    })
+
+  it('says nothing about an unattended run in an interactive session', async () => {
+    const wrapper = await openForm({ agent: 'Codex' })
+    expect(wrapper.find('[data-send-message-unattended]').exists()).toBe(false)
+    expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(true)
+  })
+
+  it.each([
+    [false, false, 'Queued.'],
+    [true, false, 'may finish a running tool'],
+    [true, true, 'Interruption requested.']
+  ])('explains a mod handoff with priority %s and interrupt %s', async (priority, interrupt, hint) => {
+    mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', deliveredVia: 'mod' })
+    const wrapper = await openForm({ agent: 'Claude' })
+    await wrapper.get('[data-send-message-priority]').setValue(priority)
+    await wrapper.get('[data-send-message-interrupt]').setValue(interrupt)
+    await write(wrapper, 'review')
+    expect(wrapper.get('[data-send-message-note]').text()).toContain(hint)
+  })
+
   it('says a message for the next turn waits for the running one to end', async () => {
     mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', to: 's1', deliveredVia: 'next_turn' })
     const wrapper = mountTerminal()
@@ -282,7 +390,7 @@ describe('messaging the agent from the session view', () => {
     await wrapper.get('[data-send-message-submit]').trigger('click')
     await flushPromises()
 
-    expect(wrapper.get('[data-send-message-note]').text()).toBe('The agent gets it as soon as its current turn ends.')
+    expect(wrapper.get('[data-send-message-note]').text()).toBe('Waiting for the next turn or an inbox check.')
   })
 
   it('offers the panel to managers only, and the send form only while the session is live', async () => {
@@ -358,7 +466,7 @@ describe('agent description in the session dialogs', () => {
     await wrapper.get('[data-description]').setValue('  Reviews merge requests ')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       description: 'Reviews merge requests'
     }))
   })

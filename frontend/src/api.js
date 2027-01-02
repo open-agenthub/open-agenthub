@@ -1,5 +1,6 @@
-import { auth, getIdToken, getToken, login } from './auth.js'
+import { auth, getIdToken, getToken, signInAgain } from './auth.js'
 import { failureText, SIGN_IN_EXPIRED, UNREACHABLE } from './lib/errors.js'
+import { setHubTime } from './lib/clock.js'
 export { initAuth, auth, config } from './auth.js'
 
 // Bearer header from the current access token (empty in "auth disabled" mode), plus the ID
@@ -12,9 +13,10 @@ async function authHeaders() {
 }
 
 // On 401, sign in again: back to the provider (expired or invalid token), or back to the key
-// prompt in API-key mode (the stored key was rotated).
-function handle401() {
-  if (auth.enabled) login()
+// prompt in API-key mode (the stored key was rotated). `stay` only says so: the page repeats some
+// requests, and it alone knows whether a newer one was answered in the meantime (#927).
+function handle401(stay = false) {
+  if (auth.enabled && !stay) signInAgain()
   throw Object.assign(new Error(SIGN_IN_EXPIRED), { status: 401 })
 }
 
@@ -47,14 +49,15 @@ async function responseError(res) {
   return err
 }
 
-async function req(method, path, body, signal) {
-  const res = await send(`/api${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: body ? JSON.stringify(body) : undefined, signal
-  })
-  if (res.status === 401) handle401()
+// `sending` is asked right before the request leaves: false drops it. The login may have to be renewed
+// first, which takes as long as the identity provider does. `answered` gets a successful answer itself.
+async function req(method, path, body, signal, { cache, answered, sending, extra, stay } = {}) {
+  const headers = { 'Content-Type': 'application/json', ...extra, ...(await authHeaders()) }
+  if (sending && !sending()) throw new DOMException('Cancelled before it was sent.', 'AbortError')
+  const res = await send(`/api${path}`, { method, headers, body: body == null ? undefined : JSON.stringify(body), signal, cache })
+  if (res.status === 401) handle401(stay)
   if (!res.ok) throw await responseError(res)
+  answered?.(res)
   return res.status === 204 ? null : res.json()
 }
 
@@ -125,23 +128,28 @@ async function sharedReq(path, method = 'GET', body) {
 
 
 export const api = {
-  async transcribe(audio, signal) {
-    const language = navigator.language.split('-')[0].toLowerCase()
+  async transcribe(audio, signal, spoken = navigator.language) {
+    const language = spoken.split('-')[0].toLowerCase()
     const res = await send(`/api/dictation?language=${encodeURIComponent(language)}`, {
       method: 'POST', headers: await authHeaders(), body: audio, signal, redirect: 'error'
     })
     if (!res.ok) throw new Error('Transcription failed')
     return (await res.json()).text
   },
-  listSessions: async signal => {
+  // `stay`: see handle401. Only the page's own repeated requests pass it.
+  listSessions: async (signal, { stay } = {}) => {
     const [owned, shared] = await Promise.all([
-      req('GET', '/sessions', undefined, signal),
-      req('GET', '/sessions/shared', undefined, signal).catch(error => { if (error.status === 402) return []; throw error })
+      // The answer with the deadlines also says what time it is there.
+      req('GET', '/sessions', undefined, signal, { cache: 'no-store', stay, answered: res => setHubTime(res.headers) }),
+      req('GET', '/sessions/shared', undefined, signal, { cache: 'no-store', stay }).catch(error => { if (error.status === 402) return []; throw error })
     ])
     return [...owned, ...shared.filter(session => !owned.some(item => item.id === session.id))]
   },
   findShareRecipients: (id, query) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
+  controlHistory: id => req('GET', `/sessions/${encodeURIComponent(id)}/control-history`),
   getSession: (id) => req('GET', `/sessions/${id}`),
+  checkRunStop: id => req('GET', `/sessions/${encodeURIComponent(id)}/stop-run`, null, null, { cache: 'no-store' }),
+  stopRun: (id, target) => req('POST', `/sessions/${encodeURIComponent(id)}/stop-run`, target),
   sessionCommands: id => req('GET', `/sessions/${encodeURIComponent(id)}/commands`),
   // Account-aware model lists (#461): the caller's stored catalog for an account, a refresh through
   // one of their running sessions on it, and a session's own catalog.
@@ -161,7 +169,16 @@ export const api = {
   reserveSessionFile: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/files/reserve`, data),
   uploadSessionFile,
   completeSessionFile: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/complete`),
-  listSessionFiles: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files`),
+  browserUploads: id => req('GET', `/browser-uploads?includeSites=true&sessionId=${encodeURIComponent(id)}`),
+  allowUploadSite: id => req('POST', `/browser-uploads/${encodeURIComponent(id)}/site`),
+  removeUploadSite: id => req('DELETE', `/browser-uploads/sites/${encodeURIComponent(id)}`),
+  decideBrowserUpload: (id, allow) => req('POST', `/browser-uploads/${encodeURIComponent(id)}`, { allow }),
+  browserDownloads: id => req('GET', `/sessions/${encodeURIComponent(id)}/browser/downloads`),
+  armBrowserDownload: (id, transferId) => transferId
+    ? req('DELETE', `/sessions/${encodeURIComponent(id)}/browser/downloads/${encodeURIComponent(transferId)}`)
+    : req('POST', `/sessions/${encodeURIComponent(id)}/browser/downloads`, {}),
+  fileDeletions: id => req('GET', `/sessions/${encodeURIComponent(id)}/files/deletions`),
+  listSessionFiles: (id, includeUsage = false) => req('GET', `/sessions/${encodeURIComponent(id)}/files${includeUsage ? '?includeUsage=true' : ''}`),
   // A url a <video> element can play from: it fetches ranges itself and cannot send our header.
   issueSessionFileStream: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/stream`),
   sessionFileContentUrl: (id, fileId) => `/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/content`,
@@ -170,13 +187,21 @@ export const api = {
   getFilePresentation: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files/presentation`),
   setFilePresentation: (id, fileId) => req('PUT', `/sessions/${encodeURIComponent(id)}/files/presentation`, { fileId }),
   previewSchedule: (schedule, timeZone) => req('GET', '/sessions/schedule/preview?' + new URLSearchParams({ schedule, timeZone })),
-  createSession: (data) => req('POST', '/sessions', data),
+  // `key` names this start, so that it can be asked for and repeated (lib/session-start.js).
+  startFiles: id => req('GET', `/sessions/${encodeURIComponent(id)}/start-files`),
+  decideStartFiles: (id, action, revision) => req('POST', `/sessions/${encodeURIComponent(id)}/start-files/${action}`, { revision }),
+  uploadStartFile: (id, index, file) => uploadSessionFile({ kind: 'proxy', url: `/api/sessions/${encodeURIComponent(id)}/start-files/${index}` }, file),
+  createSession: (data, { key, sending, files } = {}) => req('POST', files?.length ? '/sessions/with-files' : '/sessions',
+    files?.length ? { session: data, files } : data, undefined, { sending, extra: key && { 'Idempotency-Key': key } }),
+  createdSession: key => req('GET', `/sessions/created/${key}`),
+  completeCreatedSession: key => req('POST', `/sessions/created/${key}`),
+  createScheduleAgain: id => req('POST', `/sessions/${encodeURIComponent(id)}/schedule`),
   updateSession: (id, data) => req('PATCH', `/sessions/${id}`, data),
   duplicateSession: (id, data) => req('POST', `/sessions/${encodeURIComponent(id)}/duplicate`, data),
-  listSessionOrder: signal => req('GET', '/session-organization/order', undefined, signal),
+  listSessionOrder: (signal, { stay } = {}) => req('GET', '/session-organization/order', undefined, signal, { stay }),
   setSessionOrder: sessionIds => req('PUT', '/session-organization/order', { sessionIds }),
   moveSessionProject: (id, projectId, { stopActiveRun = false } = {}) => req('POST', '/session-organization/' + encodeURIComponent(id) + '/project', { projectId, confirm: true, stopActiveRun }),
-  listProjects: signal => req('GET', '/projects', undefined, signal),
+  listProjects: (signal, { stay } = {}) => req('GET', '/projects', undefined, signal, { stay }),
   createProject: (data) => req('POST', '/projects', data),
   updateProject: (id, data) => req('PATCH', `/projects/${encodeURIComponent(id)}`, data),
   deleteProject: (id) => req('DELETE', `/projects/${encodeURIComponent(id)}`),
@@ -187,6 +212,12 @@ export const api = {
   upsertProjectShare: (id, data) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/shares`, data),
   deleteProjectShare: (id, subjectType, subject) => req('DELETE', `/ee/projects/${encodeURIComponent(id)}/shares/${encodeURIComponent(subjectType)}/${encodeURIComponent(subject)}`),
   findProjectShareRecipients: (id, query) => req('GET', `/ee/projects/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
+  sharedChats: () => req('GET', '/sessions/shared/chats'),
+  sharedProjects: () => req('GET', '/sessions/shared/projects'),
+  setProjectMessages: (id, enabled) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/messages`, enabled),
+  // The session follows its project again.
+  resetSessionMessages: (id) => req('DELETE', `/ee/sessions/${encodeURIComponent(id)}/messages`),
+  setSessionMessages: (id, enabled) => req('PUT', `/ee/sessions/${encodeURIComponent(id)}/messages`, enabled),
   listSessionShares: (id) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares`),
   createShareUser: (id, data) => req('POST', `/ee/sessions/${encodeURIComponent(id)}/shares/users`, data),
   updateShareUser: (id, recipient, data) => req('PATCH', `/ee/sessions/${encodeURIComponent(id)}/shares/users/${encodeURIComponent(recipient)}`, data),
@@ -220,7 +251,7 @@ export const api = {
   listPermissions: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/permissions`),
   // The "Needs you" inbox (#613): open decision requests of every session the user can see and the
   // pending tool approvals of their own sessions → {decisions, approvals}.
-  needsYou: signal => req('GET', '/needs-you', undefined, signal),
+  needsYou: (signal, { stay } = {}) => req('GET', '/needs-you', undefined, signal, { stay }),
   // Answers a decision request: {option: <index>} or {text}. 409 = answered elsewhere, 403 = viewer.
   answerDecision: (id, answer) => req('POST', `/decisions/${encodeURIComponent(id)}/answer`, answer),
   listSessionDecisions: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/decisions`),
@@ -256,6 +287,8 @@ export const api = {
   listProviderAccounts: () => req('GET', '/credentials/accounts'),
   updateProviderAccount: (agent, id, data) =>
     req('PATCH', `/credentials/accounts/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`, data),
+  addSetupToken: data => req('POST', '/credentials/accounts/claude/setup-tokens', data),
+  replaceSetupToken: (id, data) => req('PUT', `/credentials/accounts/claude/${encodeURIComponent(id)}/setup-token`, data),
   deleteProviderAccount: (agent, id) =>
     req('DELETE', `/credentials/accounts/${encodeURIComponent(agent)}/${encodeURIComponent(id)}`),
   // Chooses the git tokens of a session (one per host); a running pod takes them without a restart.
@@ -297,8 +330,12 @@ export const api = {
   // Effective allowlist for session selectors (empty store expands to all agents server-side).
   trailer: () => req("GET", "/session-defaults/trailer"),
   setTrailer: (enabled, instance) => req("PUT", "/session-defaults/trailer", { enabled, instance }),
+  // What the person last chose per repository, { "host/path": used }.
+  repositorySettings: () => req('GET', '/repository-settings'),
+  rememberRepositorySettings: (repositories, used) => req('PUT', '/repository-settings', { repositories, used }),
   sessionDefaults: () => req('GET', '/session-defaults'),
   setSessionDefaults: autoApprove => req('PUT', '/session-defaults', { autoApprove }),
+  setRepositorySettingsDefault: value => req('PUT', '/session-defaults/repository-settings', { value }),
   getAllowedAgents: () => req('GET', '/agents/allowed'),
   // Progress in the getting-started guide; 204 (null) for a user who never opened it.
   getOnboarding: () => req('GET', '/me/onboarding'),
@@ -358,6 +395,9 @@ export const api = {
   // Hybrid skill search (FTS + optional vector similarity on the server).
   searchSkills: (q, projectId) => req('GET', `/skills/search?q=${encodeURIComponent(q)}`
     + (projectId != null ? `&projectId=${encodeURIComponent(projectId)}` : '')),
+  // Looking around: every readable library, and one page of skills ({ library, q, session, saved, sort, offset, limit }).
+  skillLibraries: () => req('GET', '/skills/libraries'),
+  browseSkills: (query = {}) => req('GET', `/skills/browse?${new URLSearchParams(Object.entries(query).filter(([, value]) => value || value === 0))}`),
   skillVersions: (id) => req('GET', `/skills/${encodeURIComponent(id)}/versions`),
   skillVersion: (id, version) => req('GET', `/skills/${encodeURIComponent(id)}/versions/${version}`),
   restoreSkillVersion: (id, version) => req('POST', `/skills/${encodeURIComponent(id)}/restore`, { version }),
@@ -398,7 +438,8 @@ function conversationQuery(offset, max) {
 export const getSharedConversation = (token, offset, max) =>
   sharedReq(`/shared/${encodeURIComponent(token)}/conversation${conversationQuery(offset, max)}`)
 export const getSharedFileCapabilities = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files/capabilities`)
-export const listSharedSessionFiles = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files`)
+export const sharedFileDeletions = token => sharedReq(`/shared/${encodeURIComponent(token)}/files/deletions`)
+export const listSharedSessionFiles = (token, includeUsage = false) => sharedReq(`/shared/${encodeURIComponent(token)}/files${includeUsage ? '?includeUsage=true' : ''}`)
 export const getSharedFilePresentation = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files/presentation`)
 export const sharedSessionFileContentUrl = (token, fileId) => `/api/shared/${encodeURIComponent(token)}/files/${encodeURIComponent(fileId)}/content`
 export const getSessionFileContent = (id, fileId) =>

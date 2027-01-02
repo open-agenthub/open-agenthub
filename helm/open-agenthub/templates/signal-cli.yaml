@@ -36,39 +36,65 @@ spec:
     metadata:
       labels: { app: agenthub-signal-cli }
     spec:
-      # Hardening, mirroring backend.yaml as far as the image allows. The stock
-      # entrypoint MUST start as root (set -e, then usermod/groupmod/chown and
-      # supervisord before dropping to the signal-api user via setpriv), so
-      # runAsNonRoot/runAsUser are not possible here. It also writes /root/.bashrc,
-      # /etc/default/supervisor and supervisor state at startup, so the root
-      # filesystem stays writable (no readOnlyRootFilesystem).
+      # The service does not use the Kubernetes API.
+      automountServiceAccountToken: false
+      # Images from 0.101 on run as their own user signal-api (1000) from the start. One up to 0.100 starts as root, which is
+      # no longer allowed here (#1201); keep-account stops it with a message that says what to do.
       securityContext:
         seccompProfile: { type: RuntimeDefault }
         # Group-own the PVC for the signal-api user (uid/gid 1000 in the image).
         fsGroup: 1000
+      initContainers:
+        # A newer signal-cli raises the account files and an older one then refuses them, so a rollback would need a new
+        # registration. This keeps one copy from before, on the same volume; see docs/chat-relay.md for the way back.
+        - name: keep-account
+          image: {{ .Values.chat.signal.image | quote }}
+          # /run must belong to the service's user. The start program would take it over as root otherwise, which
+          # allowPrivilegeEscalation forbids, and then ends with "/run/test of writability: Permission denied".
+          # /tmp is there because the root filesystem is read-only: signal-cli unpacks a library into it and loads it.
+          command: ["/bin/sh", "-c", {{ printf "mkdir -p -m 0755 /scratch/run\nmkdir -p -m 0700 /scratch/tmp\n%s" (.Files.Get "files/keep-signal-account.sh") | toJson }}]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /home/.local/share/signal-cli }
+            - { name: scratch, mountPath: /scratch }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 500m, memory: 128Mi }
       containers:
         - name: signal-cli
           image: {{ .Values.chat.signal.image | quote }}
           env:
             - { name: MODE, value: json-rpc }
+            # Messages wait at Signal while no backend listens, instead of being dropped here. From 0.102; older ones ignore it.
+            - { name: JSON_RPC_RECEIVE_MODE, value: manual }
+            # For an image of your own with an older Java, such as 0.101: CVE-2026-114938 is in its fast path for Base64, and
+            # this turns that path off. A Java that does not know the option would not start without the first one.
+            - { name: JAVA_OPTS, value: "-XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics" }
           ports: [{ containerPort: 8080 }]
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             allowPrivilegeEscalation: false
-            # Exactly what the entrypoint needs: usermod/groupmod/chown
-            # (CHOWN, DAC_OVERRIDE, FOWNER, AUDIT_WRITE), the setpriv drop to
-            # signal-api (SETUID, SETGID, SETPCAP), and supervisord signalling
-            # its non-root children (KILL). Everything else is dropped.
-            capabilities:
-              drop: ["ALL"]
-              add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, SETPCAP, KILL, AUDIT_WRITE]
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
           volumeMounts:
             - { name: data, mountPath: /home/.local/share/signal-cli }
+            - { name: scratch, mountPath: /run, subPath: run }
+            - { name: scratch, mountPath: /tmp, subPath: tmp }
           resources:
             requests: { cpu: 100m, memory: 128Mi }
             limits: { cpu: 500m, memory: 512Mi }
       volumes:
         - name: data
           persistentVolumeClaim: { claimName: agenthub-signal-cli }
+        - { name: scratch, emptyDir: {} }
 ---
 apiVersion: v1
 kind: Service

@@ -20,6 +20,7 @@ using Xunit;
 
 namespace AgentHub.Api.Tests;
 
+[Collection("Session s on Postgres")] // They lock the same session id, for the whole database.
 public class ProviderSwitchHttpTests
 {
     [PostgreSqlFact]

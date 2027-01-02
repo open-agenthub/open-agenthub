@@ -83,6 +83,16 @@ describe('chat settings sections', () => {
     expect(wrapper.get('[data-slack-channel-hint]').text()).toContain('Only you (and Collaborators')
   })
 
+  it.each([['unconfirmed', 'as not confirmed'], ['shared', 'Another AgentHub account']])(
+    'says why Slack cannot use the address: %s', async (emailProblem, text) => {
+      mocks.config.slackEnabled = true
+      mocks.api.slackMe.mockResolvedValue({ configured: true, enabled: true, channelOverride: '', email: 'a@example.com', connected: false, emailProblem })
+      const wrapper = mountDialog()
+      await flushPromises()
+      expect(wrapper.get('[data-slack-email-problem]').text()).toContain(text)
+      expect(wrapper.get('[data-slack-email-problem]').text().includes('no direct messages')).toBe(emailProblem === 'unconfirmed')
+    })
+
   it('hides the telegram section when not configured', async () => {
     mocks.config.signalEnabled = true
     const wrapper = mountDialog()

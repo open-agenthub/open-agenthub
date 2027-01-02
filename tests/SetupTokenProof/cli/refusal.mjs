@@ -1,0 +1,9 @@
+import fs from 'node:fs'; import { T, home, run, clear, events, setMode, LOGINFILE } from './lib.mjs'
+const P = 18453, E = 'eventsB.jsonl', file = more => ({ claudeAiOauth: { accessToken: T.SETUP, expiresAt: Date.now() + 9e9, scopes: ['user:inference'], ...more } }), V = { CLAUDE_CODE_OAUTH_TOKEN: T.SETUP }
+for (const [name, mode, f, more] of [['variable 401', 'SETUP=401', null, V], ['variable 401, login file beside it', 'SETUP=401', LOGINFILE(), V], ['file 401', 'SETUP=401', file(), {}], ['variable 403 revoked', 'SETUP=403', null, V], ['variable 429', 'SETUP=429', null, V], ['login 429', 'LOGIN=429', LOGINFILE(), {}], ['file, expiresAt passed', '', file({ expiresAt: Date.now() - 1000 }), {}], ['file, no expiresAt', '', { claudeAiOauth: { accessToken: T.SETUP, scopes: ['user:inference'] } }, {}]]) {
+  const d = home('ref-' + name.replace(/\W+/g, '-'), f); await setMode(mode, P); clear(E); const t = Date.now()
+  const r = await run(d, { ...more, CLAUDE_CODE_MAX_RETRIES: '2' }, ['-p', 'say ok', '--output-format', 'stream-json', '--verbose'], { port: P })
+  const L = r.out.split('\n').map(l => { try { return JSON.parse(l) } catch { return {} } }), res = L.find(l => l.type === 'result') || {}, rl = L.filter(l => l.type === 'rate_limit_event')
+  const c = d + '/.claude/.credentials.json', left = fs.existsSync(c) ? JSON.parse(fs.readFileSync(c)).claudeAiOauth?.accessToken : null
+  console.log(`${name.padEnd(36)} exit ${r.code} ${Math.round((Date.now() - t) / 1000)}s calls ${events(E).filter(e => e.path === '/v1/messages').map(e => e.who.split(' ')[0]).join(',')} refresh ${events(E).filter(e => e.path === '/v1/oauth/token').length} | ${res.subtype} ${res.is_error} "${String(res.result).slice(0, 150)}" | file token ${left === null ? '-' : left === '' ? 'BLANKED' : 'kept'}${rl.length ? ' | ' + JSON.stringify(rl.at(-1).rate_limit_info).slice(0, 220) : ''}`)
+}

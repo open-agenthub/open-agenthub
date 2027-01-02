@@ -139,6 +139,68 @@ public class InternalNotifyTests
         Assert.Equal(["s1"], world.Sessions.Masked);
     }
 
+    // #1090: what the agent said before the skill reminder, and what it answered after it.
+    [Fact]
+    public async Task Notify_WithAnEarlierAnswer_IsOneMessage()
+    {
+        var world = new NotifyWorld(AgentKind.Claude);
+        var until = ChatFormatting.MaxJoinedAnswers - "Which one?".Length - 2 - "… (full answer in the session)".Length - 1;
+        var earlier = new string('r', until - 8) + "tok-0123456789abcdef" + new string('r', 5000);
+
+        await world.Controller().Notify("s1", new InternalController.NotifyBody("Which one?", "question", Idle: true, Earlier: earlier), default);
+
+        var (_, ev, message) = Assert.Single(world.Notifier.Events);
+        Assert.Equal("question", ev);
+        Assert.EndsWith("… (full answer in the session)\n\nWhich one?", message);
+        Assert.DoesNotContain("tok-", message);
+        Assert.Contains("[secret", message);
+        Assert.Empty(world.Store.QuestionPending);
+    }
+
+    [Fact]
+    public async Task Notify_LongAnswers_AreShortenedInTheHub()
+    {
+        foreach (var at in Enumerable.Range(ChatFormatting.MaxAnswer - 60, 70))
+        {
+            var world = new NotifyWorld(AgentKind.Codex);
+            var text = new string('x', at) + "tok-0123456789abcdef" + new string('y', 20_000);
+            await world.Controller().Notify("s1", new InternalController.NotifyBody(text, "question", Idle: true), default);
+            var message = Assert.Single(world.Notifier.Events).Message;
+            Assert.True(message.Length <= ChatFormatting.MaxAnswer);
+            Assert.EndsWith("… (full answer in the session)", message);
+            Assert.DoesNotContain("tok", message);
+        }
+        var short_ = new string('x', ChatFormatting.MaxAnswer);
+        Assert.Equal(short_, ChatFormatting.ShortenAnswer(short_));
+        Assert.DoesNotContain("\ufffd", System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(ChatFormatting.ShortenAnswer(string.Concat(Enumerable.Repeat("😀", 9000))))));
+    }
+
+    [Fact]
+    public void JoinedAnswers_FitOneMessageOfEveryChat_AndOnlyTheEarlierIsShortened()
+    {
+        var title = ChatTitle.Prepared(new string('t', 300));
+        foreach (var length in new[] { 0, 1, 50, 2000, 3800, 4000, 12_000 })
+        {
+            var later = "LATER " + string.Concat(Enumerable.Repeat("👍 and so on\n", 40)).TrimEnd() + " END?";
+            var text = ChatFormatting.WithEarlier("EARLIER " + string.Concat(Enumerable.Repeat("😀", length / 2)), later);
+            Assert.StartsWith("EARLIER", text);
+            Assert.EndsWith("\n\n" + later, text);
+            Assert.Equal(length > 3400, text.Contains("(full answer in the session)"));
+            Assert.DoesNotContain("\ufffd", System.Text.Encoding.UTF8.GetString(System.Text.Encoding.UTF8.GetBytes(text)));
+            // Telegram and Signal with the longest title, Slack, and a Collaborator's copy with its header and introduction.
+            Assert.EndsWith("END?", Assert.Single(ChatFormatting.BuildAnswerMessages("s123456", title, text)));
+            Assert.EndsWith("END?", Assert.Single(AgentHub.Api.Ee.Slack.SlackNotifier.BuildAnswerMessages(text)));
+            Assert.Single(ChatFormatting.Split(text, 4000 - 500));
+        }
+    }
+
+    [Fact]
+    public void ALaterAnswerThatFillsTheMessage_StaysWhole_WithAHintOfTheEarlier()
+    {
+        var later = new string('n', 9000);
+        Assert.Equal("… (full answer in the session)\n\n" + later, ChatFormatting.WithEarlier(new string('r', 9000), later));
+    }
+
     [Fact]
     public async Task Notify_WrongToken_IsUnauthorizedAndSilent()
     {

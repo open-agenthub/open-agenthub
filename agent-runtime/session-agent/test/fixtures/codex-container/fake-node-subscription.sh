@@ -7,6 +7,18 @@ fi
 if [ "$1" = "-e" ]; then
   exec /usr/local/bin/node "$@"
 fi
+# Leaves the repository's agent settings out, or brings them back; runs on every start.
+if [ "$1" = "/opt/session-agent/common/project-settings.js" ]; then
+  exec /usr/local/bin/node "$@"
+fi
+# Writes the values the built-in MCP servers start with; runs on every start.
+if [ "$1" = "/opt/session-agent/common/builtin-servers.js" ]; then
+  exec /usr/local/bin/node "$@"
+fi
+# Gives the configured MCP servers the names they have in the session.
+if [ "$1" = "/opt/session-agent/common/mcp-names.js" ]; then
+  exec /usr/local/bin/node "$@"
+fi
 if [ "$1" = "/opt/session-agent/codex/mcp-config.js" ]; then
   exec /usr/local/bin/node "$@"
 fi
@@ -35,24 +47,18 @@ if [ "$1" = "/opt/session-agent/common/server.js" ]; then
   grep -Fx 'cli_auth_credentials_store = "file"' "$CODEX_HOME/config.toml" >/dev/null
   grep -Fx '[mcp_servers.fixture]' "$CODEX_HOME/config.toml" >/dev/null
   grep -Fx 'command = "fixture-command"' "$CODEX_HOME/config.toml" >/dev/null
-  # Runtime-owned MCP servers must forward the backend callback variables,
-  # because Codex spawns MCP subprocesses with a cleared environment.
-  grep -Fx '[mcp_servers.agenthub_browser]' "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx 'env_vars = ["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN", "AGENTHUB_MODE", "AGENTHUB_RUN_UID", "AGENTHUB_POD_UID"]' \
-    "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx '[mcp_servers.agenthub_sessions]' "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx 'env_vars = ["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN", "AGENTHUB_SESSION_ID", "AGENTHUB_SECRET_ENV", "AGENTHUB_CONTAINERS_ENABLED"]' \
-    "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx '[mcp_servers.agenthub_files]' "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx 'env_vars = ["PATH", "RUNTIME", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN", "AGENTHUB_WORKDIR", "AGENTHUB_FILE_ROOT"]' \
-    "$CODEX_HOME/config.toml" >/dev/null
-  # The hub's HTTP skill-library entry is taken over by the local proxy — that swap is
-  # what gives upload_skill its path argument. TMPDIR is forwarded because unpacking an
-  # uploaded archive needs a directory the agent owns, and Codex clears the environment.
-  grep -Fx '[mcp_servers.skill-library]' "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx 'args = ["/opt/session-agent/skills/server.mjs"]' "$CODEX_HOME/config.toml" >/dev/null
-  grep -Fx 'env_vars = ["PATH", "RUNTIME", "TMPDIR", "AGENTHUB_CALLBACK_URL", "AGENTHUB_CALLBACK_TOKEN"]' \
-    "$CODEX_HOME/config.toml" >/dev/null
+  # The built-in servers and the local skill proxy start through the launcher, in config.toml and in
+  # the managed file that /etc/codex links to in a session (docs/builtin-server-config.md).
+  test "$(stat -c %a /tmp/agenthub-codex-managed.toml)" = 600
+  for config in "$CODEX_HOME/config.toml" /tmp/agenthub-codex-managed.toml; do
+    for server in agenthub_browser:browser agenthub_sessions:sessions agenthub_files:files skill-library:skills; do
+      grep -Fx "[mcp_servers.${server%%:*}]" "$config" >/dev/null
+      grep -Fx "args = [\"-i\", \"/usr/local/bin/node\", \"/opt/session-agent/common/builtin-server.mjs\", \"${server#*:}\"]" \
+        "$config" >/dev/null
+    done
+  done
+  test "$(stat -c %a /tmp/agenthub-builtin-env.json)" = 600
+  grep -F '"RUNTIME":"/opt/session-agent"' /tmp/agenthub-builtin-env.json >/dev/null
   # The url it replaced must be gone: leaving both in would give the agent two servers
   # of the same name, and the one without the path argument might win.
   if grep -F 'hub.invalid' "$CODEX_HOME/config.toml" >/dev/null; then
@@ -64,7 +70,7 @@ if [ "$1" = "/opt/session-agent/common/server.js" ]; then
   printf '%s\n' "$mcp_list" | grep -F fixture >/dev/null
   printf '%s\n' "$mcp_list" | grep -F fixture-command >/dev/null
   # `codex mcp list` parses config.toml, so it also proves the pinned CLI
-  # accepts the env_vars field on the runtime-owned server entries.
+  # accepts the fields of the runtime-owned server entries.
   printf '%s\n' "$mcp_list" | grep -F agenthub_browser >/dev/null
   printf '%s\n' "$mcp_list" | grep -F agenthub_sessions >/dev/null
   printf '%s\n' "$mcp_list" | grep -F agenthub_files >/dev/null

@@ -16,9 +16,9 @@ checked against every pinned CLI in a PTY, fed the composer's exact bytes:
 |---|---|---|
 | Claude Code 2.1.287 | `/model`, `/login`, `/clear`, a custom command with arguments, a skill | all run as typed (`/model`, `/login` open their menus) |
 | Codex 0.160.0 | `/model` | opens its model menu |
-| OpenCode 1.18.35 | `/models`, a custom command from its config | opens its model dialog; the command is listed in its own menu |
+| OpenCode 1.19.6 | `/models`, a custom command from its config | opens its model dialog; the command is listed in its own menu |
 | OpenClaw 2026.7.1-2 | `/help`, `/model` | both run |
-| Cursor (unpinned) | — | not exercised: its TUI does not start without a real login |
+| Cursor | — | not exercised: its TUI does not start without a real login |
 
 The rejected alternative was a structured command API per agent: an SDK call or JSON-RPC
 method that runs `/compact` or switches a model without the TUI. An existing open-source agent

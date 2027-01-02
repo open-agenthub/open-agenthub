@@ -32,6 +32,8 @@ public sealed class SignalReceiveService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
+    private readonly AgentHub.Api.Ee.Sharing.SharedChatRelay? _shared;
+    private readonly DecisionRequestService? _decisions;
     private readonly int _agentPort;
     private readonly string _frontendOrigin;
     private readonly ILogger<SignalReceiveService> _log;
@@ -40,11 +42,17 @@ public sealed class SignalReceiveService : BackgroundService
     // drops the bindings of sessions deleted earlier before they could answer it.
     private DateTime _lastPrune = DateTime.MinValue;
 
+    private readonly ChatTitles _titles;
+
     public SignalReceiveService(SignalOptions opts, SignalClient signal, ChatBindingStore bindings,
         UserDirectory users, PermissionStore permissions, ISessionService sessions,
-        ChatRepoService repos, WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<SignalReceiveService> log)
+        ChatRepoService repos, WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<SignalReceiveService> log,
+        AgentHub.Api.Ee.Sharing.SharedChatRelay? sharedQuestions = null, DecisionRequestService? decisions = null)
     {
+        _decisions = decisions;
+        _shared = sharedQuestions;
         _pods = pods;
+        _titles = new(() => sessions);
         _opts = opts; _signal = signal; _bindings = bindings; _users = users;
         _permissions = permissions; _sessions = sessions; _repos = repos; _indicator = indicator;
         _agentPort = cfg.GetValue("AgentHub:AgentPort", 7681);
@@ -63,8 +71,8 @@ public sealed class SignalReceiveService : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             try { await RunOnceAsync(stoppingToken); }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex) { _log.LogWarning(ex, "Signal receive connection dropped; reconnecting in 5s"); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken)) { _log.LogWarning(ex, "Signal receive connection dropped; reconnecting in 5s"); }
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }
         }
     }
@@ -110,11 +118,13 @@ public sealed class SignalReceiveService : BackgroundService
             if (envelope is not null)
             {
                 try { await DispatchAsync(envelope, ct); }
-                catch (OperationCanceledException) { throw; }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                 catch (Exception ex) { _log.LogWarning(ex, "Handling a Signal message failed; continuing"); }
             }
         }
     }
+
+    private Ee.Sharing.SharedSignalChat? Copies => _shared is { Enabled: true } ? _shared.Chat<Ee.Sharing.SharedSignalChat>() : null;
 
     private async Task DispatchAsync(SignalEnvelope e, CancellationToken ct)
     {
@@ -129,6 +139,9 @@ public sealed class SignalReceiveService : BackgroundService
             return;
         }
 
+        // Before the commands: whatever quotes a copy is meant for that copy, never for the sender's own sessions.
+        if (_decisions is not null && Copies is { } copies && await copies.HandleAsync(_shared!, e, _decisions, ct)) return;
+
         var text = e.Text?.Trim() ?? "";
         if (text.Length == 0) return;
 
@@ -139,7 +152,7 @@ public sealed class SignalReceiveService : BackgroundService
             var req = await _permissions.GetByPromptMessageAsync("signal", e.Sender, e.QuotedTimestamp, ct);
             if (req is not null && req.Owner == user.Owner)
             {
-                var resolved = await _permissions.ResolveAsync(req.Id, "allowAlways", ct: ct);
+                var resolved = await _permissions.ResolveAsync(req.Id, "allowAlways", req.SessionId, ct, user.Owner, "signal");
                 // A typed message deserves feedback either way (reactions stay silent).
                 await _signal.SendAsync(e.Sender, resolved switch
                 {
@@ -162,6 +175,9 @@ public sealed class SignalReceiveService : BackgroundService
                 return;
             case "!unpin":
                 await _signal.SendAsync(e.Sender, ChatFormatting.UnpinnedAnswer(await _bindings.UnpinAsync("signal", e.Sender, ct)), ct);
+                return;
+            case Ee.Sharing.SharedSignalChat.OffCommand when Copies is not null:
+                await _signal.SendAsync(e.Sender, e.QuotedTimestamp is null ? Ee.Sharing.SharedSignalChat.OffHint : Ee.Sharing.SharedChatRelay.Invalid, ct);
                 return;
             case "!status":
                 await HandleStatusAsync(e, user, ct);
@@ -193,7 +209,7 @@ public sealed class SignalReceiveService : BackgroundService
         var decision = ReactionDecision(e.ReactionEmoji!);
         if (decision is null) return;
 
-        var resolved = await _permissions.ResolveAsync(req.Id, decision, ct: ct);
+        var resolved = await _permissions.ResolveAsync(req.Id, decision, req.SessionId, ct, user.Owner, "signal");
         if (resolved is null) return;
 
         var verb = resolved.Decision == "deny" ? "⛔ Denied" : "✅ Allowed";
@@ -225,8 +241,9 @@ public sealed class SignalReceiveService : BackgroundService
         // One listing instead of a lookup per binding; a session missing from it was deleted
         // and is left out rather than shown as "Unknown".
         var live = (await _sessions.ListSessionsAsync(user.Owner, ct)).ToDictionary(s => s.Id);
+        var title = await _titles.ForOwnerAsync(user.Owner, ct);
         var rows = bindings.Where(b => live.ContainsKey(b.SessionId))
-            .Select(b => new ChatSessionRow(b.SessionId, live[b.SessionId].Title, live[b.SessionId].Phase,
+            .Select(b => new ChatSessionRow(b.SessionId, title(live[b.SessionId].Title), live[b.SessionId].Phase,
                 live[b.SessionId].LastActivityAt, b.Active))
             .ToList();
         if (rows.Count == 0)
@@ -267,7 +284,7 @@ public sealed class SignalReceiveService : BackgroundService
         }
 
         await _bindings.PinAsync("signal", e.Sender, match!.SessionId, user.Owner, ct);
-        await _signal.SendAsync(e.Sender, ChatFormatting.PinnedAnswer(match.SessionId, live.Title, "!"), ct);
+        await _signal.SendAsync(e.Sender, ChatFormatting.PinnedAnswer(match.SessionId, await _titles.ForChatAsync(user.Owner, live.Title, ct), "!"), ct);
     }
 
     /// <summary>
@@ -297,7 +314,7 @@ public sealed class SignalReceiveService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(user.Owner, new Models.CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(user.Owner, rest, ct)),
                 Mode = Models.SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()
@@ -318,7 +335,7 @@ public sealed class SignalReceiveService : BackgroundService
 
         // Open the session's conversation right away (header mirrors the notifier's
         // first contact) and point plain replies at it.
-        var header = ChatFormatting.Header(info.Id, info.Title) + $" ({info.Mode})\n" +
+        var header = ChatFormatting.Header(info.Id, await _titles.ForChatAsync(user.Owner, info.Title, ct)) + $" ({info.Mode})\n" +
                      (string.IsNullOrEmpty(_frontendOrigin) ? "" : $"{_frontendOrigin}/s/{info.Id}\n") +
                      "Quote a message of this session to answer it; plain replies go to the newest session unless you chose one with !use. !status shows progress.";
         var headerTs = await _signal.SendAsync(e.Sender, header, ct);
@@ -340,12 +357,14 @@ public sealed class SignalReceiveService : BackgroundService
 
         var live = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
         var pendingTool = await _permissions.GetPendingBySessionAsync(binding.SessionId, ct);
-        var link = _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{binding.SessionId}";
+        var link = SessionLink(binding.SessionId);
         await _signal.SendAsync(e.Sender, ChatFormatting.StatusText(
             live?.Phase ?? "Unknown", live?.QuestionPending ?? false, pendingTool, link, live?.Agent), ct);
     }
 
     // ---------------------------------------------------------------- plain input
+
+    private string? SessionLink(string sessionId) => _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{sessionId}";
 
     /// <summary>Plain reply: routed to a session and typed into its terminal.</summary>
     private async Task HandlePlainAsync(SignalEnvelope e, AppUser user, string text, CancellationToken ct)
@@ -366,6 +385,11 @@ public sealed class SignalReceiveService : BackgroundService
         }
 
         var info = await _sessions.GetSessionAsync(binding.Owner, binding.SessionId, ct);
+        if (info?.WaitingForFiles is not null)
+        {
+            await _signal.SendAsync(e.Sender, "Reply not sent. Wait for the task files to finish uploading, then send it again.", ct);
+            return;
+        }
         if (info?.PodIp is not { Length: > 0 } podIp || info.Phase != "Running")
         {
             await _signal.SendAsync(e.Sender, "⚠️ Session is not running — cannot deliver the reply.", ct);
@@ -374,12 +398,28 @@ public sealed class SignalReceiveService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, text, ct);
+            async Task<bool> CurrentAsync() =>
+                await _users.GetBySignalNumberAsync(e.Sender, ct) is { SignalVerified: true, SignalEnabled: true } current &&
+                current.Owner == binding.Owner;
+            var handled = _shared is null ? (bool?)null :
+                await _shared.OwnerAnswerAsync(info.Agent, binding.SessionId, binding.Owner, binding.Owner, podIp, text,
+                    null, null, async message =>
+                    {
+                        if (await CurrentAsync()) await _signal.SendAsync(e.Sender, message, ct);
+                    }, ct, CurrentAsync);
+            if (handled == false) return;
+            if (handled is null)
+                await AgentTerminal.SendInputAsync(_pods, binding.SessionId, podIp, _agentPort, info.Agent, text, ct);
         }
         catch (AgentPodNotConfirmedException)
         {
             // The stored address is no longer this session's pod (#229); the reply goes nowhere.
             await _signal.SendAsync(e.Sender, "⚠️ Session is not running — cannot deliver the reply.", ct);
+            return;
+        }
+        catch (AgentDialogOpenException ex)
+        {
+            await _signal.SendAsync(e.Sender, ChatFormatting.DialogAnswer(ex.Takes, SessionLink(binding.SessionId)), ct);
             return;
         }
         await _sessions.TouchActivityAsync(binding.Owner, binding.SessionId, ct);
@@ -420,13 +460,14 @@ public sealed class SignalReceiveService : BackgroundService
     /// </summary>
     private async Task<string?> DeletedAnswerAsync(SignalEnvelope e, AppUser user, CancellationToken ct)
     {
-        if (e.QuotedTimestamp is not null) return null;
+        // It can also be a copy of a shared session whose share ended.
+        if (e.QuotedTimestamp is not null) return Copies is null ? null : Ee.Sharing.SharedChatRelay.Invalid;
         if (await _bindings.GetPinAsync("signal", e.Sender, ct) is { } pin && pin.Owner == user.Owner)
             return ChatFormatting.PinnedSessionGoneAnswer(pin.SessionId,
-                (await _bindings.GetDeletedAsync("signal", pin.SessionId, ct))?.Title, "!");
+                await _titles.ForChatAsync(user.Owner, (await _bindings.GetDeletedAsync("signal", pin.SessionId, ct))?.Title, ct), "!");
         var gone = await _bindings.GetDeletedActiveAsync("signal", e.Sender, ct);
         return gone is null || gone.Owner != user.Owner ? null
-            : ChatFormatting.DeletedSessionAnswer(gone.SessionId, gone.Title, topic: false, "!");
+            : ChatFormatting.DeletedSessionAnswer(gone.SessionId, await _titles.ForChatAsync(user.Owner, gone.Title, ct), topic: false, "!");
     }
 
     private async Task<(string text, bool closed)> ReceiveFullAsync(ClientWebSocket ws, byte[] buf, CancellationToken ct)

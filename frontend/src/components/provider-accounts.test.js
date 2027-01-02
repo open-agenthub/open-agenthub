@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { flushPromises, mount, shallowMount } from '@vue/test-utils'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
 import DuplicateSessionDialog from './DuplicateSessionDialog.vue'
@@ -106,7 +106,7 @@ describe('account choice when creating, editing and duplicating a session', () =
     await flushPromises()
     await wrapper.get('[data-account-select]').setValue('home0002')
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({ credentialId: 'home0002' }))
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({ credentialId: 'home0002' }))
   })
 
   it('prefills the pinned account when editing and sends it only when changed', async () => {
@@ -190,7 +190,7 @@ describe('ProviderAccountsPane', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0].get('[data-account-identity]').text()).toBe('opencode-go')
     expect(wrapper.get('[data-provider-accounts-for="OpenCode"] [data-credential-status="opencodeSubscription"]').text())
-      .toContain('One OpenCode subscription login is stored')
+      .toContain('One OpenCode account is stored')
   })
 
   it('makes an account the default, renames it and removes it, then re-reads the listing', async () => {
@@ -355,5 +355,31 @@ describe('switching the account of a running session', () => {
     const single = mountTerminal()
     await flushPromises()
     expect(single.find('[data-account-switch]').exists()).toBe(false)
+  })
+})
+
+describe('notices of the session agent about the account', () => {
+  const session = { id: 's1', title: 'S', agent: 'Claude', authMode: 'Subscription', mode: 'Interactive', phase: 'Running', credentialId: 'work0001', repos: [] }
+  const view = async extra => {
+    const openSettings = vi.fn()
+    const wrapper = shallowMount(TerminalView, { props: { session: { ...session, ...extra } }, global: { provide: { openSettings } } })
+    await flushPromises()
+    return { wrapper, openSettings }
+  }
+  it('says which token is refused and leads to the settings', async () => {
+    const { wrapper, openSettings } = await view({ runtimeNotices: ['setup-token-refused'] })
+    expect(wrapper.get('[data-setup-token-refused]').text()).toContain('“Work”')
+    await wrapper.get('[data-setup-token-settings]').trigger('click')
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith('credentials')
+    await wrapper.setProps({ session: { ...session, runtimeNotices: [] } })
+    expect(wrapper.find('[data-setup-token-refused]').exists()).toBe(false)
+  })
+  it('says once what is missing without the extension, and nothing without a notice', async () => {
+    const { wrapper } = await view({ runtimeNotices: ['extension-missing'] })
+    await wrapper.get('[data-extension-missing-dismiss]').trigger('click')
+    expect(wrapper.find('[data-extension-missing]').exists()).toBe(false)
+    expect((await view({ runtimeNotices: ['extension-missing'] })).wrapper.find('[data-extension-missing]').exists()).toBe(false)
+    expect((await view({ id: 's2', runtimeNotices: ['extension-missing'] })).wrapper.find('[data-extension-missing]').exists()).toBe(true)
+    expect((await view({})).wrapper.find('[data-extension-missing], [data-setup-token-refused]').exists()).toBe(false)
   })
 })

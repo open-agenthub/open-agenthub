@@ -1,11 +1,13 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import ActionDialog from './ActionDialog.vue'
+import { ref, computed, onMounted, nextTick } from 'vue'
 import { api, auth } from '../api.js'
 import { licenseBadge, licenseBadgeLabel, seatOverbooked } from '../lib/license.js'
 import UserRolesCard from './UserRolesCard.vue'
 import HandoverCard from './HandoverCard.vue'
 
 defineEmits(['close'])
+const actionDialog = ref(null)
 const props = defineProps({
   embedded: { type: Boolean, default: false },
   // 'all' (standalone admin page) or one of 'license' | 'seats' | 'billing'
@@ -18,6 +20,11 @@ const showBilling = computed(() => ['all', 'billing'].includes(props.section))
 
 const data = ref(null)
 const loading = ref(true)
+// An action can fail while the last overview is still usable.
+const overviewFailed = ref(false)
+const warning = ref(null)
+const retry = ref(null)
+const heading = ref(null)
 const error = ref('')
 
 const token = ref('')
@@ -32,13 +39,31 @@ const licenseEnd = computed(() =>
 const seats = computed(() => data.value?.seats || { used: 0, included: 0 })
 const badge = computed(() => licenseBadge(lic.value))
 const badgeLabel = computed(() => licenseBadgeLabel(lic.value))
+// Only accounts with an address count: an install without a sign-in provider has none.
+const withAddress = computed(() => (data.value?.users || []).filter(u => u.email))
+const unconfirmed = computed(() => withAddress.value.filter(u => u.emailVerified === false).length)
+const unknownAddress = computed(() => withAddress.value.filter(u => u.emailVerified == null).length)
+const accounts = count => count === 1 ? '1 account' : `${count} accounts`
 const overBooked = computed(() => seatOverbooked(seats.value))
 
+// An action may request a newer report while an earlier refresh is still pending.
+let latest = 0
 async function load() {
-  loading.value = true; error.value = ''
-  try { data.value = await api.adminOverview() }
-  catch (e) { error.value = String(e.message || e) }
-  finally { loading.value = false }
+  const request = ++latest
+  loading.value = true
+  const overview = await api.adminOverview().catch(() => null)
+  if (request !== latest) return
+  loading.value = false
+  overviewFailed.value = typeof overview?.license?.valid !== 'boolean' || !Array.isArray(overview.users)
+  if (!overviewFailed.value) {
+    data.value = overview
+    // Move focus before removing Retry only if the person stayed on it.
+    if (retry.value && document.activeElement === retry.value) heading.value?.focus()
+  } else if (data.value) {
+    // The refresh control can be several screens below the warning on a phone.
+    await nextTick()
+    if (request === latest) warning.value?.scrollIntoView?.({ block: 'nearest' })
+  }
 }
 onMounted(load)
 
@@ -55,11 +80,12 @@ async function activate() {
   finally { activating.value = false }
 }
 
-async function deactivate() {
-  if (!confirm('Remove the activated license? Enterprise features (e.g. Slack) will stop working.')) return
-  error.value = ''
-  try { await api.deactivateLicense(); activateMsg.value = ''; await load() }
-  catch (e) { error.value = String(e.message || e) }
+function deactivate() {
+  actionDialog.value.open({ title: 'Remove the activated license?', message: 'Enterprise features will stop working.', action: 'Remove license', focusAfter: '[data-license-token]', cancel: 'Keep', danger: true,
+    run: async () => {
+      error.value = ''
+      await api.deactivateLicense(); activateMsg.value = ''; await load()
+    } })
 }
 
 async function toggleSeat(u) {
@@ -139,20 +165,26 @@ function fmtDateTime(d) {
 
 <template>
   <div class="admin-page">
+    <ActionDialog ref="actionDialog" />
     <div v-if="!embedded" class="bar">
       <button class="back" @click="$emit('close')">‹ Back</button>
-      <span class="title">Admin</span>
+      <span ref="heading" tabindex="-1" class="title">Admin</span>
     </div>
 
     <div class="embed">
       <div class="embed-inner">
-        <h3 v-if="embedded && section === 'license'" class="pane-head">License</h3>
-        <h3 v-else-if="embedded && section === 'seats'" class="pane-head">Users &amp; seats</h3>
-        <h3 v-else-if="embedded && section === 'billing'" class="pane-head">Billing &amp; invoices</h3>
-        <p v-if="error" class="err">{{ error }}</p>
-        <p v-if="loading" class="muted">Loading…</p>
+        <h3 v-if="embedded && section === 'license'" ref="heading" tabindex="-1" class="pane-head">License</h3>
+        <h3 v-else-if="embedded && section === 'seats'" ref="heading" tabindex="-1" class="pane-head">Users &amp; seats</h3>
+        <h3 v-else-if="embedded && section === 'billing'" ref="heading" tabindex="-1" class="pane-head">Billing &amp; invoices</h3>
+        <p v-if="error" class="err" role="alert">{{ error }}</p>
+        <div v-if="overviewFailed" ref="warning" class="card">
+          <p v-if="loading" role="status">Refreshing this page…</p>
+          <p v-else role="alert">{{ data ? 'Could not refresh this page. The information shown may be out of date.' : 'Could not load this page.' }}</p>
+          <button type="button" ref="retry" data-overview-retry :aria-disabled="loading" @click="!loading && load()">{{ loading ? 'Trying again…' : 'Try again' }}</button>
+        </div>
+        <p v-else-if="loading" class="muted">Loading…</p>
 
-        <template v-else>
+        <template v-if="data">
           <!-- No active license: one clear path to get one (shown on every admin tab) -->
           <section v-if="!lic.valid" class="card cta">
             <div class="card-head">
@@ -230,7 +262,7 @@ function fmtDateTime(d) {
 
             <div class="field">
               <label>License token</label>
-              <textarea v-model="token" placeholder="eyJ… (paste the license token)"></textarea>
+              <textarea data-license-token aria-label="License token" v-model="token" placeholder="eyJ… (paste the license token)"></textarea>
             </div>
             <div class="row">
               <button v-if="lic.present" class="danger" @click="deactivate">Remove license</button>
@@ -261,12 +293,24 @@ function fmtDateTime(d) {
               enterprise seats — get a license above and every user becomes licensed automatically.
             </p>
 
+            <p v-if="unconfirmed" class="note" data-addresses-unconfirmed>
+              <b>{{ accounts(unconfirmed) }} with an email address that is not confirmed.</b>
+              Your sign-in provider reports this. AgentHub does not use these addresses to find people or for Slack.
+            </p>
+            <p v-if="unknownAddress" class="note" data-addresses-unknown>
+              <b>{{ accounts(unknownAddress) }} where AgentHub does not know whether the email address is confirmed.</b>
+              Either the person has not signed in since this is checked, or your sign-in provider does not say.
+              AgentHub uses these addresses to find people and for Slack. If people can register or change their
+              address themselves, let the provider require confirmed addresses and send the claim
+              <code>email_verified</code> in the access token.
+            </p>
+
             <p v-if="!data.users.length" class="muted">No users have signed in yet.</p>
             <div v-else class="users">
               <div v-for="u in data.users" :key="u.owner" class="urow">
                 <div class="uinfo">
                   <span class="uname">{{ u.displayName || u.owner }}</span>
-                  <span class="umeta">{{ u.email || u.owner }} · seen {{ fmtDate(u.updatedAt) }}</span>
+                  <span class="umeta">{{ u.email && u.emailVerified === false ? 'not confirmed: ' : '' }}{{ u.email || u.owner }} · seen {{ fmtDate(u.updatedAt) }}</span>
                 </div>
                 <label v-if="lic.valid" class="seat">
                   <input type="checkbox" :checked="u.licensed" @change="toggleSeat(u)" />
@@ -315,6 +359,9 @@ function fmtDateTime(d) {
 .checkout-form { margin-top: 4px; }
 .cgrid { display: grid; grid-template-columns: 1.4fr 1.4fr 0.6fr; gap: 12px; }
 .seats-field input { font-family: var(--mono); }
+@media (pointer: coarse), (max-width: 760px) {
+  [data-overview-retry] { min-height: 44px; }
+}
 .row.start { justify-content: flex-start; }
 @media (max-width: 620px) { .cgrid { grid-template-columns: 1fr; } }
 .card { background: var(--panel); border: 1px solid var(--border-2); border-radius: var(--radius-lg); padding: 18px 20px; margin-bottom: 16px; }

@@ -10,7 +10,7 @@ namespace AgentHub.Api.Models;
 /// <param name="Deleting">Its deletion has begun and is not finished: nothing enters it and it gives no MCP
 /// servers any more. Deleting it again finishes, keeping it undoes.</param>
 public sealed record ProjectInfo(string Id, string Name, string? Color, int SortOrder,
-    IReadOnlyList<string>? SecretIds = null, IReadOnlyList<ProjectMcpServer>? McpServers = null, bool Deleting = false)
+    IReadOnlyList<string>? SecretIds = null, IReadOnlyList<ProjectMcpServer>? McpServers = null, bool Deleting = false, bool AgentControls = true)
 {
     /// <summary>Names the stored secret selection. Sent back with a change of it, so that a dialog opened earlier
     /// cannot bring back what was taken away since.</summary>
@@ -59,13 +59,14 @@ public sealed record CreateProjectRequest(string Name, string? Color, List<strin
 }
 
 /// <summary>A partial project update; every null field is left as it is.</summary>
+/// <param name="Color">An empty string clears the marker. Null keeps it.</param>
 /// <param name="SecretIds">Replaces the secret selection; null = unchanged, empty = none.</param>
 /// <param name="McpServerIds">Replaces the MCP servers of the project; null = unchanged, empty = none.</param>
 /// <param name="SecretsVersion">The <see cref="ProjectInfo.SecretsVersion"/> the new selection was made from. Refused
 /// when it is no longer that one; null = not checked, for clients that do not know it.</param>
 /// <param name="McpVersion">The same for the MCP servers.</param>
 public sealed record UpdateProjectRequest(string? Name, string? Color, int? SortOrder, List<string>? SecretIds = null,
-    List<string>? McpServerIds = null, string? SecretsVersion = null, string? McpVersion = null)
+    List<string>? McpServerIds = null, string? SecretsVersion = null, string? McpVersion = null, bool? AgentControls = null)
 {
     /// <summary>What is stored for <see cref="McpServerIds"/>, resolved by the controller. Not read from a request:
     /// a name is only ever the library's.</summary>

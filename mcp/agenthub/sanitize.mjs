@@ -2,7 +2,7 @@
 const SAFE_KEYS = [
   // What the pod requests and is limited to, so a caller can read back the cpu/memory it asked for.
   'resources', 'accessRole', 'canWrite',
-  'id', 'title', 'description', 'owner', 'mode', 'agent', 'authMode', 'phase', 'status', 'failureReason',
+  'id', 'title', 'description', 'owner', 'mode', 'agent', 'authMode', 'phase', 'status', 'failureReason', 'startProblem',
   'parentSessionId', 'projectId', 'prompt', 'systemPrompt', 'schedule', 'timeZone', 'questionPending',
   'createdAt', 'hasMcp', 'nextRunAt',
   // What session_convert changes and whether it can be called: a caller that cannot read uiMode
@@ -18,7 +18,10 @@ const SAFE_KEYS = [
   // back that the session was created the way it asked (docs/credential-scopes.md).
   'credentialId', 'gitPatIds',
   // The account the last start mounted and the failover setting (docs/account-limits.md).
-  'resolvedCredentialId', 'accountFailover'
+  'resolvedCredentialId', 'accountFailover',
+  // Whether the repository's own agent settings start with it, and why not when nobody asked for that, so that the
+  // agent can tell its owner (docs/project-agent-settings.md).
+  'repositorySettings', 'repositorySettingsReason'
 ];
 
 /**

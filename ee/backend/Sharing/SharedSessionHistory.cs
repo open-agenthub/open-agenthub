@@ -78,11 +78,16 @@ public sealed class SharedSessionHistory(ISessionService sessions, ILiveTranscri
         var chars = 0;
         foreach (var entry in source)
         {
-            var size = entry.Text.Length + (entry.Tool?.Length ?? 0);
+            var size = entry.Text.Length + (entry.Tool?.Length ?? 0) + (entry.CallId?.Length ?? 0) + (entry.Notice?.Body?.Length ?? 0);
             // Always at least one entry, so a single oversized turn cannot stall the cursor.
             if (kept.Count == MaxEntries || (kept.Count > 0 && chars + size > MaxPageChars)) break;
             chars += size;
-            kept.Add(entry with { Text = Clean(entry.Text), Tool = entry.Tool is null ? null : Clean(entry.Tool) });
+            kept.Add(entry with
+            {
+                CallId = entry.CallId is { } id && Clean(id) == id ? id : null,
+                Text = Clean(entry.Text), Tool = entry.Tool is null ? null : Clean(entry.Tool),
+                Notice = entry.Notice?.Body is { } body ? entry.Notice with { Body = Clean(body) } : entry.Notice
+            });
         }
         if (recentWindow) kept.Reverse();
         if (kept.Count == page.Entries.Count) return page with { Entries = kept };

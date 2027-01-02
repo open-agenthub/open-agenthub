@@ -31,7 +31,8 @@ function plainJson(text) {
       out.push(text.slice(start, i + 1));
       comma = -1;
     } else if (char === '/' && text[i + 1] === '/') {
-      while (i + 1 < text.length && text[i + 1] !== '\n') i++;
+      // Cursor ends the comment at a lone carriage return as well.
+      while (i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') i++;
     } else if (char === '/' && text[i + 1] === '*') {
       const end = text.indexOf('*/', i + 2);
       i = end < 0 ? text.length : end + 1;

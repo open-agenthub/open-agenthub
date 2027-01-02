@@ -1,6 +1,7 @@
 <script setup>
 import { formatNextRun } from '../../lib/schedule.js'
 import SessionTask from '../SessionTask.vue'
+import MissingSchedule from '../MissingSchedule.vue'
 import { computed } from 'vue'
 import { sessionCapabilities } from '../../lib/access.js'
 import { interruptionText, isSessionStopped } from '../../lib/status.js'
@@ -12,7 +13,8 @@ defineEmits(['resume', 'failure-details', 'memory-limit'])
 // and its phase alone would not say why.
 const stopped = computed(() => isSessionStopped(props.session) || props.session.interruption?.state === 'restarting')
 const interruption = computed(() => interruptionText(props.session))
-const title = computed(() => props.session.interruption?.state === 'restarting' ? 'Restarting after an interruption'
+const title = computed(() => props.session.stoppedBy ? 'Stopped by ' + props.session.stoppedBy
+  : props.session.interruption?.state === 'restarting' ? 'Restarting after an interruption'
   : props.session.interruption?.state === 'gaveUp' ? 'Paused after an interruption'
   : ({ Paused: 'Session is paused', Succeeded: 'Session has finished', Failed: 'Session has failed',
     Scheduled: 'Session is waiting for its schedule' }[props.session.phase] || 'Session is stopped'))
@@ -22,6 +24,8 @@ const canResume = computed(() => canManage.value && props.session.canResume)
 // same way, and the field was three steps away: ⋯, Edit session, More options. A routine's resources are
 // not set in Edit session.
 const outOfMemory = computed(() => props.session.phase === 'Failed' && !props.session.interruption && /^Ran out of memory\b/.test(props.session.failureReason || ''))
+// A run that stopped at a sign-in, a code or a captcha (RunBlocks.Prefix): its second sentence says what to do instead.
+const runBlocked = computed(() => props.session.phase === 'Failed' && (props.session.failureReason || '').startsWith('The run stopped: '))
 // Only the whole sentence that asks for a higher limit. At the hub's maximum it says something else, and
 // the field would refuse a higher value.
 const asksForMore = computed(() => /^Ran out of memory(?: \(limit [^()]+\)|\. The last estimate was [\d.<]+ of [\d.<]+ GiB, \d+ s before it stopped\. The session probably reached its limit)?\. Increase the session's memory limit, then resume it\.$/.test(props.session.failureReason || ''))
@@ -31,11 +35,12 @@ const canRaise = computed(() => outOfMemory.value && asksForMore.value && canMan
   <section v-if="stopped" class="stopped-notice" role="status" data-session-stopped>
     <span class="stopped-icon" aria-hidden="true">■</span>
     <div class="stopped-text">
-      <strong>{{ title }}</strong>
+      <strong v-if="session.scheduleState !== 'missing'">{{ title }}</strong>
       <span v-if="interruption" data-session-interruption>{{ interruption }}</span>
-      <span v-if="session.failureReason && !session.interruption" class="failure-summary" :class="{ whole: outOfMemory }">{{ session.failureReason.split('\n')[0] }}</span>
+      <span v-if="session.failureReason && !session.interruption" class="failure-summary" :class="{ whole: outOfMemory || runBlocked }">{{ session.failureReason.split('\n')[0] }}</span>
       <button v-if="session.failureReason && !session.interruption" type="button" class="link" data-stopped-failure-details @click="$emit('failure-details')">View failure details</button>
       <span v-if="session.mode === 'Scheduled' && session.nextRunAt" data-scheduled-next-run>Next planned run · {{ formatNextRun(session.nextRunAt, session.timeZone) }}. A previous job may delay it.</span>
+      <MissingSchedule :session="session" :readonly="!!sharedToken" />
       <!-- Before the first run there is no conversation that would show it (#724). Only the owner's
            session record carries the task; a share does not, so recipients see no more than before. -->
       <SessionTask v-if="session.mode === 'Scheduled' && session.prompt" :text="session.prompt" class="stopped-task" />

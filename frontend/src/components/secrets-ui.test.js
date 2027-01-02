@@ -46,6 +46,15 @@ describe('Settings → Secrets', () => {
     await flushPromises()
     expect(wrapper.findAll('[data-secret]').map(row => row.attributes('data-secret'))).toEqual(['DEPLOY_TOKEN', 'sa.json'])
     expect(wrapper.get('[data-secret="DEPLOY_TOKEN"]').text()).toContain('CI deploy')
+    expect(wrapper.find('[data-secret-notice]').exists()).toBe(false)
+  })
+
+  it('says what to do about a secret no session receives any more', async () => {
+    mocks.api.listSecrets.mockResolvedValue([{ ...stored[0], notice: 'This name is reserved now.' }, stored[1]])
+    const wrapper = mount(SecretsPane)
+    await flushPromises()
+    expect(wrapper.get('[data-secret="DEPLOY_TOKEN"] [data-secret-notice]').text()).toBe('This name is reserved now.')
+    expect(wrapper.find('[data-secret="sa.json"] [data-secret-notice]').exists()).toBe(false)
   })
 
   it('adds a secret and drops the typed value from the page once stored', async () => {
@@ -274,7 +283,7 @@ describe('a project selects secrets', () => {
     const wrapper = mount(ProjectSettingsDialog, { props: { project: { id: 'p1', name: 'Ops', secretIds: ['s1', 'gone'] } } })
     await flushPromises()
     expect(wrapper.get('[data-project-secret="s1"] [aria-checked="true"]').attributes('data-grant-level')).toBe('project')
-    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+    expect(wrapper.find('[data-project-secret] input[type="checkbox"]').exists()).toBe(false)
     await wrapper.get('[data-project-secret="s2"] [data-grant-level="project"]').trigger('click')
     await wrapper.get('[data-project-secrets-save]').trigger('click')
     await flushPromises()

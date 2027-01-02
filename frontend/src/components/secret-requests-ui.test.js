@@ -536,3 +536,97 @@ describe('restarting after a grant when the runtime cannot confirm a save', () =
     wrapper.unmount()
   })
 })
+
+describe('a request to sign in to a website (#958)', () => {
+  const site = 'https://signin.example', asked = { ...request, name: 'shop-login', delivery: 'browser', purpose: null, site }
+  const web = { id: 'web', name: 'shop-login', delivery: 'browser', description: 'Shop', sites: ['https://signln.example'] }
+  const card = async (session = {}) => { const w = mount(SecretRequestCard, { attachTo: document.body, props: { session: { id: 's1', mode: 'Interactive', phase: 'Running', ...session } } }); await flushPromises(); return w }
+  beforeEach(() => {
+    mocks.api.listSecretRequests.mockResolvedValue([asked])
+    mocks.api.getSecretRequest.mockResolvedValue(asked)
+    mocks.api.provideSecretRequest.mockResolvedValue({ secretId: 'web', name: 'shop-login', delivery: 'browser', restartRequired: false })
+  })
+
+  it('names the website and what allowing it means, and stores the value for that website only', async () => {
+    const wrapper = await card()
+    expect(wrapper.get('[data-secret-request-site]').text()).toContain(site)
+    expect(wrapper.text()).toContain('AgentHub types it only on these exact https addresses.')
+    expect(wrapper.text()).toContain('A screenshot or a downloaded file can contain the value')
+    expect(wrapper.text()).toContain('Direct access on port 9222 turns off.')
+    expect(wrapper.text()).not.toContain('$shop-login')
+    await wrapper.get('[data-secret-request-value]').setValue('synthetic value 1')
+    await wrapper.get('[data-secret-request]').trigger('submit')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest).toHaveBeenCalledWith('r1', { id: undefined, name: 'shop-login', delivery: 'browser', value: 'synthetic value 1', description: null, sites: [site], anyField: false })
+    expect(wrapper.get('[data-secret-outcome]').text()).toContain(`types it on ${site}`)
+    wrapper.unmount()
+  })
+
+  it('says that a stored secret is not allowed there, that the address looks alike, and adds it only by name', async () => {
+    mocks.api.listSecrets.mockResolvedValue([web])
+    const wrapper = await card()
+    expect(wrapper.get('[data-secret-request-warning]').text()).toBe('This looks like https://signln.example, but it is a different website.')
+    expect(wrapper.get('[data-secret-request-source]').text()).toContain('Not allowed on this website. Allowed on https://signln.example')
+    const button = wrapper.get('[data-secret-request-stored]')
+    expect(button.text()).toBe('Allow this website and use it')
+    await button.trigger('click')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest).toHaveBeenCalledWith('r1', { id: 'web', name: 'shop-login', delivery: 'browser', value: null, description: 'Shop', sites: ['https://signln.example', site] })
+    wrapper.unmount()
+  })
+
+  it('says in the action area what the button allows, for each choice', async () => {
+    mocks.api.listSecrets.mockResolvedValue([web, { ...web, id: 'ok', sites: [site] }])
+    const wrapper = await card()
+    const says = () => wrapper.get('.foot [data-secret-request-allows]').text().replace(/\s+/g, ' ')
+    const save = wrapper.get('[data-secret-request-save]')
+    expect(says()).toBe(`Saves shop-login for this session only. Allows ${site} Check this address.`)
+    expect(save.attributes('aria-describedby')).toBe(wrapper.get('[data-secret-request-allows]').attributes('id'))
+    await wrapper.get('[data-secret-request-any-field]').setValue(true)
+    expect(says()).toContain('also in normal text fields')
+    await wrapper.get('[data-secret-request-replace]').setValue('web')
+    expect(says()).toContain(`Replaces shop-login in every session that uses it. Allows ${site}`)
+    expect(says()).not.toContain('normal text fields')
+    await wrapper.get('[data-secret-request-replace]').setValue('ok')
+    expect(says()).toContain(`Already allowed on ${site}`)
+    expect(save.text()).toBe('Replace the value')
+  })
+
+  it('changes no websites when the stored secret is allowed there already', async () => {
+    mocks.api.listSecrets.mockResolvedValue([{ ...web, sites: [site] }])
+    const wrapper = await card()
+    expect(wrapper.get('[data-secret-request-stored]').text()).toBe('Use the stored one')
+    await wrapper.get('[data-secret-request-stored]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest.mock.calls[0][1]).not.toHaveProperty('sites')
+    wrapper.unmount()
+  })
+
+  it('offers a collaborator the website asked for and nothing else', async () => {
+    mocks.api.listSecretRequests.mockResolvedValue([{ ...asked, canAnswer: true, owner: 'alice' }])
+    const wrapper = await card({ accessRole: 'Collaborator' })
+    expect(wrapper.get('[data-secret-request-site]').text()).toContain(site)
+    expect(wrapper.find('[data-secret-request-any-field]').exists()).toBe(false)
+    expect(wrapper.find('[data-secret-request-stored]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('opens the form in Settings with the delivery and the website, and leaves the others to choose', async () => {
+    window.history.replaceState(null, '', '/settings/secrets?request=r1')
+    mocks.api.listSecrets.mockResolvedValue([web])
+    const wrapper = mount(SecretsPane, { attachTo: document.body })
+    await flushPromises()
+    expect(wrapper.get('[data-secret-site-warning]').text()).toContain('looks like https://signln.example')
+    expect(wrapper.get('[data-secret-delivery]').element.value).toBe('browser')
+    expect(wrapper.get('[data-secret-sites]').element.value).toBe(site)
+    expect(wrapper.findAll('[data-secret-delivery] option')).toHaveLength(3)
+    await wrapper.get('[data-secret-value]').setValue('synthetic value 1')
+    await wrapper.get('[data-secret-sites]').setValue('')
+    expect(wrapper.get('[data-secret-save]').attributes('disabled')).toBeDefined()
+    await wrapper.get('[data-secret-sites]').setValue(site)
+    await wrapper.get('[data-secret-save]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.provideSecretRequest.mock.calls[0][1]).toMatchObject({ delivery: 'browser', sites: [site], anyField: false })
+    wrapper.unmount()
+  })
+})

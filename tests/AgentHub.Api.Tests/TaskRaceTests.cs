@@ -15,6 +15,42 @@ namespace AgentHub.Api.Tests;
 public class TaskRaceTests
 {
     [PostgreSqlFact]
+    public async Task RemovingAnUploadSiteSurvivesAStaleEditor()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.ProjectId = null;
+        await db.UpsertSessionAsync(rig.Record);
+        var first = rig.CreateService(db);
+        var second = rig.CreateService(db);
+        const string a = "https://example.com", b = "https://reports.example.com";
+        var initial = new UpdateSessionRequest { OwnerMoves = true, ScheduledBrowser = true,
+            RoutineUploadSites = [a], ExpectedRoutineUploadSites = [] };
+        await first.UpdateSessionAsync("owner", "sid", initial);
+        var old = rig.UploadSnapshot;
+        var stale = initial with { ExpectedRoutineUploadSites = [a], RoutineUploadSites = [a, b] };
+        await first.UpdateSessionAsync("owner", "sid", stale with { RoutineUploadSites = [] });
+        var context = new DefaultHttpContext {
+            User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "owner")]))
+        };
+        var controller = new SessionsController(second, null!, []) { ControllerContext = new() { HttpContext = context } };
+        foreach (var request in new[] { stale, stale with { ExpectedRoutineUploadSites = null } })
+        {
+            var result = await controller.Update("sid", request, default);
+            var conflict = Assert.IsType<ConflictObjectResult>(result.Result);
+            Assert.Contains("upload_sites_changed", System.Text.Json.JsonSerializer.Serialize(conflict.Value));
+            Assert.Empty((await db.Sessions.GetByIdAsync("sid"))!.RoutineUploadSites);
+            Assert.Equal("", rig.UploadSnapshot);
+        }
+        await second.UpdateSessionAsync("owner", "sid", stale with { ExpectedRoutineUploadSites = [], RoutineUploadSites = [b] });
+        Assert.NotEqual(old, rig.UploadSnapshot);
+        Assert.Equal(b, Assert.Single((await db.Sessions.GetByIdAsync("sid"))!.RoutineUploadSites).Key);
+        await first.UpdateSessionAsync("owner", "sid", stale with { ScheduledBrowser = false });
+        Assert.Empty((await db.Sessions.GetByIdAsync("sid"))!.RoutineUploadSites);
+        Assert.Equal("", rig.UploadSnapshot);
+    }
+
+    [PostgreSqlFact]
     public async Task OnlyOnePatchCanReplaceTheSameTask()
     {
         await using var db = await PostgresSharingDatabase.CreateAsync();

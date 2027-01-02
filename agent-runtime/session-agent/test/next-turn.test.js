@@ -41,6 +41,7 @@ function world(options = {}) {
     token: 'tok',
     wait: async ms => { clock += ms; if (options.duringPause) options.duringPause(delivery); },
     log: () => {},
+    guard: options.guard,
     interruptKeys: options.interruptKeys,
     Terminal: () => Terminal,
     fetchImpl: async (url, init) => {
@@ -312,7 +313,8 @@ test('a message body cannot end the paste early and type keys of its own', async
   const paste = w.terminal.writes[0];
   assert.equal(paste.indexOf('\x1b[201~'), paste.length - '\x1b[201~'.length);
   assert.equal(paste.lastIndexOf('\x1b[200~'), 0);
-  assert.ok(paste.includes('harmless\r/quit'));
+  // Only the characters that act as keys are gone; what was visible stays text.
+  assert.ok(paste.includes('harmless[201~\n/quit[200~'));
 });
 
 test('an Enter that does not submit is pressed once more', async () => {
@@ -411,6 +413,17 @@ test('a priority message the CLI does not take leaves a draft the idle path does
   w.delivery.accept();
   assert.equal(await w.deliver(), false);
   assert.equal(w.terminal.writes.length, 4);
+});
+
+test('a dialog leaves both plain and priority messages for the next turn', async () => {
+  const w = await idleWorld({ guard: () => false });
+  w.hub.waiting.push(message('p-1', 'PRIORITY'), message('m-2', 'plain'));
+  assert.equal(await w.delivery.typeMessage(w.terminal, 'PRIORITY', () => '', SIZE, { id: 'p-1', interrupt: true }), false);
+  assert.deepEqual(w.terminal.writes, []);
+  const text = await w.delivery.turnEvent('stop');
+  assert.ok(text.includes('PRIORITY'));
+  assert.ok(text.includes('plain'));
+  assert.equal(await w.delivery.turnEvent('stop'), null);
 });
 
 test('the Stop of the turn a priority message started does not take that message from the inbox again', async () => {
@@ -537,4 +550,39 @@ test('OpenCode mode reports leave a resumed empty composer available', async () 
   w.hub.waiting.push(message('m'));
   w.delivery.accept();
   assert.equal(await w.deliver(), true);
+});
+
+test('replaying Codex mode queries on reconnect leaves the idle session switchable', async () => {
+  const w = world();
+  await w.delivery.turnEvent('stop');
+  const term = new Terminal({ cols: 80, rows: 10 });
+  const replies = [];
+  term.onData(data => { replies.push(data); w.delivery.personInput(data); });
+  await new Promise(resolve => term.write('\x1b[8$p\x1b[?1007$p', resolve));
+  term.dispose();
+  assert.ok(replies.join('').includes('\x1b[8;0$y'));
+  assert.equal(await w.delivery.canQuiesce(w.terminal, () => '', SIZE), true);
+  w.delivery.personInput('\x1b[8;0$yx');
+  assert.equal(await w.delivery.canQuiesce(w.terminal, () => '', SIZE), false);
+});
+
+test('only whole terminal replies can bypass the draft guard', () => {
+  const replies = [
+    '\x1b[8;0$y', '\x1b[?1007;2$y', '\x1b[2;4R', '\x1b[?1;5R', '\x1b[0n',
+    '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[I', '\x1b[O',
+    '\x1b[4;600;800t', '\x1b[6;12;8t', '\x1b[8;24;80t',
+    '\x1b]4;1;rgb:ffff/0000/aaaa\x1b\\', '\x1b]11;rgb:00/ff/ab\x07',
+    '\x1bP1$r1;24r\x1b\\', '\x1bP0$r\x1b\\'
+  ];
+  assert.equal(isTerminalReply(replies.join('')), true);
+  for (const reply of replies) {
+    assert.equal(isTerminalReply(reply), true);
+    for (let i = 1; i < reply.length; i++) {
+      assert.equal(isTerminalReply(reply.slice(0, i)), false);
+      assert.equal(isTerminalReply(reply.slice(i)), false);
+    }
+    assert.equal(isTerminalReply(reply + 'x' + reply), false);
+  }
+  for (const invalid of ['', '\x1b[8;5$y', '\x1b[;R', '\x1b]11;draft\x07', '\x1b[8;2t', '\x1b[I\n'])
+    assert.equal(isTerminalReply(invalid), false);
 });

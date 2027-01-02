@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import mcpNames from '../../common/mcp-names.js';
 
 const WEB = new Set(['WebBrowser', 'WebFetch', 'WebSearch']);
 const SHELL = new Set(['Bash', 'Monitor', 'PowerShell', 'Tmux']);
@@ -44,15 +45,18 @@ export function approvalRequest(payload, env = process.env) {
   let input = '';
   try { input = typeof payload?.tool_input === 'string' ? payload.tool_input : JSON.stringify(payload?.tool_input); } catch {}
   input = input || '';
-  const tool = payload?.tool_name || 'a tool';
+  const tool = mcpNames.configuredTool(payload?.tool_name || 'a tool', env);
   // Made once per hook run, which repeats a request whose answer it did not get: the hub recognises
   // the repetition by it. Not the CLI's call id: a second run for the same id is a new request, and
   // must not find the answer to the first one.
   const nonce = crypto.randomUUID();
   // An MCP resource tool names its server in an argument; the hub applies the sharing policy to it.
   const named = payload?.tool_input?.server;
-  const server = /^(ListMcpResources|ReadMcpResource)/.test(tool) && typeof named === 'string' ? { server: named } : {};
-  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), nonce, ...server };
+  const server = /^(ListMcpResources|ReadMcpResource)/.test(tool) && typeof named === 'string' ? { server: mcpNames.configuredServer(named, env) } : {};
+  // Of the whole input: a decision for this call may answer exactly this call once more (#1089). Not for the
+  // account email, which a person decides every time.
+  const inputHash = crypto.createHash('sha256').update(input).digest('hex');
+  if (!sendsAccountEmail(payload?.tool_name, payload?.tool_input, email)) return { tool, input: input.slice(0, 800), nonce, inputHash, ...server };
   return { tool, input: redactAccountEmail(input, email).slice(0, 800), kind: 'account-email', nonce, ...server };
 }
 

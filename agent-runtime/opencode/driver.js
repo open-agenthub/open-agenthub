@@ -1,7 +1,9 @@
 'use strict';
 
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { ownArguments } = require('../common/prompt-argument');
 
 const usage = require('../common/usage');
 const { writeCredentialFile } = require('../common/credential-install');
@@ -9,6 +11,7 @@ const { validCredential } = require('./auth-watcher');
 
 const LOGIN_SCRIPT = path.join(__dirname, 'login.sh');
 const REFRESH_SCRIPT = path.join(__dirname, 'refresh-config.sh');
+const RUN_SCRIPT = path.join(__dirname, 'run-task.sh');
 // Set by installCredential, consumed by the next buildCommand. Kept on the server's env object
 // rather than the child's, which is fixed when the server starts.
 const REFRESH_FLAG = 'AGENTHUB_OPENCODE_REFRESH_CONFIG';
@@ -38,7 +41,24 @@ function rememberedSession(env) {
   } catch { return null; }
 }
 
-function buildCommand(env, allowResume) {
+/**
+ * Why OpenCode must not start, or ''. In a session that runs as root, `/update` can put another version in the place of
+ * the image's one, and the approvals are a plugin that is made for that one. Only the image names its version: a custom
+ * image gets the program on a read-only mount.
+ */
+function otherVersion(env) {
+  const wanted = env.OPENCODE_VERSION;
+  if (!wanted) return '';
+  const { stdout } = spawnSync('opencode', ['--version'], { env, encoding: 'utf8', timeout: 30000 });
+  const found = String(stdout || '').trim();
+  return found === wanted ? '' : `OpenCode does not start: this session needs version ${wanted}, but ${found.slice(0, 40) || 'an unknown one'} is installed. `
+    + 'Approvals would not be certain with it. Pause and resume the session to get the right version back.';
+}
+
+// `trial`: the command is only looked at, not started (prompt-argument.js), and asking for the version takes 0.3 seconds.
+function buildCommand(env, allowResume, { trial = false } = {}) {
+  const problem = trial ? '' : otherVersion(env);
+  if (problem) return { cmd: 'bash', args: ['-c', 'echo "$1" >&2; exit 1', 'opencode', problem] };
   // The default model in the user config was chosen for the login the session started with. A
   // login swapped in by the hub may be for another provider, and a Go model left in the config
   // would then fail every request, so the restart regenerates the config first. In the PTY, not
@@ -62,8 +82,9 @@ function buildCommand(env, allowResume) {
       args.push(...(id ? ['--session', id] : ['--continue']));
     }
     // The TUI submits --prompt as the first message, so a session created by an API arrives with
-    // its task under way. Not on a resume, where the conversation already holds it.
-    if (prompt && !restoredResume) args.push('--prompt', prompt);
+    // its task under way. Not on a resume, where the conversation already holds it. One argument:
+    // as two, a task that begins with a dash is read as the next option.
+    if (prompt && !restoredResume) args.push(`--prompt=${prompt}`);
     if (refresh) return { cmd: 'bash', args: [REFRESH_SCRIPT, ...args] };
     if (env.AGENTHUB_OPENCODE_LOGIN === '1') {
       return { cmd: 'bash', args: [LOGIN_SCRIPT, ...args] };
@@ -74,18 +95,18 @@ function buildCommand(env, allowResume) {
   // No --auto here. Approval is the policy plugin's job in every mode; the managed config sets
   // OpenCode's own rules to allow so a call the plugin let through is not asked a second time,
   // which `run` would answer by rejecting it.
-  const args = ['run'];
-  if (restoredResume) args.push('--continue');
-  args.push(prompt);
-  if (refresh) return { cmd: 'bash', args: [REFRESH_SCRIPT, ...args] };
-  return { cmd: 'opencode', args };
+  // The task is not among the arguments: run-task.sh says why and hands it over.
+  const args = [RUN_SCRIPT, ...(restoredResume ? ['--continue'] : [])];
+  if (refresh) args.unshift(REFRESH_SCRIPT);
+  return { cmd: 'bash', args, taskOnStdin: true };
 }
 
 function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
-  if (command.cmd === 'bash' && command.args[0] !== LOGIN_SCRIPT && command.args[0] !== REFRESH_SCRIPT) return false;
+  if (command.cmd === 'bash' && ![LOGIN_SCRIPT, REFRESH_SCRIPT, RUN_SCRIPT].includes(command.args[0])) return false;
   if (command.cmd !== 'bash' && command.cmd !== 'opencode') return false;
-  return command.args.includes('--continue') || command.args.includes('--session');
+  const args = ownArguments(command.args);
+  return args.includes('--continue') || args.includes('--session');
 }
 
 // The canonical auth.json the entrypoint links OpenCode's data directory to, which is also
@@ -104,7 +125,7 @@ function isMissingResume(output, exitCode) {
   return /session not found/i.test(output);
 }
 
-// OpenCode's own limit notices, read from the binary of opencode-ai 1.18.35 (the pinned version).
+// OpenCode's own limit notices, read from the binary of opencode-ai 1.18.35 and seen again with 1.19.6.
 // It composes two of them from an OpenCode Go/Zen error body and shows them as the session's
 // retry status, then waits and retries instead of failing:
 // "<limit name> usage limit reached. It will reset in 2 hours 15 minutes. To continue using this
@@ -200,6 +221,8 @@ module.exports = {
   credentialPath, validCredential, installCredential,
   // The policy plugin reports chat.message and session.idle to /agenthub/turn (next-turn.mjs).
   turnHooks: true,
+  // It reads plain keys one by one, which is slow for long texts and not safe for every character.
+  pastesReplies: true,
   // 1.18.35 stops a working turn on the second Escape only, and only with a pause between them.
   // With one, an interrupting message was queued behind a 30 s turn instead (#224).
   interruptKeys: ['\x1b', '\x1b']

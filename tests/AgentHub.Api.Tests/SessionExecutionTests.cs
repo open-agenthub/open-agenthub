@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgentHub.Api.Controllers;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
@@ -116,6 +117,83 @@ public class SessionExecutionTests
         public Task SaveTranscriptAsync(string owner, string id, long generation, string jsonl, CancellationToken ct = default) => throw new NotSupportedException();
         public Task AdvanceAsync(string owner, string id, long expectedGeneration, AgentKind agent, string nativeId,
             string? credentialId, IReadOnlyList<TranscriptEntry> finalEntries, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed record PreviousExtra(WorkspaceView? View, WorkspaceExtraEntry[]? Before, WorkspaceExtraEntry[]? After);
+
+    [Fact]
+    public void ProviderSwitchKeepsCallIdsInTheWorkspaceAcrossVersions()
+    {
+        var view = new WorkspaceView("tool", "shown");
+        var entry = new TranscriptEntry("tool", "call", null) { CallId = "pair", View = view };
+        var progress = new ProviderSwitchProgress("pending").WithSource([entry]);
+        Assert.DoesNotContain("CallId", JsonSerializer.Serialize(progress.SourceEntries));
+        var restored = JsonSerializer.Deserialize<ProviderSwitchProgress>(JsonSerializer.Serialize(progress))!;
+        Assert.Equal("pair", Assert.Single(restored.Source()!).CallId);
+        var previous = JsonSerializer.Deserialize<PreviousExtra>(JsonSerializer.Serialize(Assert.Single(progress.SourceWorkspace!)))!;
+        Assert.Equal(view, previous.View);
+        var extra = JsonSerializer.Deserialize<WorkspaceExtra>(JsonSerializer.Serialize(previous))!;
+        Assert.Null(extra.CallId);
+        Assert.DoesNotContain("CallId", JsonSerializer.Serialize(extra));
+        Assert.Equal(view, Assert.Single(StoredTranscript.Join(progress.SourceEntries!, [extra])).View);
+    }
+
+    [PostgreSqlFact]
+    public async Task ASealedHistoryPrintsTheTextItPrintedBefore()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("AGENTHUB_TEST_POSTGRES_CONNECTION_STRING")!;
+        var schema = "execution_" + Guid.NewGuid().ToString("N");
+        await using var connection = new NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using (var create = new NpgsqlCommand($"CREATE SCHEMA {schema}", connection)) await create.ExecuteNonQueryAsync();
+        try
+        {
+            var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+            {
+                ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(connectionString) { SearchPath = schema, Pooling = false }.ConnectionString
+            }).Build();
+            var sessions = new PostgresSessionStore(config);
+            var store = new PostgresSessionExecutionStore(config);
+            await sessions.InitializeAsync(); await store.InitializeAsync();
+            await sessions.UpsertAsync(new SessionRecord { Id = "s", Owner = "alice", CallbackToken = "synthetic", AgentSessionId = "same-id" });
+            await store.EnsureLegacyAsync("alice", "s");
+            var entries = NativeTranscript.Parse(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-own-messages.jsonl")));
+            var before = NativeTranscript.Render(entries);
+
+            await store.AdvanceAsync("alice", "s", 0, AgentKind.Codex, "next-id", null, entries);
+            var history = (await store.ReadAsync("alice", "s"))!;
+            var after = NativeTranscript.Render(ExecutionConversation.Compose(history, [new TranscriptEntry("assistant", "New answer", null)]));
+
+            // A caller at the old end gets everything that came since, the new answer included.
+            Assert.StartsWith(before, after);
+            Assert.Contains("New answer", after[before.Length..]);
+            // The browser still gets every note, in its place.
+            static (string, string, string?) Seen(TranscriptEntry entry) => entry.ForWorkspace() is var shown ? (shown.Role, shown.Text, shown.Notice?.Kind) : default;
+            Assert.Equal(entries.Select(Seen), history.Previous.Select(Seen));
+
+            var calls = entries.Where(e => e.CallId != null).Select(e => e.CallId).ToArray();
+            Assert.NotEmpty(calls);
+            Assert.Equal(calls, history.Previous.Where(e => e.CallId != null).Select(e => e.CallId));
+
+            // Release 1.41 selects this column only, and inserts four values without naming any.
+            var recorded = File.ReadLines(Path.Join(AppContext.BaseDirectory, "Fixtures", "claude-1.41.0.jsonl")).First();
+            var rows = System.Text.Json.Nodes.JsonNode.Parse(recorded)!["rows"]!.AsArray().Select(row => System.Text.Json.Nodes.JsonNode.Parse((string)row!)!).ToList();
+            var found = new List<System.Text.Json.Nodes.JsonNode>();
+            await using (var select = new NpgsqlCommand($"SELECT entry::text FROM {schema}.session_execution_entries WHERE session_id='s' AND generation=0 ORDER BY ordinal", connection))
+            await using (var reader = await select.ExecuteReaderAsync())
+                while (await reader.ReadAsync()) found.Add(System.Text.Json.Nodes.JsonNode.Parse(reader.GetString(0))!);
+            Assert.All(found, row => Assert.DoesNotContain("CallId", row.ToJsonString()));
+            Assert.Equal(rows.Count, found.Count);
+            Assert.All(rows.Zip(found), pair => Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(pair.First, pair.Second), pair.Second.ToJsonString()));
+            await using (var insert = new NpgsqlCommand($"INSERT INTO {schema}.session_execution_entries VALUES ('s',0,9999,'{{\"Role\":\"user\",\"Text\":\"from 1.41\"}}')", connection))
+                await insert.ExecuteNonQueryAsync();
+            Assert.Equal("from 1.41", (await store.ReadAsync("alice", "s"))!.Previous[^1].Text);
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP SCHEMA {schema} CASCADE", connection);
+            await drop.ExecuteNonQueryAsync();
+        }
     }
 
     [PostgreSqlFact]

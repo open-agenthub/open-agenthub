@@ -1,3 +1,7 @@
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using AgentHub.Api.Services;
+
 namespace AgentHub.Api.Models;
 
 /// <summary>
@@ -16,7 +20,8 @@ public sealed record ProjectAgentInfo(
     DateTime CreatedAt,
     bool Self,
     string? Owner = null,
-    string? AccessRole = null);
+    string? AccessRole = null,
+    StartProblem? StartProblem = null);
 
 /// <summary>
 /// A delivered inbox message. <c>From</c> is null for messages sent from outside a session.
@@ -46,8 +51,11 @@ public sealed record RemoteAgentMessageRequest(string? Body, bool? Priority = nu
 /// <summary>Body of the owner's "Send now" for a message still waiting in the session's inbox.</summary>
 public sealed record PushAgentMessageRequest(bool? Interrupt = null);
 
-/// <summary>What the sender is told about where the message went.</summary>
-public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null);
+/// <summary>What the sender is told about where the message went, and in <c>Note</c> whether secret values were
+/// replaced in it or the running agent could not take it.</summary>
+public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeliveryNote = null);
 
 /// <summary>The ways a message reaches its agent, as reported back to the sender and stored in
 /// <c>session_messages.delivered_via</c>.</summary>
@@ -88,6 +96,29 @@ public static class AgentMessaging
 
     public const int MaxBodyChars = 4000;
 
+    /// <summary>What a sending agent waits for its session's secrets at most.</summary>
+    public static readonly TimeSpan SecretsLimit = TimeSpan.FromSeconds(10);
+
+    public const string MessageLacks = "The receiver did not get the value.";
+    public const string ChildLacks = "The new session did not get the value this way; secretIds gives it a secret of this session.";
+
+    /// <summary>Tells an agent which secret values its text no longer has, or null. Otherwise it believes that the
+    /// other agent got them.</summary>
+    public static string? ReplacedNote(string written, string sent, string lacks = MessageLacks)
+    {
+        if (written == sent) return null;
+        // The sender can have written such a name itself.
+        static Dictionary<string, int> Names(string text) => SecretName.Matches(text).GroupBy(m => m.Groups[1].Value).ToDictionary(g => g.Key, g => g.Count());
+        var before = Names(written);
+        var names = Names(sent).Where(n => n.Value > before.GetValueOrDefault(n.Key)).Select(n => n.Key).ToList();
+        // No kind of secret leaves a text without its name today; the agent must learn of it all the same.
+        if (names.Count == 0) return "A secret value was replaced. " + lacks;
+        return (names.Count == 1 ? "1 secret value was replaced by its name: " : $"{names.Count} secret values were replaced by their names: ")
+            + string.Join(", ", names) + ". " + lacks;
+    }
+
+    private static readonly Regex SecretName = new(@"\[secret:([^\[\]]+)\]", RegexOptions.Compiled);
+
     /// <summary>Messages per inbox poll — keep delivery batches small even when the
     /// in-pod MCP client allows larger collection responses.</summary>
     public const int InboxBatchLimit = 4;
@@ -97,7 +128,7 @@ public static class AgentMessaging
     /// <summary>Trimmed body, or null when empty or over <see cref="MaxBodyChars"/>.</summary>
     public static string? NormalizeBody(string? body)
     {
-        var trimmed = body?.Trim();
+        var trimmed = body is null ? null : TypedText.Clean(body).Trim();
         return string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxBodyChars ? null : trimmed;
     }
 

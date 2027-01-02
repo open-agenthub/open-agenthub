@@ -19,6 +19,7 @@ const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio
 const opt = mkdtempSync(join(tmpdir(), 'session-agent-'));
 symlinkSync(join(sessionAgent, 'node_modules'), join(opt, 'node_modules'));
 cpSync(browserDir, join(opt, 'browser'), { recursive: true });
+cpSync(join(browserDir, '..', 'common'), join(opt, 'common'), { recursive: true });
 
 const fixtures = await startFixtures();
 fixtures.setCdp(cdp);
@@ -45,8 +46,10 @@ const call = async (name, args = {}) => {
   }
 };
 const refFor = async id => {
+  const started = performance.now();
   const result = await client.callTool({ name: 'browser_snapshot', arguments: {} });
   const snapshot = result.isError ? {} : JSON.parse(result.content[0].text);
+  if (process.env.PROOF_COMPARE) console.log('snapshot', performance.now() - started, JSON.stringify(snapshot).replaceAll(fixtures.base, '<fixture>'));
   const labels = { nav: 'navigate slowly', 'close-self': 'close self', replace: 'detach self', busy: 'busy', popup: 'popup',
     swap: 'cross site', frames: 'frames', download: 'download', file: 'upload', alert: 'alert', 'confirm-nav': 'leave dirty' };
   return snapshot.elements?.find(element => element.name === labels[id])?.ref;
@@ -70,6 +73,16 @@ function signalBrowser(signal) {
 
 const results = [];
 console.log('start', JSON.stringify(await call('browser_start')));
+if (process.env.PROOF_ALTERNATE) {
+  for (let i = 0; i < 4; i++) {
+    const read = await call('browser_snapshot');
+    console.log('alternating snapshot', i + 1, read.ok);
+    if (!read.ok) process.exit(1);
+  }
+  await client.close();
+  fixtures.server.close();
+  process.exit(0);
+}
 const scenarios = (process.env.PROOF_SCENARIOS ??
   'nav,busy,close-self,replace,popup,download,file,alert,confirm-nav').split(',');
 for (const id of scenarios) {
@@ -91,9 +104,9 @@ for (const id of scenarios) {
   if (closed) break;
 }
 
-const broken = results.filter(r => r.transportClosed || !r.next.ok);
+const broken = results.filter(r => r.transportClosed || !r.next.ok || (process.env.PROOF_COMPARE && !r.click.ok));
 console.log(JSON.stringify({ verdict: broken.length ? 'FAIL' : 'PASS', broken: broken.map(r => r.scenario) }));
 if (stderr) console.log('server stderr:\n' + stderr.slice(-4000));
 await client.close().catch(() => undefined);
 fixtures.server.close();
-process.exit(0);
+process.exit(broken.length ? 1 : 0);

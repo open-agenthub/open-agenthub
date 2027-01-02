@@ -22,6 +22,12 @@ public class SessionColumnsPostgresTests
     // These are parsed, so a made-up text would fail for the wrong reason.
     private static readonly Dictionary<string, object> Parsed = new()
     {
+        [nameof(SessionRecord.StartFiles)] = StartFiles.New([new("note.txt", "text/plain", 10)], DateTime.UtcNow),
+        [nameof(SessionRecord.RoutineUploadSites)] = new Dictionary<string, string>(),
+        [nameof(SessionRecord.RuntimeMcpProblems)] = new RuntimeMcpProblem[] { new("docs", "url") },
+        [nameof(SessionRecord.RunStop)] = new RunStop("id", "person", "launch", "pod"),
+        [nameof(SessionRecord.RuntimeNotices)] = new[] { "extension-missing" },
+        [nameof(SessionRecord.RepositorySettingsReport)] = new RepositorySettingsReport([".mcp.json"], ["b"], ["c"]),
         [nameof(SessionRecord.MemorySample)] = new AgentMemory(42, 55, 30, 10),
         [nameof(SessionRecord.Mode)] = SessionMode.Autonomous,
         [nameof(SessionRecord.ConvertedFrom)] = SessionMode.Scheduled,
@@ -82,30 +88,45 @@ public class SessionColumnsPostgresTests
         {
             await SetAsync(column, true, false);
             expected[property] = true;
-            await CheckAsync(column);
+            if (column == "scheduled_browser")
+            {
+                // Turning the browser off clears the sites in the database.
+                var sites = expected.Keys.Single(p => p.Name == nameof(SessionRecord.RoutineUploadSites));
+                expected[sites] = new Dictionary<string, string> { ["https://example.com"] = "grant" };
+                await SetAsync("routine_upload_sites", expected[sites], true);
+                await CheckAsync(column);
+                expected[sites] = Parsed[sites.Name];
+            }
+            else await CheckAsync(column);
             await SetAsync(column, false, false);
             expected[property] = false;
         }
 
         async Task SetAsync(string column, object value, bool json)
         {
-            if (value is AgentMemory sample) value = System.Text.Json.JsonSerializer.Serialize(sample);
+            if (value is RunStop or AgentMemory or RuntimeMcpProblem[] or string[] or RepositorySettingsReport or StartFiles or Dictionary<string, string>) value = System.Text.Json.JsonSerializer.Serialize(value);
             if (column == "terminal_approvals") (value, json) = (value is true ? "{\"wait\":\"2999-01-01\"}" : "{}", true);
             await using var update = new NpgsqlCommand($"UPDATE sessions SET \"{column}\" = @value{(json ? "::jsonb" : "")} WHERE id = 's'", connection);
             update.Parameters.AddWithValue("value", value);
             await update.ExecuteNonQueryAsync();
         }
 
+        // A record compares its lists by reference.
+        static object? Plain(object? value) => value is RepositorySettingsReport or StartFiles ? System.Text.Json.JsonSerializer.Serialize(value) : value;
+
         async Task CheckAsync(string step)
         {
             var own = (await database.Sessions.GetAsync("alice", "s"))!;
             var shared = (await database.Shares.FindUserAccessAsync("bob", "s"))!.Session;
-            var wrong = expected.Where(e => !Equals(e.Key.GetValue(own), e.Value))
+            var comparer = System.Collections.StructuralComparisons.StructuralEqualityComparer;
+            var wrong = expected.Where(e => e.Value is Dictionary<string, string> sites
+                ? !sites.SequenceEqual(own.RoutineUploadSites)
+                : !comparer.Equals(Plain(e.Key.GetValue(own)), Plain(e.Value)))
                 .Select(e => $"own {e.Key.Name}: {e.Key.GetValue(own)} instead of {e.Value}")
-                .Concat(expected.Where(e => inShared.Contains(e.Key) && !Equals(e.Key.GetValue(shared), e.Value))
+                .Concat(expected.Where(e => inShared.Contains(e.Key) && !comparer.Equals(Plain(e.Key.GetValue(shared)), Plain(e.Value)))
                     .Select(e => $"shared {e.Key.Name}: {e.Key.GetValue(shared)} instead of {e.Value}"))
                 // A column it does not select must not be filled from another one either.
-                .Concat(expected.Where(e => !inShared.Contains(e.Key) && e.Value is not false && Equals(e.Key.GetValue(shared), e.Value))
+                .Concat(expected.Where(e => !inShared.Contains(e.Key) && e.Value is not false && comparer.Equals(Plain(e.Key.GetValue(shared)), Plain(e.Value)))
                     .Select(e => $"shared {e.Key.Name} is read but not selected"))
                 .ToList();
             Assert.True(wrong.Count == 0, $"With {step}: {string.Join("; ", wrong)}");

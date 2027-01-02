@@ -45,6 +45,38 @@ public sealed class ApprovalSharingPolicyTests
         Assert.Equal(decision, Decision(result));
     }
 
+    /// <summary>The names OpenCode's gate sends: it asks about a joined name once for each server it can belong to.</summary>
+    [Theory]
+    [InlineData("mcp__team__read", "team", null, "deny")]
+    [InlineData("mcp__team__read", "te.am", null, "allow")]
+    [InlineData("mcp__te_am__read", "te.am", null, "deny")]
+    [InlineData("mcp__team__read", null, "mcp__team__read", "deny")]
+    [InlineData("mcp__a__b_run", "a", null, "deny")]
+    [InlineData("mcp__a_b__run", "a", null, "allow")]
+    [InlineData("mcp__a_b__run", "a_b", null, "deny")]
+    [InlineData("mcp__a__b_run", "a_b", null, "allow")]
+    public async Task OpenCodeToolNames_GetOneAnswerFromEveryEndpoint(string tool, string? blockedServer, string? blockedTool, string decision)
+    {
+        var policy = new SessionMcpPolicy(blockedServer is null ? [] : [blockedServer], blockedTool is null ? [] : [blockedTool], DateTime.UtcNow);
+        var controller = Internal(Session(AgentKind.OpenCode, autoApprove: true, mode: SessionMode.Autonomous), new Policies(() => policy), null!);
+        using var input = JsonDocument.Parse("{}");
+        // Without an entry in the allow list it leaves the answer to the approval, where auto-approve gives it.
+        Assert.Equal(decision == "deny" ? "deny" : "ask", Decision(await controller.AgentPolicy("s1", new(tool, input.RootElement), default)));
+        Assert.Equal(decision, Decision(await controller.McpPolicy("s1", new(tool, null), default)));
+        Assert.Equal(decision, Decision(await controller.RequestPermission("s1", new(tool, null), default)));
+    }
+
+    [PostgreSqlFact]
+    public async Task AnAlwaysAllow_StandsForItsOwnToolNameOnly()
+    {
+        await using var rig = await Rig.CreateAsync();
+        foreach (var stored in new[] { "team_read", "mcp__a_b__run" }) await rig.Permissions.AddAlwaysAllowRuleAsync("s1", stored);
+        Assert.Equal("allow", await rig.AskAsync("mcp__a_b__run"));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "mcp__a__b_run"));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "mcp__team__read"));
+        foreach (var tool in new[] { "mcp__a__b_run", "mcp__team__read" }) Assert.NotEmpty(await rig.FileAsync(tool));
+    }
+
     [Fact]
     public async Task Request_AnswersByPolicyBeforeTheSelfServiceTools()
     {
@@ -260,6 +292,23 @@ public sealed class ApprovalSharingPolicyTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task WebPermissionWaitsForTheOwnerEvenWhenSharedForWriting()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Db.AddUserAsync("bob");
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        var id = await rig.FileAsync("Bash");
+        var owner = rig.Web.HttpContext.User;
+        rig.Web.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "bob")], "test"));
+        Assert.IsType<NotFoundResult>(await rig.Web.PendingPermissions("s1", default));
+        Assert.IsType<NotFoundResult>(await rig.Web.DecidePermission("s1", id, new("allowAlways"), default));
+        Assert.Equal("pending", await rig.PollAsync(id));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "Bash"));
+        rig.Web.HttpContext.User = owner;
+        Assert.Equal("deny", Decision(await rig.Web.DecidePermission("s1", id, new("deny"), default)));
+    }
+
     /// <summary>Both controllers over the real stores, policy included.</summary>
     private sealed class Rig : IAsyncDisposable
     {
@@ -300,7 +349,7 @@ public sealed class ApprovalSharingPolicyTests
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
-            nameof(ISessionService.GetSessionAsync) => Task.FromResult<SessionInfo?>(Info),
+            nameof(ISessionService.GetSessionAsync) => Task.FromResult<SessionInfo?>(Equals(args![0], Info.Owner) ? Info : null),
             nameof(ISessionService.UpdateSessionAsync) => Task.FromResult(Info),
             _ => throw new NotSupportedException(method.Name)
         };

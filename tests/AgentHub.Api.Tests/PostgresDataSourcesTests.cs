@@ -3,7 +3,7 @@ using AgentHub.Api.Chat;
 using AgentHub.Api.Mcp;
 using AgentHub.Api.Persistence;
 using System.Diagnostics;
-using AgentHub.Api.Browser;
+using AgentHub.Api.Services;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
@@ -128,13 +128,13 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
             ApplicationName = "locks_" + Guid.NewGuid().ToString("N")[..12],
             Timeout = 3
         }.ConnectionString, maxPoolSize: "3", lockPoolSize: "3");
-        var locks = new PostgresBrowserSessionLock(configuration);
+        var locks = new PostgresExecutionFence(configuration);
         var session = Guid.NewGuid().ToString("N");
 
-        var held = await locks.AcquireAsync(session);
+        var held = await locks.WriteAsync(session, default);
         // Two more requests for the same session wait in pg_advisory_lock, each on a connection:
         // with the holder's, that is every connection a pool of 3 has.
-        var waiters = new[] { locks.AcquireAsync(session), locks.AcquireAsync(session) };
+        var waiters = new[] { locks.WriteAsync(session, default), locks.WriteAsync(session, default) };
         await Task.Delay(500);
         Assert.All(waiters, waiter => Assert.False(waiter.IsCompleted));
 
@@ -162,24 +162,31 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
     public async Task LockPool_AtCapacity_StarvesNeitherQueriesNorQueuedLocks()
     {
         var baseConnectionString = Environment.GetEnvironmentVariable(PostgreSqlFactAttribute.ConnectionStringEnvironmentVariable)!;
-        // A database of its own, so the pools keep their default names and pg_stat_activity
-        // shows only this test's connections.
-        var database = "pool_peak_" + Guid.NewGuid().ToString("N")[..12];
+        // A role of its own, so the pools keep their default names and pg_stat_activity shows which
+        // connections are this test's. Not a database: DROP DATABASE waits for a checkpoint of the whole
+        // server, and with the files of the parallel suite one took longer than the command's 30 s.
+        var role = "pool_peak_" + Guid.NewGuid().ToString("N")[..12];
         await using var admin = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(baseConnectionString) { Pooling = false }.ConnectionString);
-        await using (var create = admin.CreateCommand($"CREATE DATABASE {database}")) await create.ExecuteNonQueryAsync();
+        // By name: a connection string without a database means the one called like its user.
+        await using var current = admin.CreateCommand("SELECT current_database()");
+        var database = (string)(await current.ExecuteScalarAsync())!;
+        var configuration = Config(new NpgsqlConnectionStringBuilder(baseConnectionString) { Username = role, Password = role, Database = database }.ConnectionString);
+        await using (var create = admin.CreateCommand($"CREATE ROLE {role} LOGIN PASSWORD '{role}'")) await create.ExecuteNonQueryAsync();
         try
         {
-            var configuration = Config(new NpgsqlConnectionStringBuilder(baseConnectionString) { Database = database }.ConnectionString);
-            var locks = new PostgresBrowserSessionLock(configuration);
+            var locks = new PostgresExecutionFence(configuration);
             var shared = PostgresDataSources.Shared(configuration);
             var lockPoolSize = PostgresDataSources.DefaultLockPoolSize;
 
-            var sessions = Enumerable.Range(0, lockPoolSize).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
+            var sessions = Enumerable.Range(0, lockPoolSize - 2).Select(_ => Guid.NewGuid().ToString("N")).ToArray();
             var held = new List<IAsyncDisposable>();
-            foreach (var session in sessions) held.Add(await locks.AcquireAsync(session));
+            foreach (var session in sessions) held.Add(await locks.WriteAsync(session, default));
+            held.Add(await new UserRoleStore(configuration).LockAsync());
+            held.Add(await new PostgresProviderLoginLock(configuration).TryAcquireAsync("login-" + role, default)
+                ?? throw new InvalidOperationException("The test login is already locked."));
             // Beyond the pool: a second request for a held session and three for new ones.
-            var queued = new[] { locks.AcquireAsync(sessions[0]) }
-                .Concat(Enumerable.Range(0, 3).Select(_ => locks.AcquireAsync(Guid.NewGuid().ToString("N"))))
+            var queued = new[] { locks.WriteAsync(sessions[0], default) }
+                .Concat(Enumerable.Range(0, 3).Select(_ => locks.WriteAsync(Guid.NewGuid().ToString("N"), default)))
                 .ToArray();
 
             var peak = new Dictionary<string, long>();
@@ -189,8 +196,8 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
                 while (!sampling.IsCancellationRequested)
                 {
                     await using var count = admin.CreateCommand(
-                        "SELECT application_name, count(*) FROM pg_stat_activity WHERE datname = @db GROUP BY 1");
-                    count.Parameters.AddWithValue("db", database);
+                        "SELECT application_name, count(*) FROM pg_stat_activity WHERE usename = @role GROUP BY 1");
+                    count.Parameters.AddWithValue("role", role);
                     await using var reader = await count.ExecuteReaderAsync();
                     while (await reader.ReadAsync())
                         peak[reader.GetString(0)] = Math.Max(peak.GetValueOrDefault(reader.GetString(0)), reader.GetInt64(1));
@@ -227,14 +234,16 @@ public class PostgresDataSourcesTests(ITestOutputHelper output)
             output.WriteLine("peak connections: " + string.Join(", ", peak.OrderBy(p => p.Key).Select(p => $"{p.Key}={p.Value}")));
             output.WriteLine($"queued lock requests granted {string.Join(", ", granted.Select(ms => $"{ms:0} ms"))} after release");
 
-            Assert.True(peak.GetValueOrDefault("open-agenthub-locks") <= lockPoolSize);
-            Assert.True(peak.GetValueOrDefault("open-agenthub") <= PostgresDataSources.DefaultMaxPoolSize);
+            Assert.InRange(peak.GetValueOrDefault("open-agenthub-locks"), 1, lockPoolSize);
+            Assert.InRange(peak.GetValueOrDefault("open-agenthub"), 1, PostgresDataSources.DefaultMaxPoolSize);
             // Well inside Npgsql's 15 s acquire timeout: the queue drains as soon as locks are released.
             Assert.All(granted, ms => Assert.True(ms < 5000));
         }
         finally
         {
-            await using var drop = admin.CreateCommand($"DROP DATABASE {database} WITH (FORCE)");
+            await PostgresDataSources.Locks(configuration).DisposeAsync();
+            await PostgresDataSources.Shared(configuration).DisposeAsync();
+            await using var drop = admin.CreateCommand($"DROP ROLE {role}");
             await drop.ExecuteNonQueryAsync();
         }
     }

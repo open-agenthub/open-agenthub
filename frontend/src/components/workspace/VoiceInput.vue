@@ -1,13 +1,22 @@
 <script setup>
+import ActionDialog from '../ActionDialog.vue'
 import ComposerIconButton from './ComposerIconButton.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../../api.js'
+import { config } from '../../auth.js'
+import { DESTINATION } from '../../lib/speech/order.js'
+import { judge } from '../../lib/speech/judge.js'
+import { giveUp, speechSources, switched, SWITCHED_NOTE } from '../../lib/speech/sources.js'
 
+const actionDialog = ref(null)
 const props = defineProps({ mode: { type: String, required: true } })
 const browser = props.mode === 'browser'
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+// Whether the operator allows a second place when this one does not work.
+const several = config.dictationSources.length > 1
+const fallback = browser && speechSources.value[0] === 'browser' && speechSources.value.includes('hub')
 const notice = browser
-  ? "Audio is processed by your browser's speech service and may be sent to the browser vendor’s servers outside this hub. Start dictation?"
+  ? "Audio is processed by your browser's speech service and may be sent to the browser vendor’s servers outside this hub." + (fallback ? ' If that does not work, recordings go through this hub to the transcription service chosen by your administrator. It may be external.' : '') + ' Start dictation?'
   : 'Your recording goes through this hub to the transcription service chosen by your administrator. It may be external. Review the text before sending. Start recording?'
 const emit = defineEmits(['busy', 'transcript'])
 const mime = navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined' &&
@@ -35,16 +44,26 @@ const label = computed(() => {
   if (unavailable.value) return unavailable.value
   if (state.value === 'recording') return 'Stop dictation and transcribe'
   if (state.value !== 'idle') return 'Cancel dictation'
-  return 'Dictate message'
+  // Which of two places it is can change while the page is open.
+  return several ? `Dictate message. Your voice goes to ${DESTINATION[props.mode]}` : 'Dictate message'
 })
 let current
-function consent() {
+function requestStart() {
   // A hub notice must never count as consent to send audio to the browser vendor.
   const key = 'agenthub.dictationNotice.' + props.mode
-  try { if (sessionStorage.getItem(key) === 'accepted') return true } catch {}
-  if (!window.confirm(notice)) return false
-  try { sessionStorage.setItem(key, 'accepted') } catch {}
-  return true
+  try { if (sessionStorage.getItem(key) === 'accepted') return start() } catch {}
+  actionDialog.value.open({ title: 'Start dictation?', message: notice, action: 'Start dictation',
+    run: () => {
+      try {
+        sessionStorage.setItem(key, 'accepted')
+        // The notice named the fallback too.
+        if (fallback) sessionStorage.setItem('agenthub.dictationNotice.hub', 'accepted')
+      } catch {}
+      // Keep the user gesture for recognition. Permission can take longer than the dialog.
+      void start()
+    } }).then(accepted => {
+      if (!accepted) message.value = 'Dictation needs your consent. Select the microphone to review the notice.'
+    })
 }
 
 function release(stream) {
@@ -65,6 +84,20 @@ function fail(run, reason) {
   if (current !== run) return
   cancel()
   message.value = reason
+}
+// The browser's attempt is over without words. Whether the next place may be asked is not decided here.
+function ended(run, { error = null, timedOut = false } = {}) {
+  if (current !== run) return
+  const { kind, moves } = judge({ error, timedOut, started: run.started })
+  const reason = kind === 'refused' ? speechErrors['not-allowed'] : kind === 'no-device' ? speechErrors['audio-capture']
+    : timedOut ? 'Speech recognition did not start. Try again.'
+    : speechErrors[error] || (error?.name ? 'Could not start speech recognition. Check your browser’s speech settings.'
+      : error ? 'Speech recognition failed. Try again or type your message.'
+      : 'Speech recognition ended without a transcript. Try again or check your browser’s speech service.')
+  // Over to the next place, whose button replaces this one.
+  if (moves && fallback && giveUp('browser')) return cancel()
+  if (error === 'service-not-allowed') unavailable.value = reason
+  fail(run, reason)
 }
 function stop() {
   state.value = 'transcribing'
@@ -96,15 +129,16 @@ async function retryCapture(run) {
     if (!track) return fail(run, speechErrors['audio-capture'])
     recognize(run, track)
   } catch (error) {
-    fail(run, speechErrors[error.name === 'NotAllowedError' ? 'not-allowed' : 'audio-capture'])
+    fail(run, speechErrors[judge({ error }).kind === 'refused' ? 'not-allowed' : 'audio-capture'])
   }
 }
 function recognize(run, track) {
   const recognition = run.recognition = new Recognition()
   recognition.lang = navigator.language
-  run.timer = setTimeout(() => fail(run, 'Speech recognition did not start. Try again.'), 30000)
+  run.timer = setTimeout(() => ended(run, { timedOut: true }), 30000)
   recognition.onstart = () => {
     if (current !== run) return
+    run.started = true
     clearTimeout(run.timer)
     state.value = 'recording'
     message.value = 'Listening… Pause to finish or press the microphone.'
@@ -126,21 +160,17 @@ function recognize(run, track) {
       run.recognition = null
       return retryCapture(run)
     }
-    const reason = speechErrors[event.error] || 'Speech recognition failed. Try again or type your message.'
-    if (event.error === 'service-not-allowed') unavailable.value = reason
-    fail(run, reason)
+    ended(run, { error: event.error })
   }
-  recognition.onend = () => fail(run, 'Speech recognition ended without a transcript. Try again or check your browser’s speech service.')
-  if (track) recognition.start(track)
-  else recognition.start()
+  recognition.onend = () => ended(run)
+  try { if (track) recognition.start(track); else recognition.start() } catch (error) { ended(run, { error }) }
 }
 async function toggle() {
   if (state.value === 'recording') return stop()
   if (current) return cancel()
-  if (!consent()) {
-    message.value = 'Dictation needs your consent. Select the microphone to review the notice.'
-    return
-  }
+  return requestStart()
+}
+async function start() {
   const run = current = { controller: new AbortController() }
   state.value = 'requesting'
   message.value = 'Waiting for microphone permission…'
@@ -172,28 +202,35 @@ async function toggle() {
     message.value = 'Recording up to 45 seconds. Press the microphone to finish.'
     run.timer = setTimeout(stop, 45000)
   } catch (error) {
-    fail(run, error.name === 'NotAllowedError' ? speechErrors['not-allowed']
-      : browser ? 'Could not start speech recognition. Check your browser’s speech settings.'
-      : speechErrors['audio-capture'])
+    fail(run, speechErrors[judge({ error }).kind === 'refused' ? 'not-allowed' : 'audio-capture'])
   }
 }
 function hide() {
   if (document.hidden && current) cancel()
 }
-onMounted(() => document.addEventListener('visibilitychange', hide))
+const button = ref(null)
+onMounted(() => {
+  document.addEventListener('visibilitychange', hide)
+  if (browser || !switched.value) return
+  message.value = SWITCHED_NOTE
+  switched.value = false
+  // The button that was pressed is gone, and the focus with it.
+  if (document.activeElement === document.body) button.value?.$el?.focus()
+})
 onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', hide)
   cancel()
 })
 </script>
 <template>
-  <ComposerIconButton class="voice-input" :disabled="!!unavailable" :aria-label="label" :title="label"
+  <ComposerIconButton ref="button" class="voice-input" :disabled="!!unavailable" :aria-label="label" :title="label"
     :class="{ recording: state === 'recording' }" @click="toggle" @keydown.esc.prevent="cancel">
     <rect x="9" y="2" width="6" height="12" rx="3" />
     <path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M8 22h8" />
   </ComposerIconButton>
   <button v-if="state === 'recording'" type="button" @click="cancel">Discard</button>
   <span role="status">{{ unavailable || message }}</span>
+  <Teleport to="body"><ActionDialog ref="actionDialog" /></Teleport>
 </template>
 <style scoped>
 .recording { color: var(--danger, var(--danger-strong)); border-color: currentColor; }

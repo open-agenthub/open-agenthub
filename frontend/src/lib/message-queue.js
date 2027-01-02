@@ -1,6 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { heldQueues, sending, sendErrors, workspaceQueues } from './session-drafts.js'
 import { api } from '../api.js'
+import { canPushMessage } from './status.js'
 import { FLEET_WAITING, fleetLabel, pendingFleetMessages } from './pending-messages.js'
 
 // The conversation, panel and queue share a single poll and one in-flight action per row.
@@ -76,7 +77,7 @@ export function useMessageQueue({ session, manages, sent, saveSent, canCompose, 
   }
 
   const queue = computed(() => {
-    const push = manages.value && session().phase === 'Running'
+    const push = manages.value && session().phase === 'Running' && canPushMessage(session())
     return [
       ...composerItems(session().id, sent.value, canCompose.value && session().phase === 'Running', composer.value?.failedDraft),
       ...messages.value.map(m => ({ key: 'fleet-' + m.id, kind: 'fleet', label: fleetLabel(m), state: FLEET_WAITING,
@@ -111,7 +112,9 @@ export function useMessageQueue({ session, manages, sent, saveSent, canCompose, 
         total.value -= messages.value.length - remaining.length
         messages.value = remaining
       } else {
-        notes.value[key] = 'Could not be delivered now. It keeps waiting for the agent.'
+        notes.value[key] = result?.reason === 'dialog_open'
+          ? 'Message still queued. Answer the open dialog in the session first.'
+          : result?.note || 'Could not be delivered now. It keeps waiting for the agent.'
       }
       await refreshMessages()
     } catch (e) {

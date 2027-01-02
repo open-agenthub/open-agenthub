@@ -27,6 +27,37 @@ public interface ISessionExpiryLock
     Task EnsureKeptAsync(string sessionId, CancellationToken ct = default) => Task.CompletedTask;
 }
 
+/// <summary>
+/// A session's lifecycle lock in the hands of a caller that passes it on. Only the lock itself gives one out, so that
+/// whoever gets it can check what it was promised.
+///
+/// Two locks of a session can be held together, and the order is fixed: the chat delivery first, then the lifecycle. A chat
+/// reply waits for both in this order. The expiry sweep only tries them, in the same order, and leaves the session
+/// for its next pass when one is taken. Whoever holds the lifecycle lock never asks for the delivery.
+/// </summary>
+public sealed class SessionLease : IAsyncDisposable
+{
+    private readonly string _sessionId;
+    private readonly IAsyncDisposable _held;
+    private int _released;
+
+    private SessionLease(string sessionId, IAsyncDisposable held) => (_sessionId, _held) = (sessionId, held);
+
+    /// <summary>The name of the lock that is held while a chat reply is on its way into the session.</summary>
+    public static string ChatDelivery(string sessionId) => "chat-delivery:" + sessionId;
+
+    public static async Task<SessionLease?> TryTakeAsync(ISessionExpiryLock locks, string sessionId, CancellationToken ct) =>
+        await locks.TryAcquireAsync(sessionId, ct) is { } held ? new SessionLease(sessionId, held) : null;
+
+    public void EnsureHolds(string sessionId)
+    {
+        if (_sessionId != sessionId) throw new ArgumentException("The lock belongs to another session.");
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _released) != 0, this);
+    }
+
+    public ValueTask DisposeAsync() => Interlocked.Exchange(ref _released, 1) == 0 ? _held.DisposeAsync() : default;
+}
+
 /// <summary>Another replica got the session's lock while this one's database connection was down. A type of its
 /// own: the interruption recovery takes other refusals as final and would leave the session paused.</summary>
 public sealed class SessionLockLostException() : InvalidOperationException(
@@ -43,6 +74,9 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
     /// </summary>
     public const string HandoverGateKey = "hashtextextended('owner-handover-gate', 6)";
 
+    /// <summary>Of the session locks, for whoever only looks whether one is held.</summary>
+    public const int KeySpace = 1;
+
     /// <summary>How long a closed gate is waited for: far longer than a switch takes, short enough for a request.</summary>
     private static readonly TimeSpan DefaultGateWait = TimeSpan.FromSeconds(10);
 
@@ -55,9 +89,9 @@ public sealed class PostgresSessionExpiryLock : ISessionExpiryLock
     // A static method and not a second public constructor, which the container could pick.
     private PostgresSessionExpiryLock(IConfiguration configuration, TimeSpan gateWait, SharedLockTimes times, ILogger? log)
     {
-        // Key space 1, not 0: the browser lock hashes the same session id with 0, and the two must not
+        // Not 0: the browser lock hashes the same session id with 0, and the two must not
         // contend: a browser reconcile holding its lock is no reason to skip an expiry, and vice versa.
-        _locks = new SharedAdvisoryLocks(PostgresDataSources.SessionLockConnectionString(configuration), 1, HandoverGateKey, times,
+        _locks = new SharedAdvisoryLocks(PostgresDataSources.SessionLockConnectionString(configuration), KeySpace, HandoverGateKey, times,
             log ?? NullLogger<PostgresSessionExpiryLock>.Instance);
         _gateWait = gateWait;
     }

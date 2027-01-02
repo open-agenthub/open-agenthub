@@ -25,6 +25,7 @@ public sealed record BrowserPodContext
 {
     public required string Namespace { get; init; }
     public required string ControlNamespace { get; init; }
+    public string PreparationUrl { get; init; } = "";
     public required string CallbackUrl { get; init; }
     public required string LeaseToken { get; init; }
     public required IPAddress AgentPodIp { get; init; }
@@ -62,6 +63,7 @@ public static class BrowserPodSpecFactory
         {
             new() { Name = "data", MountPath = "/data" },
             new() { Name = "tmp", MountPath = "/tmp", SubPath = "tmp" },
+            new() { Name = "downloads", MountPath = "/downloads" },
             new() { Name = "shm", MountPath = "/dev/shm" }
         };
         var container = new V1Container
@@ -76,6 +78,7 @@ public static class BrowserPodSpecFactory
                 new() { Name = "AGENTHUB_BROWSER_SCREEN", Value = $"{options.ScreenWidth}x{options.ScreenHeight}" },
                 new() { Name = "AGENTHUB_BROWSER_LEASE_ID", Value = lease.LeaseId },
                 new() { Name = "AGENTHUB_BROWSER_LEASE_TOKEN", Value = context.LeaseToken },
+                new() { Name = "AGENTHUB_BROWSER_PREPARATION_URL", Value = context.PreparationUrl },
                 new() { Name = "AGENTHUB_BROWSER_CALLBACK_URL", Value = context.CallbackUrl },
                 new() { Name = "AGENTHUB_BROWSER_COOKIE_CHECKPOINT_SECONDS", Value = options.CookieCheckpointSeconds.ToString() },
                 new() { Name = "AGENTHUB_BROWSER_COOKIE_MAX_BYTES", Value = options.CookieStateMaxBytes.ToString() }
@@ -113,6 +116,7 @@ public static class BrowserPodSpecFactory
         {
             new() { Name = "data", EmptyDir = new V1EmptyDirVolumeSource() },
             new() { Name = "tmp", EmptyDir = new V1EmptyDirVolumeSource() },
+            new() { Name = "downloads", EmptyDir = new V1EmptyDirVolumeSource { Medium = "Memory", SizeLimit = new ResourceQuantity("64Mi") } },
             new() { Name = "shm", EmptyDir = new V1EmptyDirVolumeSource { Medium = "Memory", SizeLimit = new ResourceQuantity("512Mi") } }
         };
         if (!string.IsNullOrWhiteSpace(options.TrustedCaConfigMap))

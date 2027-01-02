@@ -6,6 +6,50 @@ const headers = { 'X-Agent-Token': 'activity-token', 'Content-Type': 'applicatio
 const subscribe = socket => socket.emit('message', JSON.stringify({ type: 'subscribe', channel: 'activity', details: true }));
 const frames = socket => socket.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(f => f?.subtype === 'activity');
 const turn = (h, event) => requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
+test('hooks beside open questions learn what is on the screen, and the page that the hub is still asked', async () => {
+  let time = 1000;
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' },
+    { turnHooks: true, terminalApprovals: require('../../claude/driver').terminalApprovals }, { now: () => time });
+  const viewer = new FakeSocket();
+  h.runtime.webSocketServer.connect(viewer, '/');
+  await turn(h, 'prompt');
+  subscribe(viewer);
+  const watch = async body => JSON.parse((await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'approval-watch', ...body }), '127.0.0.1')).body);
+  const check = h.intervals.find(i => i.ms === 300).callback;
+  const draw = async rows => { h.terminals[0].emitData('\x1b[2J\x1b[H' + rows); await new Promise(resolve => setTimeout(resolve, 20)); check(); };
+  const away = () => frames(viewer).at(-1).hubAway;
+  const dialog = 'Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel';
+
+  // Parallel calls: their hooks start together, and their questions come one after another.
+  const [first, second] = [await watch({ waiting: true }), await watch({ waiting: true })];
+  assert.equal(first.screen, true);
+  assert.notEqual(first.watch, second.watch);
+  await turn(h, 'permission');
+  await draw(dialog);
+  for (const { watch: number } of [first, second]) {
+    const { current, open } = await watch({ watch: number });
+    assert.deepEqual({ current, open }, { current: true, open: true });
+  }
+  assert.equal(away(), true);
+  await watch({ watch: first.watch, waiting: false });
+  assert.equal(away(), true, 'the other one still asks');
+  await watch({ watch: second.watch, waiting: false });
+  assert.equal(away(), undefined);
+  await draw('working');
+  assert.equal((await watch({ watch: first.watch })).open, false);
+
+  // A hook that was killed says nothing more. What it said last does not hold for ever.
+  const killed = await watch({ waiting: true });
+  await draw(dialog);
+  assert.equal(away(), true);
+  time += 151_000;
+  await watch({ watch: first.watch, waiting: false });
+  assert.equal(away(), undefined);
+
+  await turn(h, 'stop');
+  assert.equal((await watch({ watch: killed.watch })).current, false);
+});
+
 test('terminal approvals follow the screen across parallel calls, redraws and hidden dialogs', async () => {
   const calls = [];
   let online = false;
@@ -140,12 +184,12 @@ test('verified provider interruption keys clear presentation only, also in a per
   // Claude Code 2.1.287 ends the turn on Escape in either dialog without running a hook (#252);
   // kept waiting, the Workspace asked for an approval at an idle prompt.
   await turn(h, 'permission');
-  assert.deepEqual(frames(socket).at(-1), { type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', ready: true, reason: 'approval' });
+  assert.deepEqual(frames(socket).at(-1), { type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', ready: true, guard: 0, reason: 'approval' });
   socket.emit('message', JSON.stringify({ type: 'input', data: '\x1b' }));
   assert.equal(frames(socket).at(-1).state, 'idle');
   await turn(h, 'prompt');
   await turn(h, 'question');
-  assert.deepEqual(frames(socket).at(-1), { type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', ready: true, reason: 'answer' });
+  assert.deepEqual(frames(socket).at(-1), { type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', ready: true, guard: 1, reason: 'answer' });
   socket.emit('message', JSON.stringify({ type: 'input', data: '\x1b' }));
   assert.equal(frames(socket).at(-1).state, 'idle');
 });
@@ -160,7 +204,7 @@ test('a question waits for its answer hook, not the first Enter, and the answer 
   socket.emit('message', JSON.stringify({ type: 'input', data: '\r' }));
   assert.equal(frames(socket).at(-1).reason, 'answer');
   await turn(h, 'answered');
-  assert.deepEqual(frames(socket).at(-1), { type: 'agenthub', subtype: 'activity', state: 'working', source: 'hooks', ready: true });
+  assert.deepEqual(frames(socket).at(-1), { type: 'agenthub', subtype: 'activity', state: 'working', source: 'hooks', ready: true, guard: 1 });
 });
 
 test('the questions an open question tool asks go out with the waiting state, bounded and masked (#343)', async () => {
@@ -214,7 +258,7 @@ test('persistence control status is replayed only to subscribed viewers', () => 
 test('the activity answer says the CLI is running before its first hook, and not once it is gone', () => {
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
   const viewer = new FakeSocket(); h.runtime.webSocketServer.connect(viewer, '/'); subscribe(viewer);
-  assert.deepEqual(frames(viewer).at(-1), { type: 'agenthub', subtype: 'activity', state: 'unknown', source: 'hooks', ready: true });
+  assert.deepEqual(frames(viewer).at(-1), { type: 'agenthub', subtype: 'activity', state: 'unknown', source: 'hooks', ready: true, guard: 0 });
   h.terminals[0].emitExit({ exitCode: 0 });
   h.intervals.find(i => i.ms === 500).callback();
   assert.equal(frames(viewer).at(-1).ready, false);
@@ -233,7 +277,7 @@ test('a driver with an input-box screen is ready only once that box is drawn', a
   assert.equal(frames(viewer).at(-1).ready, false);
   h.terminals[0].emitData('> ask here\r\n');
   for (let i = 0; i < 50 && frames(viewer).at(-1).ready !== true; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.deepEqual(frames(viewer).at(-1), { type: 'agenthub', subtype: 'activity', state: 'unknown', source: 'hooks', ready: true });
+  assert.deepEqual(frames(viewer).at(-1), { type: 'agenthub', subtype: 'activity', state: 'unknown', source: 'hooks', ready: true, guard: 0 });
 });
 
 test('a question tool sets the hub question with its text and clears it once answered or cancelled (#343)', async () => {
@@ -257,15 +301,42 @@ test('a question tool sets the hub question with its text and clears it once ans
   await settle();
   assert.deepEqual(calls, [
     { path: '/turn-started', body: null },
-    { path: '/notify', body: { event: 'question', message: 'Mode: Which way?\n1. Fast — at once\n2. Safe' } },
+    { path: '/notify', body: { event: 'question', singleReply: true, questionNumber: 1, message: 'Mode: Which way?\n1. Fast — at once\n2. Safe' } },
     { path: '/turn-started', body: null },
     { path: '/turn-started', body: null },
-    { path: '/notify', body: { event: 'question', message: 'The agent is asking a question.' } },
+    { path: '/notify', body: { event: 'question', singleReply: false, questionNumber: 2, message: 'The agent is asking a question.' } },
     { path: '/turn-started', body: null }
   ]);
 });
 
-test('an open question dialog goes to the hub as its own state, with a short masked title (#361)', async () => {
+test('long questions reach the hub whole and the Workspace shortened', async () => {
+  const sent = [];
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1',
+    AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: 'sekrit-value-1234' }, { turnHooks: true }, { fetchResponse: (url, options) => {
+    if (url.endsWith('/notify')) sent.push(JSON.parse(options.body).message);
+    return undefined;
+  } });
+  const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/'); subscribe(socket);
+  for (let at = 3980; at <= 4002; at += 2) {
+    const question = 'x'.repeat(at) + 'sekrit-value-1234' + 'y'.repeat(9000) + '?';
+    const { detailsOf } = await import('../../common/fleet-turn-hook.mjs');
+    const { questions } = detailsOf('question', { tool_input: { questions: [{ question, options: [{ label: 'Yes' }] }] } });
+    await turn(h, 'prompt');
+    await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'question', questions }), '127.0.0.1');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(sent.at(-1).length > 12_000, true);
+    const shown = frames(socket).at(-1).questions[0].question;
+    assert.equal(shown.length, 4000);
+    for (const text of [sent.at(-1), shown]) assert.doesNotMatch(text, /sek/);
+  }
+  // More than a report may hold: a sentence instead of no question at all.
+  const { wholeQuestions } = require('../../common/agent-questions');
+  const [huge] = wholeQuestions([{ question: 'x'.repeat(300_000), options: [{ label: 'Yes' }] }]);
+  assert.match(huge.question, /too long/);
+  assert.equal(huge.options[0].label, 'Yes');
+});
+
+test('an open question dialog goes to the hub as its own state, with a one-line masked title (#361)', async () => {
   const calls = [];
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1',
     AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: 'sekrit-value-1234', AGENTHUB_RESUME: '1' },
@@ -292,8 +363,8 @@ test('an open question dialog goes to the hub as its own state, with a short mas
   await settle();
   const [opened, ...rest] = calls.splice(0);
   assert.equal(opened.open, true);
-  assert.equal(opened.title.length, 200);
-  assert.match(opened.title, /^Use \S+ or x+…$/);
+  // The hub shortens it.
+  assert.match(opened.title, /^Use \S+ or x{400}\?$/);
   assert.doesNotMatch(opened.title, /sekrit-value-1234/);
   assert.deepEqual(rest, [{ open: false }]);
 
@@ -369,7 +440,7 @@ test('a call is relayed with every value, or without the word that it is complet
   assert.ok(approvalOf({ tool_name: 'T', tool_input: { description: 'd'.repeat(1500) } }).more[0].value.length === 1500);
 
   for (const input of [{ command: 'x'.repeat(20_001) }, { command: 'ls', body: 'x'.repeat(20_000) }, Object.fromEntries(Array.from({ length: 70 }, (_, i) => ['k' + i, i]))]) {
-    const approval = approvalOf({ tool_name: 'T', tool_input: input });
+    const approval = normalizeApproval(approvalOf({ tool_name: 'T', tool_input: input }));
     assert.equal(approval.truncated, true);
     assert.equal(approval.complete, undefined);
     assert.ok(JSON.stringify(approval).length < 25_000);
@@ -385,6 +456,36 @@ test('a call is relayed with every value, or without the word that it is complet
 
 // Review of #837: the conversation cuts the raw input at 2,000 characters, so even short fields can
 // lie beyond what a viewer reads there.
+test('long approvals are shortened by the session agent, not by the hook', () => {
+  const { approvalOf, normalizeApproval } = require('../../common/agent-approvals');
+  const value = 'sekrit-value-1234';
+  const mask = text => text.split(value).join('[secret:RIG_TOKEN]');
+  const around = (limit, at) => 'x'.repeat(at) + value + 'y'.repeat(limit);
+  for (let back = 0; back <= value.length; back++) {
+    for (const input of [{ command: around(20_000, 20_000 - back) }, { command: 'ls', description: around(1000, 1000 - back) },
+      { command: 'ls', body: around(20_000, 20_000 - 2 - 4 - back) }, { command: 'ls', [around(200, 200 - back)]: 'v' }]) {
+      const shown = JSON.stringify(normalizeApproval(approvalOf({ tool_name: 'Bash', tool_input: input }), mask));
+      assert.doesNotMatch(shown, /sek/);
+      assert.ok(shown.length < 25_000);
+      // A description that is too long is also listed with the other values, whole.
+      assert.equal(/"complete":true/.test(shown), 'description' in input);
+    }
+  }
+  // More than one report may hold: the person still sees that there is a call, and that something is left out.
+  const huge = approvalOf({ tool_name: 'Write', tool_input: { file_path: '/a', content: 'x'.repeat(300_000) } });
+  assert.ok(JSON.stringify(huge).length < 200 * 1024);
+  assert.equal(huge.detail, '/a');
+  assert.match(huge.more[0].value, /too long/);
+  assert.deepEqual([huge.truncated, huge.complete], [true, undefined]);
+  const fields = Object.fromEntries(Array.from({ length: 64 }, (_, i) => ['字'.repeat(990) + i, '字'.repeat(1000)]));
+  for (const [input, detail] of [[fields, /too long/], [{ command: 'ls', ...fields }, /^ls$/]]) {
+    const many = approvalOf({ tool_name: 'T', tool_input: input });
+    assert.ok(Buffer.byteLength(JSON.stringify(many)) < 200 * 1024);
+    assert.deepEqual([many.tool, many.truncated, many.more, many.complete], ['T', true, undefined, undefined]);
+    assert.match(many.detail, detail);
+  }
+});
+
 test('a read-only viewer gets no approval details, whenever they join (#835)', async () => {
   const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token' }, { turnHooks: true });
   const join = options => { const socket = new FakeSocket(); h.runtime.webSocketServer.connect(socket, '/');
@@ -418,4 +519,43 @@ test('autonomous runs log permission retries without accepting interactive turns
     '[agent] Permission retry started after 5s (curl exit 28)', '[agent] Permission retry ended after 5s'
   ]);
   assert.equal((await turn(h, 'prompt')).status, 404);
+});
+
+test('only one single-select question can finish with one chat reply', async () => {
+  const calls = [];
+  const h = createHarness({ AGENTHUB_MODEL_LAUNCH: 'launch-a', AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/s1' },
+    { turnHooks: true }, { fetchResponse: (url, options) => {
+      if (url.endsWith('/notify')) calls.push([options.headers['X-Agent-Launch'], JSON.parse(options.body)]);
+    } });
+  const first = { question: 'Colour?', options: [{ label: 'Red' }, { label: 'Blue' }] };
+  for (const questions of [[first], [first, { question: 'Size?' }], [{ ...first, multiSelect: true }],
+    [{ ...first, multiple: true }], [{ question: 'Any notes?' }]]) {
+    await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'question', questions }), '127.0.0.1');
+    await turn(h, 'answered');
+  }
+  assert.deepEqual(calls.map(([, body]) => body.singleReply), [true, false, false, false, true]);
+  assert.deepEqual(calls.map(([launch, body]) => [launch, body.questionNumber]),
+    [1, 2, 3, 4, 5].map(number => ['launch-a', number]));
+});
+
+test('the request of a hook that is gone is taken back at the hub, and only that one (#1095)', async t => {
+  const { spawn } = require('node:child_process');
+  const calls = [];
+  const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'activity-token', AGENTHUB_MODE: 'autonomous' }, {}, { fetchResponse(url) {
+    if (url.includes('/expire')) { calls.push(url.split('/permission/')[1]); return { ok: calls.length > 1, status: calls.length > 1 ? 200 : 503 }; }
+  } });
+  const hooks = [spawn('sleep', ['60']), spawn('sleep', ['60'])];
+  t.after(() => hooks.forEach(hook => hook.kill('SIGKILL')));
+  await Promise.all(hooks.map(hook => new Promise(done => hook.once('spawn', done))));
+  const tell = async body => (await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'approval-request', ...body }), '127.0.0.1')).status;
+  assert.equal(await tell({ id: 'main', pid: hooks[0].pid }), 200);
+  assert.equal(await tell({ id: 'background', pid: hooks[1].pid }), 200);
+  assert.equal(await tell({ id: '../x', pid: hooks[1].pid }), 400);
+  const look = h.intervals.filter(i => i.ms === 2000).at(-1).callback;
+  await look();
+  assert.deepEqual(calls, []);
+  hooks[0].kill('SIGKILL');
+  await new Promise(done => hooks[0].once('exit', done));
+  for (let i = 0; i < 3; i++) await look();
+  assert.deepEqual(calls, Array(2).fill('main/expire?interrupted=true'));
 });

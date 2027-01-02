@@ -26,7 +26,7 @@ port **at runtime** and the session owner decides.
 4. Allowed requests become a pending entry on the standard **permission channel**
    (the same one tool permissions use). The owner sees an inline banner in the session
    view — "The agent asks to open network port 5432 (outgoing traffic, TCP)." with the
-   agent's reason — and can Allow / Allow (don't ask again) / Deny. Messenger prompts
+   agent's reason, prepared once like the texts of a decision request — and can Allow / Allow (don't ask again) / Deny. Messenger prompts
    (Slack, Telegram, Signal) work unchanged, because a port request is stored exactly
    like a tool-permission request.
 5. The agent polls the decision. On the first poll that sees an approval, the backend

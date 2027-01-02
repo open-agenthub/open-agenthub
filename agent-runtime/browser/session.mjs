@@ -6,9 +6,86 @@ import { SnapshotRefs, accessibilitySnapshot } from './snapshot.mjs';
 // leaves the WebSocket open with nobody behind it, and Playwright still reports it connected.
 const PROBE_TIMEOUT_MS = 5_000;
 
+// On a field that got a secret, so that a screenshot covers it. On the element rather than in this
+// process, which can start anew while the page stays.
+const SECRET_MARK = 'data-agenthub-secret';
+const FILL_TIMEOUT_MS = 10_000;
+// Editors that render on their own schedule show the text a moment later.
+const EDITOR_SETTLE_MS = 2_000;
+
+// Selects a text field and types into it in one step (docs/browser-reliability.md), with the same
+// selection, focus and events as Playwright's fill except beforeinput, which execCommand does not
+// send. Rich editors build on that event and keep fill, followed by a look at what they hold.
+// Returns the length the field kept when its maxlength cut the text.
+async function fillField(field, value) {
+  // What fill waits for; a read-only or disabled field runs into the same timeout.
+  const deadline = Date.now() + FILL_TIMEOUT_MS;
+  for (const state of ['visible', 'editable'])
+    await field.waitForElementState(state, { timeout: Math.max(1, deadline - Date.now()) });
+  const { outcome, shortenedTo } = await field.evaluate(typeInOneStep, value);
+  if (outcome === 'typed') return shortenedTo;
+  if (outcome === 'failed') throw new Error('browser_text_not_entered');
+  if (outcome === 'unconfirmed') throw new Error('browser_text_unconfirmed');
+  const before = outcome === 'editor'
+    ? await field.evaluateHandle(element => ({ text: element.textContent, html: element.innerHTML })) : undefined;
+  await field.fill(value, { timeout: FILL_TIMEOUT_MS });
+  if (before && !await field.evaluate(editorHolds, { value, before, patience: EDITOR_SETTLE_MS }).catch(() => false))
+    throw new Error('browser_text_unconfirmed');
+}
+
+// Runs in the page.
+function typeInOneStep(element, value) {
+  if (!element.isConnected) return { outcome: 'failed' };
+  if (element.isContentEditable) return { outcome: 'editor' };
+  const input = element.nodeName.toLowerCase() === 'input';
+  if (!input && element.nodeName.toLowerCase() !== 'textarea') return { outcome: 'other' };
+  if (input && !['text', 'email', 'number', 'password', 'search', 'tel', 'url'].includes(element.type)) return { outcome: 'other' };
+  if (input && element.type === 'number') {
+    value = value.trim();
+    // fill has the error for this.
+    if (isNaN(Number(value))) return { outcome: 'other' };
+  }
+  // Nothing to insert: fill presses Delete.
+  if (!value) return { outcome: 'other' };
+  const before = element.value;
+  if (input) element.select();
+  else element.setSelectionRange(0, before.length);
+  element.focus();
+  // A page can pass the focus on at once, also to another field of the same document.
+  if (element.getRootNode().activeElement !== element) return { outcome: 'failed' };
+  if (!document.execCommand('insertText', false, value)) return { outcome: 'failed' };
+  const after = element.value;
+  if (!after || (after === before && after !== value)) return { outcome: 'unconfirmed' };
+  const shortened = element.maxLength >= 0 && value.length > element.maxLength && after.length <= element.maxLength;
+  return { outcome: 'typed', shortenedTo: shortened ? after.length : undefined };
+}
+
+// Runs in the page. An editor may change case, quotes, line breaks and Markdown, so letters and digits
+// are compared, or all visible characters when the text has none. Anything else counts as unconfirmed.
+async function editorHolds(element, { value, before, patience }) {
+  const visible = text => text.normalize('NFKC').toLowerCase().replace(/[\s\p{Cf}\p{Variation_Selector}]/gu, '');
+  const words = text => visible(text).replace(/[^\p{L}\p{N}]/gu, '');
+  const reduce = words(value) ? words : visible;
+  const wanted = reduce(value);
+  const holds = () => {
+    if (!element.isConnected) return false;
+    const now = reduce(element.textContent);
+    if (now === wanted && reduce(before.text) === wanted && wanted) return true;
+    // Blank text shows in the markup only.
+    const changed = wanted ? element.textContent !== before.text : element.innerHTML !== before.html || now === '';
+    return changed && (wanted ? now.includes(wanted) : now === '');
+  };
+  for (const deadline = Date.now() + patience; !holds();) {
+    if (Date.now() > deadline) return false;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return true;
+}
+
 export class BrowserSession {
   constructor(backend, engine, connect = connectBrowser, probeTimeoutMs = PROBE_TIMEOUT_MS) {
     this.backend = backend;
+    this.readPage = backend.readPage ?? ((page, collect) => collect(text => text));
     this.probeTimeoutMs = probeTimeoutMs;
     this.engine = engine;
     this.connect = connect;
@@ -22,13 +99,13 @@ export class BrowserSession {
 
   // Concurrent tool calls share one connection attempt; two would leave the loser's connection
   // open and its page unwatched.
-  start() {
-    this.connecting ??= this.#start().finally(() => { this.connecting = null; });
+  start(connection) {
+    this.connecting ??= this.#start(connection).finally(() => { this.connecting = null; });
     return this.connecting;
   }
 
-  async #start() {
-    const connection = await this.backend.start();
+  async #start(connection) {
+    connection ??= await this.backend.start();
     // A replaced browser pod comes back on a new address. The old connection can still look
     // connected, so the endpoint decides, not isConnected().
     if (this.browser?.isConnected() && this.endpoint === connection.cdpEndpoint) return connection;
@@ -101,31 +178,62 @@ export class BrowserSession {
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('invalid_browser_url');
     const page = await this.#activePage();
     await page.goto(parsed.toString(), { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    return { url: page.url(), title: await page.title() };
+    return this.readPage(page, async mask => ({ url: mask(page.url(), true), title: mask(await page.title()) }));
   }
 
   async snapshot() {
-    return accessibilitySnapshot(await this.#activePage(), this.refs);
+    const page = await this.#activePage();
+    return this.readPage(page, mask => accessibilitySnapshot(page, this.refs, mask));
+  }
+
+  async downloadClick(ref, transferId) {
+    const locator = this.refs.resolve(ref);
+    const page = await this.#activePage();
+    return this.backend.downloads.start(page, transferId, () => locator.click({ timeout: 10_000, noWaitAfter: true }));
   }
 
   async click(ref) {
     const locator = this.refs.resolve(ref);
     const page = await this.#activePage();
     await locator.click({ timeout: 10_000 });
-    return { clicked: ref, url: page.url() };
+    return this.readPage(page, mask => ({ clicked: ref, url: mask(page.url(), true) }));
   }
 
   async type(ref, value, submit = false) {
     const locator = this.refs.resolve(ref);
     await this.#activePage();
-    await locator.fill(value, { timeout: 10_000 });
+    const shortenedTo = await fillField(locator, value);
     if (submit) await locator.press('Enter');
-    return { typed: ref, submitted: submit };
+    return { typed: ref, submitted: submit, ...(shortenedTo !== undefined && {
+      shortenedTo, note: `The field takes only ${shortenedTo} characters, so the text was cut.`
+    }) };
+  }
+
+  // The hub types it (docs/design/browser-secrets.md): this side names the field and never has the value.
+  async focusField(ref) {
+    const field = this.refs.resolve(ref);
+    await this.#activePage();
+    const deadline = Date.now() + FILL_TIMEOUT_MS;
+    for (const state of ['visible', 'editable'])
+      await field.waitForElementState(state, { timeout: Math.max(1, deadline - Date.now()) });
+    if (!await field.evaluate(element => { element.focus(); return element.getRootNode().activeElement === element; }))
+      throw new Error('browser_field_unclear');
+    // Before it is typed: also an unclear outcome can have left the value in the field.
+    await field.evaluate((element, mark) => element.setAttribute(mark, ''), SECRET_MARK);
+    return { focused: true };
+  }
+
+  async submitField(ref) {
+    await this.refs.resolve(ref).press('Enter');
+    return { submitted: true };
   }
 
   async screenshot(format = 'png', fullPage = false) {
-    const data = await (await this.#activePage()).screenshot({
-      type: format, fullPage, timeout: 20_000
+    const page = await this.#activePage();
+    const data = await page.screenshot({
+      type: format, fullPage, timeout: 20_000,
+      // Many sites have a button that shows the password.
+      mask: page.frames().map(frame => frame.locator(`[${SECRET_MARK}]`)), maskColor: '#808080'
     });
     return { data: data.toString('base64'), mimeType: `image/${format === 'jpeg' ? 'jpeg' : 'png'}` };
   }
@@ -152,9 +260,9 @@ export class BrowserSession {
       this.refs.advanceRevision();
     }
     const pages = this.context.pages();
-    return Promise.all(pages.map(async (page, tabIndex) => ({
-      index: tabIndex, active: page === this.page, title: await page.title(), url: page.url()
-    })));
+    return Promise.all(pages.map((page, tabIndex) => this.readPage(page, async mask => ({
+      index: tabIndex, active: page === this.page, title: mask(await page.title()), url: mask(page.url(), true)
+    }))));
   }
 
   async #activePage() {

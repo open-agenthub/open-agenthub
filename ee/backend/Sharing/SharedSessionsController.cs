@@ -14,7 +14,7 @@ namespace AgentHub.Api.Ee.Sharing;
 [ApiController]
 [AllowAnonymous]
 [Route("api/shared/{token}")]
-public sealed class SharedSessionsController(ISessionAccessService access, IBrowserService? browsers = null) : ControllerBase
+public sealed class SharedSessionsController(ISessionAccessService access, IBrowserService? browsers = null, Permissions.PermissionStore? permissions = null) : ControllerBase
 {
     [HttpGet("session")]
     public async Task<ActionResult<SharedSessionInfo>> GetSession(
@@ -26,7 +26,7 @@ public sealed class SharedSessionsController(ISessionAccessService access, IBrow
         var browser = browsers is null
             ? BrowserSummary.Stopped
             : await browsers.GetSummaryAsync(resolved.Session.Id, ct);
-        return Ok(SharedSessionSanitizer.Sanitize(resolved, browser));
+        return Ok(await SharedSessionSanitizer.Sanitize(resolved, browser).WithApprovalAsync(permissions, ct));
     }
 
     [HttpGet("transcript")]

@@ -4,6 +4,8 @@ import {
   browserUrl, copyBrowserClipboard, copySharedBrowserClipboard, pasteBrowserClipboard,
   pasteSharedBrowserClipboard, resizeBrowserViewport, sharedBrowserUrl
 } from '../api.js'
+import DownloadButton from './DownloadButton.vue'
+import { useDownloads } from '../lib/browser-downloads.js'
 import BrowserDialog from './BrowserDialog.vue'
 import { openBrowserPopout } from '../lib/browser-popout.js'
 import { attachBrowserClipboard } from '../lib/browser-clipboard.js'
@@ -20,6 +22,15 @@ const props = defineProps({
   covers: { type: Boolean, default: false }
 })
 const emit = defineEmits(['popout-change', 'stop', 'cover'])
+const downloads = useDownloads()
+const canSave = computed(() => downloads && props.canWrite && !props.sharedToken && !poppedOut.value
+  && phase.value === 'Running' && connectionState.value === 'connected')
+watch(() => downloads?.error.value, message => { if (message) showClipboardNotice(message) })
+watch(() => downloads?.items.value[0]?.createdAt, () => {
+  const row = downloads?.items.value[0]
+  if (row?.state === 'missed' && Date.now() - Date.parse(row.createdAt) < 10000 && props.canWrite)
+    showClipboardNotice('This download was not saved. Press Save next download first.')
+})
 const host = ref(null)
 const poppedOut = ref(false)
 let popout
@@ -194,11 +205,12 @@ async function connect() {
       connectionState.value = 'connected'
       queueViewportResize()
     })
-    connection.addEventListener('disconnect', event => {
+    connection.addEventListener('disconnect', () => {
       if (rfb !== connection) return
       rfb = undefined
-      if (event?.detail?.clean) connectionState.value = 'waiting'
-      else scheduleReconnect(currentGeneration)
+      // A replica can close the socket cleanly during an update. Local closes
+      // already clear rfb, so only a remote close reaches this point.
+      scheduleReconnect(currentGeneration)
     })
     connection.addEventListener('securityfailure', () => {
       if (rfb === connection) connectionState.value = 'failed'
@@ -269,13 +281,14 @@ onBeforeUnmount(() => {
   <section data-browser-pane class="browser-pane" :class="[`is-${phase.toLowerCase()}`, { standalone }]" :aria-label="statusLabel">
     <div v-if="!standalone" class="browser-strip">
       <!-- Nobody holds the browser alone: there is no lock, so the bar does not claim one (#783). -->
-      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared with the agent' : 'The agent’s browser' }}</span></span>
+      <span class="browser-mark"><span class="long">{{ canWrite ? 'You and the agent share this browser' : 'You watch the agent’s browser' }}</span><span class="short">{{ canWrite ? 'Shared' : 'The agent’s browser' }}<span v-if="canWrite" class="with-agent"> with the agent</span></span></span>
       <span v-if="clipboardNotice" class="browser-state is-notice" role="status">{{ clipboardNotice }}</span>
       <span v-else-if="connectionState !== 'connected' || phase !== 'Running'" class="browser-state">{{ statusLabel }}</span>
       <span class="strip-gap"></span>
       <button v-if="canWrite && working && !standalone && !poppedOut" type="button" data-browser-stop aria-label="Stop the agent" title="Stop the agent — ends its current turn" @click="emit('stop')">Stop<span class="long">&nbsp;the agent</span></button>
       <button v-if="!standalone && !poppedOut" type="button" class="cover" data-browser-cover @click="emit('cover', !covers)">{{ covers ? 'Show chat' : 'Full screen' }}</button>
       <button v-if="!standalone && !poppedOut" type="button" class="pop-out" @click="popOut()">Pop out</button>
+      <DownloadButton v-if="canSave" />
     </div>
     <span v-if="standalone && clipboardNotice" class="browser-notice" role="status">{{ clipboardNotice }}</span>
     <div v-show="!poppedOut" ref="host" class="browser-canvas" data-browser-canvas @keydown.capture="keypad"></div>
@@ -286,9 +299,10 @@ onBeforeUnmount(() => {
       <button type="button" @click="bringBack">Bring back</button>
     </div>
     <div v-else-if="phase !== 'Running' || connectionState !== 'connected'" class="browser-overlay" aria-live="polite">
-      <span class="orbit" aria-hidden="true"></span>
+      <span v-if="connectionState !== 'reconnecting'" class="orbit" aria-hidden="true"></span>
       <strong>{{ statusLabel }}</strong>
-      <small v-if="phase === 'Pending'">The agent requested a browser. It appears here automatically.</small>
+      <small v-if="phase === 'Running' && connectionState === 'reconnecting'">The browser connection closed. We’ll retry automatically.</small>
+      <small v-else-if="phase === 'Pending'">The agent requested a browser. It appears here automatically.</small>
     </div>
   </section>
 </template>
@@ -296,7 +310,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .browser-pane { --frame: var(--accent); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; box-sizing: border-box; overflow: hidden; border: 4px solid var(--frame); border-top: 0; border-radius: 18px; background: var(--frame); }
 .browser-strip { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 6px 0 12px; color: var(--on-accent); font-size: 15px; }
-.browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--bg); color: var(--text); font-size: 14px; font-weight: 600; }
+.browser-strip button { flex: none; min-height: 36px; padding: 0 14px; border-radius: 10px; font-size: 14px; font-weight: 600; }
+.browser-strip button:not(.save-download) { border: 0; background: var(--bg); color: var(--text); }
 .browser-mark { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .strip-gap { flex: 1; }
 .short, .browser-strip .cover { display: none; }
@@ -314,7 +329,23 @@ onBeforeUnmount(() => {
   .browser-strip .pop-out { display: none; }
   .browser-pane { border-radius: 0; }
 }
-@media (pointer: coarse) { .browser-strip button { min-height: 44px; } }
+@container (max-width: 640px) {
+  .browser-strip:has(.save-download) .browser-mark { font-size: 14px; }
+  .browser-strip:has(.save-download) button { padding-inline: 8px; }
+  .browser-strip .browser-state.is-notice { white-space: normal; }
+}
+@container (max-width: 820px) {
+  .browser-strip:has(.save-download) .browser-mark .long { display: none; }
+  .browser-strip:has(.save-download) .browser-mark .short { display: inline; }
+}
+@container (max-width: 530px) {
+  .browser-strip:has(.save-download[aria-pressed=true]) { gap: 0 4px; padding-left: 6px; }
+  .browser-strip:has(.save-download[aria-pressed=true]) .with-agent { display: none; }
+}
+@container (max-width: 370px) {
+  .browser-strip:has(.save-download) .with-agent { display: none; }
+}
+@media (pointer: coarse), (max-width: 760px) { .browser-strip button { min-height: 44px; } }
 .browser-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-state.is-notice { font-weight: 600; }
 .browser-canvas { flex: 1; min-height: 0; overflow: hidden; border-radius: 13px; background: var(--pane-canvas); }

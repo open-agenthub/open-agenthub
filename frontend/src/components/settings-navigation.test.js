@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { readFileSync } from 'node:fs'
 import SettingsView from './SettingsView.vue'
 
 const mocks = vi.hoisted(() => ({
@@ -27,6 +28,22 @@ const paneOf = (wrapper) => wrapper.get('[data-pane]').attributes('data-pane')
 
 describe('settings tab navigation', () => {
   beforeEach(() => { mocks.config.gitEnabled = false })
+
+  it('insets a settings page even when the component supplies no padding', () => {
+    const style = document.createElement('style')
+    style.textContent = readFileSync('src/style.css', 'utf8')
+    document.head.append(style)
+    const wrapper = mountView({ initialTab: 'connections' })
+    document.body.append(wrapper.element)
+    try {
+      const pane = getComputedStyle(wrapper.get('[data-pane]').element)
+      expect([pane.paddingLeft, pane.paddingRight, pane.paddingTop]).toEqual(['24px', '24px', '26px'])
+    } finally {
+      wrapper.element.remove()
+      wrapper.unmount()
+      style.remove()
+    }
+  })
 
   it('shows the tab given by initialTab', () => {
     expect(paneOf(mountView({ initialTab: 'mcp' }))).toBe('mcp')

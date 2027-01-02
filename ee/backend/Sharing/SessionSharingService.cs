@@ -110,8 +110,11 @@ public sealed class SessionSharingService(
             // The query already excludes the recipient's own sessions, so this is the recipient
             // half of exactly the decision SessionAccessService makes for a single session.
             if (SessionAccessRules.ForRecipient(access.Session, access.Grants) is { } result)
-                resolved.Add(SharedSessionSanitizer.Sanitize(result) with
+                resolved.Add(SharedSessionSanitizer.Sanitize(result).WithDeadline(access.Session) with
                 {
+                    SendMessages = SessionAccessRules.CanWriteTerminal(result.Level) ? access.Messages != SharedMessages.None : null,
+                    Messages = SessionAccessRules.CanWriteTerminal(result.Level) ? access.Messages : null,
+                    ProjectMessages = access.ProjectMessages && SessionAccessRules.CanWriteTerminal(result.Level),
                     ProjectId = access.ProjectId,
                     ProjectName = access.ProjectName,
                     AuthMode = access.Session.AuthMode,

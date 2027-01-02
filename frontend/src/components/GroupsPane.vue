@@ -72,7 +72,7 @@ async function togglePublishing(e) {
 
 <style scoped>
 .embed { flex: 1; overflow-y: auto; }
-.embed-inner { max-width: 640px; padding: 26px 30px; }
+.embed-inner { max-width: 640px; }
 .pane-head { font-size: 22px; margin: 0 0 16px; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 14px; }
 .card-head h4 { margin: 0 0 6px; font-size: 15px; }

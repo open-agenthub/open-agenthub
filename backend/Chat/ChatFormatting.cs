@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 
 namespace AgentHub.Api.Chat;
 
@@ -41,9 +42,9 @@ public static class ChatFormatting
         return (count == 1 ? match : default, count);
     }
 
-    public static string SessionLabel(string sessionId, string? title)
+    public static string SessionLabel(string sessionId, ChatTitle title)
     {
-        var singleLine = new string((title ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        var singleLine = new string((title.Text ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray());
         var name = string.Join(" ", singleLine.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
         if (name.Length == 0) return $"#{Tag(sessionId)}";
         if (name.Length > 80)
@@ -80,7 +81,7 @@ public static class ChatFormatting
     /// Answer to a message aimed at a deleted session. Without it the reply was either dropped
     /// with a generic "no active session" or, before #365, typed at a session that no longer exists.
     /// </summary>
-    public static string DeletedSessionAnswer(string sessionId, string? title, bool topic, string commandPrefix)
+    public static string DeletedSessionAnswer(string sessionId, ChatTitle title, bool topic, string commandPrefix)
         => (topic
             ? $"🗑 {SessionLabel(sessionId, title)} was deleted. This topic stays as its history."
             : $"🗑 The active session {SessionLabel(sessionId, title)} was deleted.")
@@ -91,13 +92,13 @@ public static class ChatFormatting
     /// No fallback to another session: the user picked this one on purpose, and typing their
     /// message into whichever session spoke last is exactly what the pin is there to prevent.
     /// </summary>
-    public static string PinnedSessionGoneAnswer(string sessionId, string? title, string commandPrefix)
+    public static string PinnedSessionGoneAnswer(string sessionId, ChatTitle title, string commandPrefix)
         => $"🗑 The session you selected with {commandPrefix}use, {SessionLabel(sessionId, title)}, was deleted."
            + $" {commandPrefix}sessions lists the remaining ones, {commandPrefix}use <tag> picks one,"
            + $" {commandPrefix}unpin follows the newest session again.";
 
     /// <summary>Confirmation of /use: says that the choice now holds, and how to undo it.</summary>
-    public static string PinnedAnswer(string sessionId, string? title, string commandPrefix)
+    public static string PinnedAnswer(string sessionId, ChatTitle title, string commandPrefix)
         => $"✅ Plain replies now go to {SessionLabel(sessionId, title)} until you choose another."
            + $" Other sessions' messages no longer change this; {commandPrefix}unpin follows the newest session again.";
 
@@ -109,16 +110,16 @@ public static class ChatFormatting
             ? "✅ Plain replies follow the newest session again: the next session to send a message becomes the active one."
             : "Plain replies already follow the newest session.";
 
-    public static string Header(string sessionId, string? title) => $"🤖 {SessionLabel(sessionId, title)}";
+    public static string Header(string sessionId, ChatTitle title) => $"🤖 {SessionLabel(sessionId, title)}";
 
     // Repeat the origin after splitting: a forwarded continuation must stand on its own.
-    public static IReadOnlyList<string> SessionMessages(string sessionId, string? title, string text, int maxLen = 4000)
+    public static IReadOnlyList<string> SessionMessages(string sessionId, ChatTitle title, string text, int maxLen = 4000)
     {
         var header = Header(sessionId, title) + "\n";
         return Split(text, maxLen - header.Length).Select(chunk => header + chunk).ToList();
     }
 
-    public static IReadOnlyList<string> BuildAnswerMessages(string sessionId, string? title, string message)
+    public static IReadOnlyList<string> BuildAnswerMessages(string sessionId, ChatTitle title, string message)
     {
         var header = Header(sessionId, title) + "\n";
         // Reserve room for continuation counters before splitting the content, so a long
@@ -188,11 +189,12 @@ public static class ChatFormatting
 
     /// <summary>
     /// Derives a session title from a /new prompt: its first line, trimmed to ~48 chars
-    /// at a word boundary. Falls back to a generic title for an all-whitespace prompt.
+    /// at a word boundary. Falls back to a generic title for an all-whitespace prompt. Takes the prepared
+    /// prompt, as a chat may show it.
     /// </summary>
-    public static string TitleFromPrompt(string prompt)
+    public static string TitleFromPrompt(ChatTitle prompt)
     {
-        var line = prompt.Trim().Split('\n')[0].Trim();
+        var line = (prompt.Text ?? "").Trim().Split('\n')[0].Trim();
         if (line.Length == 0) return "Chat session";
         if (line.Length <= 48) return line;
         var cut = line.LastIndexOf(' ', 47);
@@ -248,6 +250,84 @@ public static class ChatFormatting
         }).ToList();
     }
 
+    /// <summary>Below the shortest part any chat sends at once, headers included, so that both answers stay in one message.</summary>
+    public const int MaxJoinedAnswers = 3400;
+    /// <summary>The longest text of an agent that goes to the chats; they split it into parts.</summary>
+    public const int MaxAnswer = 12_000;
+    private const string Shortened = "… (full answer in the session)";
+
+    /// <summary>Shortens a long answer.</summary>
+    public static string ShortenAnswer(string text, int max = MaxAnswer)
+    {
+        if (text.Length <= max) return text;
+        var cut = Math.Max(0, max - Shortened.Length - 1);
+        if (cut > 0 && char.IsHighSurrogate(text[cut - 1])) cut--;
+        return (text[..cut].TrimEnd() + " " + Shortened).TrimStart();
+    }
+
+    /// <summary>
+    /// Two answers as one text, the earlier first (#1090). Only the earlier one is shortened: the later is what the
+    /// person has not seen yet, and a chat that refuses a second part must not be the reason it is missing. A later
+    /// answer that fills the message on its own leaves only the hint of the earlier.
+    /// </summary>
+    public static string WithEarlier(string earlier, string later)
+    {
+        earlier = earlier.Trim();
+        later = later.Trim();
+        var room = MaxJoinedAnswers - later.Length - 2;
+        // A few words say less than the hint alone.
+        if (earlier.Length > room) earlier = ShortenAnswer(earlier, room < 110 ? 0 : room);
+        return earlier + "\n\n" + later;
+    }
+
+    /// <summary>The last message of a delivery that was stopped between its parts (docs/chat-relay.md).</summary>
+    public const string PartMissing = "A part of this answer may be missing. Full answer in the session.";
+
+    /// <summary>
+    /// Sends the parts of an answer one after the other. <paramref name="allowed"/> is asked before every part after the
+    /// first: the chat may have been unlinked or the session deleted meanwhile. <paramref name="send"/> is false when a
+    /// part did not arrive. The rest is then not sent, and the chat is told if it can still be reached: also when the
+    /// hub shuts down in between.
+    /// </summary>
+    /// <returns>Whether every part arrived.</returns>
+    public static Task<bool> SendPartsAsync(IReadOnlyList<string> parts, Func<CancellationToken, Task<bool>> allowed,
+        Func<int, string, CancellationToken, Task<bool>> send, CancellationToken ct, int paceMs = 1100) =>
+        SendPartsAsync(parts, allowed, (i, text, _, token) => send(i, text, token), ct, paceMs);
+
+    /// <summary>The third argument distinguishes the fallback from an actual part with the same text.</summary>
+    public static async Task<bool> SendPartsAsync(IReadOnlyList<string> parts, Func<CancellationToken, Task<bool>> allowed,
+        Func<int, string, bool, CancellationToken, Task<bool>> send, CancellationToken ct, int paceMs = 1100)
+    {
+        for (var i = 0; i < parts.Count; i++)
+        {
+            var sent = false;
+            try
+            {
+                if (i > 0)
+                {
+                    await Task.Delay(paceMs, ct); // The chats tolerate about one message per second.
+                    if (!await allowed(ct)) return false;
+                }
+                sent = await send(i, parts[i], false, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            if (sent) continue;
+            if (i == 0) return false;
+            using var last = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            if (await allowed(last.Token)) await send(i, PartMissing, true, last.Token);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Answers a reply that was not typed because of a dialog (docs/chat-relay.md).</summary>
+    public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent — " + takes switch
+    {
+        AgentDialogOpenException.Reply.Number => "reply with the number or exact text of one option, or open the session",
+        AgentDialogOpenException.Reply.Unknown => "open the session to check what the agent is waiting for",
+        _ => "answer this dialog in the session"
+    } + (link is null ? "." : $": {link}");
+
     /// <summary>
     /// How a session's agent is named in chat text. Null (session gone) reads as "The agent":
     /// the relays serve every runtime, and naming one provider for all of them was wrong for
@@ -268,4 +348,4 @@ public static class ChatFormatting
 }
 
 /// <summary>One line of the /sessions answer.</summary>
-public sealed record ChatSessionRow(string SessionId, string? Title, string Phase, DateTime LastActivityAt, bool Active);
+public sealed record ChatSessionRow(string SessionId, ChatTitle Title, string Phase, DateTime LastActivityAt, bool Active);

@@ -14,6 +14,28 @@ public sealed record Dictation(Uri Endpoint, string Model, string? Key)
             : bool.TryParse(config["Dictation:BrowserSpeechRecognition"], out var enabled) && enabled
                 ? "browser" : "off";
 
+    /// <summary>
+    /// Where speech is recognised, tried in this order: "browser" and "hub". <c>Dictation:Order</c> is
+    /// opt-in, because with both configured and no order only the hub is used, and audio must not
+    /// start to reach a browser vendor through an update. Throws for an order that cannot work or
+    /// that would lead from the operator's service to the vendor; Program.cs asks at start.
+    /// </summary>
+    public static IReadOnlyList<string> Sources(IConfiguration config)
+    {
+        var order = config["Dictation:Order"];
+        if (string.IsNullOrWhiteSpace(order)) return Mode(config) is var mode and not "off" ? [mode] : [];
+        var names = order.Split(',', StringSplitOptions.TrimEntries).Select(name => name.ToLowerInvariant()).ToArray();
+        if (names.FirstOrDefault(name => name is not ("browser" or "server")) is { } unknown)
+            throw new InvalidOperationException($"Dictation:Order has \"{unknown}\"; known are browser and server.");
+        if (names.Distinct().Count() != names.Length)
+            throw new InvalidOperationException("Dictation:Order names a source twice.");
+        if (names is ["server", "browser"])
+            throw new InvalidOperationException("Dictation:Order must not put browser after server: audio meant for your service would go to the browser vendor when the service fails.");
+        if (names.Contains("server") && From(config) is null)
+            throw new InvalidOperationException("Dictation:Order names server, but Dictation:Endpoint and Dictation:Model do not describe a usable one.");
+        return names.Select(name => name == "server" ? "hub" : name).ToArray();
+    }
+
     public static Dictation? From(IConfiguration config) =>
         Uri.TryCreate(config["Dictation:Endpoint"], UriKind.Absolute, out var url)
         && url.Scheme is "http" or "https" && url.UserInfo == "" && url.Fragment == ""
@@ -30,7 +52,7 @@ public sealed record Dictation(Uri Endpoint, string Model, string? Key)
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
         {
             AllowAutoRedirect = false, UseCookies = false
-        }).RemoveAllLoggers();
+        });
     }
 }
 
@@ -44,7 +66,7 @@ public sealed class DictationController(IConfiguration config, IHttpClientFactor
     [HttpPost, RequestSizeLimit(Limit)]
     public async Task<IActionResult> Transcribe([FromQuery] string? language, CancellationToken ct)
     {
-        if (Dictation.From(config) is not { } target) return NotFound();
+        if (!Dictation.Sources(config).Contains("hub") || Dictation.From(config) is not { } target) return NotFound();
         if (Request.ContentLength is not (> 0 and <= Limit)) return BadRequest();
         if (language is not { Length: 2 } || !language.All(char.IsAsciiLetterLower)) return BadRequest();
         var type = Request.ContentType?.Split(';')[0];

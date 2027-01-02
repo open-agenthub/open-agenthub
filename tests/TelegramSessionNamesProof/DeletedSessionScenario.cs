@@ -140,7 +140,7 @@ public static class DeletedSessionScenario
             var tg = new TelegramClient(factory, opts, NullLogger<TelegramClient>.Instance);
             var conversations = new TelegramConversationFactory(tg, bindings, users, cfg, NullLogger<TelegramConversationFactory>.Instance);
             var indicator = new WorkingIndicator(TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
-            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance);
+            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance, new ChatTitles(() => sessions));
             var update = new TelegramUpdateService(opts, tg, bindings, codes, users, permissions, sessions, conversations,
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator,
                 new AgentPodRequests(new HttpClient(), new LocalPod()), cfg, NullLogger<TelegramUpdateService>.Instance);

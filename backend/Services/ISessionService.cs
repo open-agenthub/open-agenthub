@@ -1,4 +1,5 @@
 using AgentHub.Api.Models;
+using AgentHub.Api.Persistence;
 
 namespace AgentHub.Api.Services;
 
@@ -77,8 +78,8 @@ public interface ISessionService
     /// Throws <see cref="RoutineMcpPendingException"/> when one could not be written.</summary>
     Task SyncRoutineMcpAsync(string owner, IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => Task.CompletedTask;
     /// <summary>The same for every routine, whoever owns it, that has this library MCP server, after the entry was
-    /// changed, deleted or shared with fewer people.</summary>
-    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default) => Task.CompletedTask;
+    /// changed, deleted or shared with fewer people. Only ordinary edits can skip unrelated pending repairs.</summary>
+    Task SyncMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = true) => Task.CompletedTask;
     /// <summary>The request of a session another one starts, held to the MCP servers <paramref name="parent"/> has
     /// (docs/project-mcp-servers.md, "Child sessions"). Naming another library server is refused with
     /// <see cref="CredentialScopeException.McpServerNotAllowed"/>.</summary>
@@ -93,6 +94,26 @@ public interface ISessionService
     /// hook sends on to the chat relays. Default unchanged, for test doubles without secrets.</summary>
     Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
         => Task.FromResult(text);
+    Task<bool> HasBrowserGrantAsync(Persistence.SessionRecord session, string name, CancellationToken ct)
+        => throw new NotSupportedException();
+    Task<bool> RememberBrowserUseAsync(Persistence.SessionRecord session, string secretId)
+        => throw new NotSupportedException();
+    Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(Persistence.SessionRecord session, CancellationToken ct)
+        => throw new NotSupportedException();
+    /// <summary>The secret of that name the session may have typed into its browser, with its value for the browser
+    /// pod alone. Null when it has none, or one that is delivered another way.</summary>
+    Task<BrowserSecret?> BrowserSecretAsync(Persistence.SessionRecord session, string name, CancellationToken ct = default)
+        => Task.FromResult<BrowserSecret?>(null);
+    /// <summary>The same with everything the owner stored, whichever session holds it: for texts about several
+    /// sessions, or about deleted ones. Kept for a short time.</summary>
+    Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => Task.FromResult<Func<string, string>>(text => text);
+    /// <summary>The same for several texts of one session, which share one look at its copies.</summary>
+    async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
+    {
+        var masked = new List<string>(texts.Count);
+        foreach (var text in texts) masked.Add(await MaskSessionSecretsAsync(sessionId, text, ct));
+        return masked;
+    }
     /// <summary>What the session receives right now, grants included — the ceiling a spawned child
     /// is held to. Default: the selection alone, for test doubles without grants.</summary>
     Task<IReadOnlyList<string>> SessionSecretIdsAsync(string owner, Persistence.SessionRecord session,
@@ -148,6 +169,16 @@ public interface ISessionService
     Task<ProviderAccountInfo?> UpdateProviderAccountAsync(string owner, AgentKind agent, string id,
         UpdateProviderAccountRequest req, CancellationToken ct = default) => throw new NotSupportedException();
 
+    /// <summary>Stores a Claude setup token: as a new account, or with <paramref name="id"/> in place of the token of that
+    /// one, whose running sessions then restart on it. Throws <see cref="ArgumentException"/> for what is no setup token
+    /// and <see cref="KeyNotFoundException"/> for an unknown account.</summary>
+    Task<StoredSetupToken> StoreSetupTokenAsync(string owner, string? id, StoreSetupTokenRequest req, CancellationToken ct = default)
+        => throw new NotSupportedException();
+
+    /// <summary>A session's setup token was refused. Returns the account's name the first time, else null.</summary>
+    Task<string?> MarkSetupTokenRefusedAsync(SessionRecord session, string fingerprint, CancellationToken ct = default)
+        => Task.FromResult<string?>(null);
+
     /// <summary>Forgets one account. Idempotent, like <see cref="DeleteProviderCredentialsAsync"/>.</summary>
     Task DeleteProviderAccountAsync(string owner, AgentKind agent, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
@@ -187,6 +218,18 @@ public interface ISessionService
         CancellationToken ct = default) => throw new NotSupportedException();
 
     Task<SessionInfo> CreateSessionAsync(string owner, CreateSessionRequest req, CancellationToken ct = default);
+    /// <summary>The same for a sender that may have to ask again because it got no answer: one key, one session
+    /// (docs/session-creation.md). Goes on when the sender's connection ends after the session was stored.</summary>
+    Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default) =>
+        CreateSessionAsync(owner, req, ct);
+    /// <summary>The session of a creation request, or null when none is stored for it.</summary>
+    Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) => Task.FromResult<SessionInfo?>(null);
+    /// <summary>Of these sessions, the routines whose schedule the cluster does not have, or did not answer about.</summary>
+    Task<IReadOnlyDictionary<string, ScheduleCheck>> CheckSchedulesAsync(IReadOnlyCollection<string> ids, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyDictionary<string, ScheduleCheck>>(new Dictionary<string, ScheduleCheck>());
+    Task<SessionInfo> CreateScheduleAgainAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();
+    /// <summary>The same, and gives a routine whose schedule was never confirmed its schedule.</summary>
+    Task<SessionInfo?> CompleteCreatedAsync(string owner, Guid key, CancellationToken ct = default) => FindCreatedAsync(owner, key, ct);
     Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default);
     Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
         => throw new NotSupportedException();
@@ -221,9 +264,9 @@ public interface ISessionService
     Task<SessionInfo> ConvertSessionAsync(string owner, string id, ConvertSessionRequest req,
         CancellationToken ct = default) => throw new NotSupportedException();
     /// <summary>The same for a caller that already holds the session's <see cref="ISessionExpiryLock"/> and passes it as
-    /// <paramref name="held"/>. The lock cannot be taken twice, not even by its holder, so the ordinary conversion
+    /// <paramref name="held"/>, which is checked. The lock cannot be taken twice, not even by its holder, so the ordinary conversion
     /// would refuse such a caller every time.</summary>
-    Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+    Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, SessionLease held,
         CancellationToken ct = default) => ConvertSessionAsync(owner, id, req, ct);
     /// <summary>Partial update of session settings; non-title changes apply on the next resume.</summary>
     Task<SessionInfo> UpdateSessionAsync(string owner, string id, UpdateSessionRequest req, CancellationToken ct = default);

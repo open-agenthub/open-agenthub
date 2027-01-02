@@ -8,14 +8,6 @@ if [ -f /opt/agenthub/session-agent/common/entrypoint-common.sh ]; then
 fi
 source "$COMMON_ENTRYPOINT"
 
-# The image cannot pin the CLI (the installer only ever serves latest), so the version
-# that actually shipped is recorded at build time — surface it for anyone asking what
-# this session is running.
-if [ -z "${CURSOR_AGENT_VERSION:-}" ] && [ -f /usr/local/share/cursor-agent/INSTALLED_VERSION ]; then
-  CURSOR_AGENT_VERSION="$(cat /usr/local/share/cursor-agent/INSTALLED_VERSION)"
-  export CURSOR_AGENT_VERSION
-fi
-
 # CURSOR_CONFIG_DIR holds cli-config.json + mcp.json (official docs).
 export CURSOR_CONFIG_DIR="${CURSOR_CONFIG_DIR:-$HOME/.cursor}"
 mkdir -p "$CURSOR_CONFIG_DIR"
@@ -23,6 +15,8 @@ chmod 700 "$CURSOR_CONFIG_DIR"
 # Copies of mcp.json from an archive written before #446 would hold the MCP servers' literal header
 # values; mcp.json itself is rewritten below.
 rm -f "$CURSOR_CONFIG_DIR"/mcp.json?*
+# The CLI adds the lists in this file to those of cli-config.json, which is written below from the session's own.
+rm -f "$CURSOR_CONFIG_DIR/permissions.json"
 umask 077
 
 # File-store auth path discovered from Cursor Agent CLI 2026.07.23-e383d2b:
@@ -56,8 +50,8 @@ node "$RUNTIME/cursor/hooks-config.js" > "$CURSOR_CONFIG_DIR/hooks.json"
 chmod 600 "$CURSOR_CONFIG_DIR/hooks.json"
 
 # Always omit runtime-owned server names from user MCP so they cannot be spoofed.
-if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
-  node "$RUNTIME/cursor/mcp-config.js" /secrets/mcp/mcp.json agenthub_browser agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
+if [ -n "${AGENTHUB_USER_MCP:-}" ]; then
+  node "$RUNTIME/cursor/mcp-config.js" "$AGENTHUB_USER_MCP" agenthub_browser agenthub_sessions agenthub_files agenthub_network > "$CURSOR_CONFIG_DIR/mcp.json"
   chmod 600 "$CURSOR_CONFIG_DIR/mcp.json"
 else
   # A restored configuration must also be replaced when every server is omitted.
@@ -99,6 +93,7 @@ process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.
     AGENTHUB_CURSOR_AUTH_EXPECT_CREATE="$AUTH_EXPECT_CREATE" \
       AGENTHUB_CURSOR_AUTH_BASELINE_SHA256="$AUTH_BASELINE_SHA256" \
       node "$RUNTIME/cursor/auth-watcher.js" &
+    echo "$!" > /tmp/agenthub-auth-watcher.pid
   fi
   # Interactive subscription login runs in the session PTY via driver (not here).
   if [ ! -f "$CURSOR_AUTH_FILE" ] && [ "${AGENTHUB_MODE:-interactive}" = "interactive" ]; then

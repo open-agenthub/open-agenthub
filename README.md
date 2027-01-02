@@ -277,11 +277,11 @@ redeploy.
 
 Each backend replica shares one Postgres pool across all of its stores, plus a small second
 pool for held advisory locks. A replica holds about 3 connections after startup and about 20
-under load. The ceiling is `backend.database.maxPoolSize + backend.database.lockPoolSize + 3`,
-which is 32 with the defaults (20 and 9). Size the database's `max_connections` for
+under load. The ceiling is `backend.database.maxPoolSize + backend.database.lockPoolSize + 4`,
+which is 32 with the defaults (20 and 8). Size the database's `max_connections` for
 `backend.replicas` times that, plus one surge pod during a rolling update and any other clients:
-96 for the default two replicas. `lockPoolSize` is also how many integrated browsers one replica
-can start at the same moment.
+96 for the default two replicas during an update. Browser locks share one dedicated connection
+per replica. Include reserved connections when sizing the database.
 [docs/postgres-connections.md](docs/postgres-connections.md) has the measurements.
 
 ### Configuring OAuth/OIDC login
@@ -297,7 +297,9 @@ key. Register the following in your provider:
 
 Register a public OIDC client with Authorization Code Flow and PKCE method `S256`.
 Configure the provider to issue JWT access tokens for this application's audience and to
-include a stable `preferred_username` claim. If it requires a dedicated API scope, add
+include a stable `preferred_username` claim. Add `email` and `email_verified` to the access token
+if people should be found by address or use Slack, and require confirmed addresses where people can
+register or change them themselves ([docs/confirmed-addresses.md](docs/confirmed-addresses.md)). If it requires a dedicated API scope, add
 that scope to `oidc.scope` alongside `openid profile email`. The browser also always requests
 `offline_access` to renew sessions after idle periods; allow it and issue refresh tokens for
 this public client. Providers must return JWT access tokens, publish discovery and signing keys,
@@ -355,7 +357,7 @@ docker build -f agent-runtime/codex/Dockerfile -t $REG/agent-runtime-codex:$TAG 
 docker build -f agent-runtime/cursor/Dockerfile -t $REG/agent-runtime-cursor:$TAG ./agent-runtime
 docker build -f agent-runtime/openclaw/Dockerfile -t $REG/agent-runtime-openclaw:$TAG ./agent-runtime
 docker build -f agent-runtime/opencode/Dockerfile -t $REG/agent-runtime-opencode:$TAG ./agent-runtime
-docker build -t $REG/browser:$TAG ./browser-runtime
+docker build -t $REG/browser:$TAG -f browser-runtime/Dockerfile .
 docker push $REG/backend:$TAG && docker push $REG/frontend:$TAG
 docker push $REG/agent-runtime-claude:$TAG && docker push $REG/agent-runtime-codex:$TAG
 docker push $REG/agent-runtime-cursor:$TAG && docker push $REG/agent-runtime-openclaw:$TAG && docker push $REG/agent-runtime-opencode:$TAG
@@ -609,7 +611,7 @@ exhausted account. How the hub finds out depends on the runtime
 | Claude | the `agenthub-fleet` mod reads the rate-limit windows Claude Code reports and posts a window at 100 % (`AGENTHUB_LIMIT_THRESHOLD`) |
 | Codex, OpenClaw | the session agent matches the CLI's own usage-limit notice in its output (strings verified against the pinned versions) |
 | OpenCode | the same, for OpenCode's Go and free-tier notices; `opencode run` waits silently at a limit, so the policy plugin prints the notice in unattended sessions |
-| Cursor | output patterns, conservative and unverified — the unpinned CLI prints the API's text verbatim |
+| Cursor | output patterns, conservative and unverified — the CLI prints the API's text verbatim |
 
 `account_status` and `account_switch` (every MCP server) and `PATCH /api/remote/sessions/{id}/credential`
 do the same by hand; a session may switch itself.

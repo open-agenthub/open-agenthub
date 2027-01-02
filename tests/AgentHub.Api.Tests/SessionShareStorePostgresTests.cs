@@ -2,6 +2,7 @@ using System.Text.Json;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
@@ -339,6 +340,36 @@ public class SessionShareStorePostgresTests
         Assert.Null(storedClaude!.OpenClawApiKeySource);
     }
 
+    // The recipient counts down to the same moment as the owner, whatever the deadline is counted from.
+    [PostgreSqlTheory]
+    [InlineData("start", null, null)]
+    [InlineData("lastActivity", null, null)]
+    [InlineData("lastActivity", "2026-12-02T10:00:00Z", null)]
+    [InlineData("lastActivity", "2026-12-02T10:00:00Z", "2026-12-02T11:00:00Z")]
+    public async Task Deadline_IsTheOwnersInEveryShareQuery(string from, string? used, string? worked)
+    {
+        await using var database = await PostgresSharingDatabase.CreateAsync();
+        await database.AddSessionAsync("owner-a", "session-a");
+        await database.AddSessionAsync("owner-a", "kept");
+        await database.AddUserAsync("recipient");
+        await database.ExecuteAsync($"""
+            UPDATE sessions SET auto_delete_after_seconds = 7200, auto_delete_from = '{from}',
+                last_activity_at = {(used is null ? "NULL" : $"'{used}'")}, agent_working_at = {(worked is null ? "NULL" : $"'{worked}'")}
+            WHERE id = 'session-a'
+            """);
+        var owners = SessionExpiry.ExpiresAt((await database.GetSessionAsync("owner-a", "session-a"))!);
+        Assert.NotNull(owners);
+        await database.Shares.UpsertDirectAsync("owner-a", "session-a", "recipient", ShareRole.Viewer);
+        await database.Shares.UpsertDirectAsync("owner-a", "kept", "recipient", ShareRole.Viewer);
+
+        var listed = await new SessionSharingService(database.Shares, new FakeEnterpriseLicense(true), null).ListSharedWithAsync("recipient");
+        var shared = Assert.Single(listed, session => session.Id == "session-a");
+        Assert.Equal((7200, from, owners), (shared.AutoDeleteAfterSeconds, shared.AutoDeleteFrom, shared.ExpiresAt));
+        Assert.Null(Assert.Single(listed, session => session.Id == "kept").ExpiresAt);
+        var direct = await database.Shares.FindUserAccessAsync("recipient", "session-a");
+        Assert.Equal(owners, SessionExpiry.ExpiresAt(direct!.Session));
+    }
+
     // #361: the open question dialog is written only through its own update, so an edit that
     // writes back an older copy of the record cannot reopen an answered one; every share query
     // reads it after the columns it appends (role, link id, token hash) moved behind it.
@@ -450,6 +481,9 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
         _sessions = sessions;
         _users = users;
     }
+
+    /// <summary>Background work that still uses the schema. Dropping it underneath ends in a deadlock now and then.</summary>
+    public List<Func<Task>> BeforeDrop { get; } = [];
 
     public SessionShareStore Shares { get; }
 
@@ -579,8 +613,27 @@ internal sealed class PostgresSharingDatabase : IAsyncDisposable
         return (T)result;
     }
 
-    public ValueTask DisposeAsync()
-        => new(DropSchemaAsync(_baseConnectionString, _schema));
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var finish in BeforeDrop) await finish();
+        await DropSchemaAsync(_baseConnectionString, _schema);
+    }
+
+    public async Task<long> TerminateLockHolderAsync(string id, long seed)
+    {
+        await using var connection = new NpgsqlConnection(Configuration.GetConnectionString("Postgres"));
+        await connection.OpenAsync();
+        // pg_locks spans the server. Another database can hold the same key independently.
+        await using var command = new NpgsqlCommand("""
+            SELECT count(pg_terminate_backend(pid)) FROM pg_locks
+            WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND locktype = 'advisory' AND granted AND objsubid = 1
+              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(@id, @seed)
+            """, connection);
+        command.Parameters.AddWithValue("id", id);
+        command.Parameters.AddWithValue("seed", seed);
+        return (long)(await command.ExecuteScalarAsync())!;
+    }
 
     private static async Task DropSchemaAsync(string connectionString, string schema)
     {

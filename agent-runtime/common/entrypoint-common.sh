@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# A start without a watcher must never signal a PID left by a previous start.
+rm -f /tmp/agenthub-auth-watcher.pid
+
 # A step that fails here ends the container before the session agent exists to say why, and
 # without a termination message the session list shows only Kubernetes' "Error" (#244).
 # BASH_COMMAND is the command as written, before expansion, so no secret value reaches it. -E
@@ -79,6 +82,11 @@ fi
 # own user.name/user.email above, so for a remote on that host the token's identity wins.
 node "$RUNTIME/common/git-identity.js" /secrets/gitcreds/authors || echo "[entrypoint] WARN: git author setup failed"
 
+# The agent settings a repository brings (docs/project-agent-settings.md). Before anything reads the
+# repository. A session that should run without them must not start with them; the script has already said
+# why, which the ERR trap above would overwrite.
+if ! node "$RUNTIME/common/project-settings.js"; then exit 1; fi
+
 export AGENTHUB_STATE_RESTORED=0
 if [ "${AGENTHUB_RESUME:-0}" = "1" ] && [ -n "${AGENTHUB_STATE_GET_URL:-}" ]; then
   echo "[entrypoint] Downloading session state from S3 …"
@@ -94,10 +102,20 @@ if [ "${AGENTHUB_RESUME:-0}" = "1" ] && [ -n "${AGENTHUB_STATE_GET_URL:-}" ]; th
   fi
 fi
 
+# /tmp outlives a restart of the container: a report of the start before would be told again.
+rm -f /tmp/agenthub-mcp-report.json /tmp/agenthub-mcp-names.json
 MCP_SOURCE=""
 if [ "${AGENTHUB_HAS_MCP:-0}" = "1" ] && [ -f /secrets/mcp/mcp.json ]; then
   MCP_SOURCE=/secrets/mcp/mcp.json
+  # Before the built-in servers are added and before any agent's converter: one rule for all names
+  # (docs/mcp-server-names.md). In the environment and not in a file, which the agent could change
+  # while the hooks still go by it.
+  AGENTHUB_MCP_NAMES="$(node "$RUNTIME/common/mcp-names.js" "$MCP_SOURCE" "${AGENTHUB_STATE_DIR#.}")"
+  export AGENTHUB_MCP_NAMES
+  if [ -f /tmp/agenthub-mcp-names.json ]; then MCP_SOURCE=/tmp/agenthub-mcp-names.json; fi
 fi
+# What the user configured, without the built-in servers: Codex and Cursor add those themselves.
+AGENTHUB_USER_MCP="$MCP_SOURCE"
 
 MERGED_MCP=0
 # A builtin is only merged when this image actually ships it. A custom image may omit a server while the

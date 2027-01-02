@@ -181,6 +181,8 @@ public sealed class SkillLibraryMcpService
                     ["name"] = Prop("string", "Skill name: lowercase letters, digits and hyphens (e.g. deploy-runbook)."),
                     ["description"] = Prop("string", "One line on when the agent should use this skill — important for discovery."),
                     ["content"] = Prop("string", "The full SKILL.md markdown content (frontmatter with name/description recommended)."),
+                    ["base_version"] = Prop("integer", "Version you edited (normally supplied by the session)."),
+                    ["replace"] = Prop("boolean", "Set true only to deliberately replace a newer version after comparing."),
                     ["comment"] = Prop("string", "Optional change note (what changed and why) for the version history."),
                     ["files"] = new JsonObject
                     {
@@ -278,6 +280,8 @@ public sealed class SkillLibraryMcpService
             "curl command from a plain get_skill call instead.");
         var record = await ResolveAsync(RequireString(args, "name"), session, ct);
         var version = OptionalInt(args, "version") ?? record.Version;
+        if (!await CanReadVersionAsync(session, record, version, ct))
+            throw new ArgumentException($"Skill '{record.Name}' has no version {version}.");
         var files = await _skills.GetFilesAsync(record.Id, version, ct);
 
         if (OptionalString(args, "file") is { Length: > 0 } filePath)
@@ -286,7 +290,7 @@ public sealed class SkillLibraryMcpService
                 ?? throw new ArgumentException(
                     $"Skill '{record.Name}' (v{version}) has no file '{filePath}'. " +
                     $"Available: {(files.Count == 0 ? "none" : string.Join(", ", files.Select(f => f.Path)))}");
-            return ToolText($"file {file.Path} of {record.Name} (v{version}):\n\n{file.Content}");
+            return SkillText($"file {file.Path} of {record.Name} (v{version}):\n\n{file.Content}", record, version);
         }
 
         var content = version == record.Version
@@ -313,7 +317,7 @@ public sealed class SkillLibraryMcpService
         text.AppendLine();
         text.AppendLine("SKILL.md:");
         text.Append(content);
-        return ToolText(text.ToString());
+        return SkillText(text.ToString(), record, version);
     }
 
     private async Task<JsonObject> UploadAsync(
@@ -337,10 +341,26 @@ public sealed class SkillLibraryMcpService
         // scope (other project, shared by someone else) is not touched.
         var own = await _skills.ListByOwnerAsync(session.Owner, ct);
         var existing = own.FirstOrDefault(r => r.Name == name && r.ProjectId == session.ProjectId);
+        var replace = args.TryGetProperty("replace", out var overwrite) && overwrite.ValueKind == JsonValueKind.True;
+        int? baseVersion = null;
+        if (args.TryGetProperty("base_version", out var value))
+        {
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out var number) || number < 0)
+                throw new ArgumentException("Pass a positive base_version.");
+            if (!replace && number == 0 && existing != null)
+                throw new SkillConflict($"Skill '{name}' is now v{existing.Version}, so compare with get_skill and pass base_version or deliberately use replace: true.");
+            if (!replace && number > 0) baseVersion = number;
+        }
+        // The proxy also remembers identity: a deleted skill or a shared namesake
+        // must never become a write to a different library, even at the same version.
+        var baseId = OptionalString(args, "base_id");
+        if ((baseId != null && baseId != existing?.Id) || (baseVersion != null && existing == null))
+            throw SkillConflict.Missing(name);
         var record = existing is null
             ? await _skills.CreateAsync(session.Owner, request, ct)
-            : await _skills.UpdateAsync(session.Owner, existing.Id,
-                request with { Description = OptionalString(args, "description") ?? existing.Description }, ct);
+            : (await _skills.SaveFromSessionAsync(session.Owner, existing.Id,
+                request with { Description = OptionalString(args, "description") ?? existing.Description },
+                baseVersion, import: false, ct)).Record;
         await _search.IndexAsync(record, request.Content, ct);
 
         var storedFiles = await _skills.GetFilesAsync(record.Id, record.Version, ct);
@@ -354,22 +374,37 @@ public sealed class SkillLibraryMcpService
             text.Append($"extra files ({storedFiles.Count}): " +
                         string.Join(", ", storedFiles.Select(f => f.Path)));
         }
-        return ToolText(text.ToString());
+        return SkillText(text.ToString(), record, record.Version);
+    }
+
+    // Older proxies ignore MCP result metadata. New ones pin the bundle download to
+    // this exact read even if another session saves between the two requests.
+    private static JsonObject SkillText(string text, SkillRecord record, int version)
+    {
+        var result = ToolText(text);
+        result["_meta"] = new JsonObject
+        {
+            ["skill"] = new JsonObject { ["name"] = record.Name, ["id"] = record.Id, ["version"] = version }
+        };
+        return result;
     }
 
     private async Task<JsonObject> ListVersionsAsync(
         JsonElement args, SessionRecord session, CancellationToken ct)
     {
         var record = await ResolveAsync(RequireString(args, "name"), session, ct);
-        var versions = await _skills.ListVersionsAsync(record.Id, ct);
+        var oldest = await _library.OldestReadableVersionAsync(session.Owner, record, ct);
+        var versions = (await _skills.ListVersionsAsync(record.Id, ct)).Where(v => v.Version >= oldest).ToList();
         var text = new StringBuilder();
         text.AppendLine($"{record.Name} (id {record.Id}) — latest v{record.Version}, {versions.Count} version(s):");
         foreach (var version in versions)
         {
-            text.AppendLine($"  v{version.Version}  {version.CreatedAt:yyyy-MM-dd HH:mm}Z  {version.CreatedBy}" +
+            text.AppendLine($"  v{version.Version}  {version.CreatedAt:yyyy-MM-dd HH:mm}Z  {version.CreatedByFor(session.Owner, record.Owner)}" +
                             $"{(version.Comment.Length == 0 ? "" : $"  {version.Comment}")}");
         }
-        text.Append("Restore one with restore_skill_version(name, version).");
+        text.Append(record.Owner == session.Owner
+            ? "Restore one with restore_skill_version(name, version)."
+            : "Read one with get_skill(name, version).");
         return ToolText(text.ToString());
     }
 
@@ -395,6 +430,11 @@ public sealed class SkillLibraryMcpService
             throw new ArgumentException($"Skill '{record.Name}' has no version {version}.");
         }
     }
+
+    /// <summary>Whether the session may read this version of a skill it has access to. The newest one always.</summary>
+    public async Task<bool> CanReadVersionAsync(
+        SessionRecord session, SkillRecord skill, int version, CancellationToken ct) =>
+        version == skill.Version || version >= await _library.OldestReadableVersionAsync(session.Owner, skill, ct);
 
     /// <summary>Resolves a tool's name argument to an accessible skill —
     /// by exact name (project beats personal beats shared) or by id.</summary>

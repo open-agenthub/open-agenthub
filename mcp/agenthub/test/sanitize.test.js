@@ -99,3 +99,15 @@ test('sanitizeSession keeps the effective resources so a caller can read back th
   const resources = { cpuRequest: '1', cpuLimit: '4', memoryRequest: '1Gi', memoryLimit: '6Gi' };
   assert.deepEqual(sanitizeSession({ id: 's1', resources, cpuLimit: '4' }).resources, resources);
 });
+
+test('sanitizeSession says whether and why the repository\'s own agent settings are left out', () => {
+  const answer = { id: 's1', repositorySettings: false, repositorySettingsReason: 'The owner has not allowed them.' };
+  assert.deepEqual(sanitizeSession(answer), answer);
+});
+
+test('a session and its directory entry retain start advice', async () => {
+  const startProblem = { code: 'clone', message: 'Clone failed.', since: null, retry: false, action: 'Check the address.' };
+  const entry = { id: 'child', startProblem };
+  assert.deepEqual(sanitizeSession({ ...entry, callbackToken: 'omit' }), entry);
+  assert.deepEqual(sanitizeSession([entry]), [entry]);
+});

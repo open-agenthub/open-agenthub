@@ -17,6 +17,26 @@ public interface ISessionStartMarker
     /// <summary>The outcome of <paramref name="start"/> is known. Leaves the marker when it also stands for
     /// another attempt: an earlier one without an outcome, or a newer one.</summary>
     Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default);
+
+    /// <summary>What is known about the requests made for the session so far.</summary>
+    Task<SessionStartOutcome> OutcomeAsync(string sessionId, CancellationToken ct = default) => throw new NotSupportedException();
+
+    /// <summary>Of these sessions, the routines that should have a schedule.</summary>
+    Task<IReadOnlyDictionary<string, RoutineStart>> RoutinesAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default) => throw new NotSupportedException();
+}
+
+/// <param name="Busy">A hub holds the session's lock, or its last request for a CronJob may still be carried out.</param>
+/// <param name="SourcesPending">API sources came with the task and are not stored yet. Null: from before this was noted.</param>
+public sealed record RoutineStart(bool Busy, bool? SourcesPending);
+
+public enum SessionStartOutcome
+{
+    /// <summary>Nothing was asked for, or every answer arrived.</summary>
+    Known,
+    /// <summary>A request without an answer may still be carried out.</summary>
+    Open,
+    /// <summary>A request never got its answer, and is too old to be carried out now.</summary>
+    RanOut
 }
 
 /// <summary>One attempt to start a session, as noted on its row.</summary>
@@ -64,6 +84,30 @@ public sealed class PostgresSessionStartMarker(IConfiguration configuration) : I
         await using var reader = await batch.ExecuteReaderAsync(ct);
         await reader.NextResultAsync(ct);
         return await reader.ReadAsync(ct) ? new(reader.GetDateTime(0), Alone: !reader.GetBoolean(1)) : null;
+    }
+
+    public async Task<SessionStartOutcome> OutcomeAsync(string sessionId, CancellationToken ct = default)
+    {
+        await using var command = _db.CreateCommand($"SELECT {Unsettled} FROM sessions WHERE id = @id");
+        command.Parameters.AddWithValue("id", sessionId);
+        return await command.ExecuteScalarAsync(ct) switch { true => SessionStartOutcome.Open, false => SessionStartOutcome.RanOut, _ => SessionStartOutcome.Known };
+    }
+
+    public async Task<IReadOnlyDictionary<string, RoutineStart>> RoutinesAsync(IReadOnlyCollection<string> sessionIds, CancellationToken ct = default)
+    {
+        // The lock is looked at, not taken: taking it would turn away whoever wants to work on the session.
+        await using var command = _db.CreateCommand($"""
+            SELECT id, coalesce({Unsettled}, false) OR EXISTS (
+                SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND granted
+                    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                    AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(id, {PostgresSessionExpiryLock.KeySpace})), api_sources_pending
+            FROM sessions WHERE id = ANY(@ids) AND mode = 'Scheduled' AND status = 'Scheduled'
+            """);
+        command.Parameters.AddWithValue("ids", sessionIds.ToArray());
+        var routines = new Dictionary<string, RoutineStart>();
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct)) routines[reader.GetString(0)] = new(reader.GetBoolean(1), reader.IsDBNull(2) ? null : reader.GetBoolean(2));
+        return routines;
     }
 
     public async Task ClearAsync(string sessionId, SessionStart start, CancellationToken ct = default)

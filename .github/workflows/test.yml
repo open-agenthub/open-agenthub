@@ -36,9 +36,14 @@ jobs:
       # Parallelism is capped as well: even with plenty of connections available, running
       # every Postgres-backed class at once starves them into command timeouts.
       - run: >-
+          tests/PostgresConnectionsProof/guard.sh
           dotnet test tests/AgentHub.Api.Tests/AgentHub.Api.Tests.csproj -c Release
           -- xunit.maxParallelThreads=3
         env:
+          PGHOST: localhost
+          PGUSER: postgres
+          PGPASSWORD: test
+          PGDATABASE: agenthub_test
           AGENTHUB_TEST_POSTGRES_CONNECTION_STRING: "Host=localhost;Port=5432;Username=postgres;Password=test;Database=agenthub_test"
       - name: Prove OIDC discovery startup validation
         run: dotnet run --project tests/OidcStartupProof -c Release
@@ -76,6 +81,7 @@ jobs:
 
   runtimes:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -93,10 +99,11 @@ jobs:
         run: |
           export AGENTHUB_TEST_BROWSER_EXECUTABLE="$(node --input-type=module -e 'import { chromium } from "playwright-core"; process.stdout.write(chromium.executablePath())')"
           xvfb-run -a npm test
+          CHROMIUM="$AGENTHUB_TEST_BROWSER_EXECUTABLE" CHROMIUM_FLAGS=--no-sandbox node ../tests/CursorBrowserProof/check.cjs
       - name: Test the release check for image findings
         run: python3 tests/ImageFindingsCheck/test_check.py
       - name: Build browser runtime
-        run: docker build --tag open-agenthub-dev/browser:test browser-runtime
+        run: docker build --tag open-agenthub-dev/browser:test -f browser-runtime/Dockerfile .
       - name: Smoke browser runtime
         shell: pwsh
         run: ./browser-runtime/smoke.ps1 -Image open-agenthub-dev/browser:test
@@ -115,6 +122,13 @@ jobs:
               ln -s /usr/local/bin/claude "$RIG_HOME/clis/node_modules/.bin/claude"
               bash /proof/run.sh
             '
+      # Which settings win is the CLI's decision, so the pinned CLI in the image is what has to show it (docs/claude-hooks.md).
+      # /tmp with exec: the proof runs a copy of the runtime from there.
+      - name: Check the session's own Claude hooks in the image
+        run: |
+          docker run --rm --network none --read-only --user 1000:1000 \
+            --tmpfs /tmp:rw,exec,mode=1777 -v "$PWD/tests/ClaudeSessionHooksProof:/proof:ro" \
+            --entrypoint node open-agenthub-dev/agent-runtime-claude:test /proof/proof.mjs
       - name: Build Codex runtime
         run: docker build --file agent-runtime/codex/Dockerfile --tag open-agenthub-dev/agent-runtime-codex:test agent-runtime
       - name: Smoke Codex runtime
@@ -194,6 +208,11 @@ jobs:
       - name: Verify bundled speech-to-text values
         shell: pwsh
         run: ./tests/helm/speech-values.ps1
+      - name: Verify the Signal service values
+        shell: pwsh
+        run: ./tests/helm/signal-values.ps1
+      - name: Verify the copy of the Signal account
+        run: ./tests/SignalImageProof/copy.sh
       - name: Verify the Postgres pool size value
         shell: pwsh
         run: ./tests/helm/database-values.ps1

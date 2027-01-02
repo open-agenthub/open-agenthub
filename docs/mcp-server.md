@@ -179,7 +179,7 @@ two parameters on its `session_create`. See `docs/session-expiry.md`.
 
 `session_convert {sessionId, uiMode?, autoApprove?, resume?}` is the step after an unattended
 run: the agent that started an Autonomous session hands it to a person as an Interactive one.
-Claude and Codex continue the same conversation; Cursor and OpenClaw start a new one in the same
+Claude, Codex, OpenCode and OpenClaw continue the same conversation. Cursor starts a new one in the same
 workspace. `autoApprove` is off after conversion unless asked for, because somebody is now there
 to answer. The in-pod server has the same tool, limited to the calling session's descendants like
 `session_get`. Running or non-Autonomous sessions fail with `session_not_convertible`.
@@ -220,6 +220,15 @@ travel to a second host. These endpoints are read-only; they grant no upload or 
 Files from another accessible session can be read by supplying that session's id. The pod's
 same-project callback access remains a separate surface; importing a transcript does not
 copy pod tokens or browser logins to a workstation.
+
+### The name of a person
+
+The access token of the MCP sign-in carries the username as the name, because the hub issues it and keeps no
+full name for it. So an MCP request only sets a name where none is stored; it never replaces the one the identity provider
+sent with a web sign-in. Otherwise "Jane Doe" becomes "jdoe" in the share picker and in chat messages.
+
+The hub tells the two apart by the authentication scheme that accepted the request. Comparing the name with the
+username was the alternative, but with some identity providers the two really are the same.
 
 ### OAuth persistence
 

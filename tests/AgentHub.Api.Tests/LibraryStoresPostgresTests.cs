@@ -137,6 +137,20 @@ public class LibraryStoresPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task McpServerStore_ANameFromBeforeTheRuleKeepsWorking()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync();
+        await Assert.ThrowsAsync<ArgumentException>(() => db.McpServers.CreateAsync("alice", RawRequest("c/slash")));
+        var created = await db.McpServers.CreateAsync("alice", RawRequest("docs.example"));
+        await db.ScalarAsync<object?>("UPDATE mcp_servers SET name = 'c/slash' WHERE id = @id", new NpgsqlParameter("id", created.Id));
+
+        Assert.Equal("changed", (await db.McpServers.UpdateAsync("alice", created.Id, RawRequest("c/slash", "changed"))).Description);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            db.McpServers.UpdateAsync("alice", created.Id, RawRequest("c/other")));
+        Assert.Equal("c_slash", (await db.McpServers.UpdateAsync("alice", created.Id, RawRequest("c_slash"))).Name);
+    }
+
+    [PostgreSqlFact]
     public async Task McpServerStore_PersistsKindAndSecretJson()
     {
         await using var db = await PostgresLibraryDatabase.CreateAsync();
@@ -397,6 +411,7 @@ public class LibraryStoresPostgresTests
 internal sealed class FakeArtifactStore(bool enabled) : IArtifactStore
 {
     public Dictionary<string, string> Objects { get; } = new();
+    public Func<string, Task>? BeforePut { get; set; }
 
     public string PresignPut(string key, TimeSpan ttl) => "";
     public string PresignGet(string key, TimeSpan ttl) => "";
@@ -404,11 +419,12 @@ internal sealed class FakeArtifactStore(bool enabled) : IArtifactStore
     public Task<string?> GetTextAsync(string key, CancellationToken ct = default) =>
         Task.FromResult(Objects.GetValueOrDefault(key));
 
-    public Task<bool> TryPutTextAsync(string key, string text, CancellationToken ct = default)
+    public async Task<bool> TryPutTextAsync(string key, string text, CancellationToken ct = default)
     {
-        if (!enabled) return Task.FromResult(false);
+        if (!enabled) return false;
+        if (BeforePut != null) await BeforePut(key);
         Objects[key] = text;
-        return Task.FromResult(true);
+        return true;
     }
 
     public Task DeleteAsync(string key, CancellationToken ct = default)
@@ -431,6 +447,9 @@ internal sealed class PostgresLibraryDatabase : IAsyncDisposable
     public UserGroupStore Groups { get; }
     public UserDirectory Users { get; }
     public FakeArtifactStore Artifacts { get; }
+    /// <summary>For further stores on the same schema.</summary>
+    public IConfiguration Configuration => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = _connectionString }).Build();
 
     private PostgresLibraryDatabase(
         string baseConnectionString,
@@ -523,6 +542,14 @@ internal sealed class PostgresLibraryDatabase : IAsyncDisposable
 
     public Task EnsureUserAsync(string owner)
         => Users.RecordLoginAsync(owner, $"{owner}@example.test", owner);
+
+    /// <summary>A connection of the test's own, to hold a transaction open.</summary>
+    public async Task<NpgsqlConnection> OpenAsync()
+    {
+        var connection = new NpgsqlConnection(_connectionString);
+        await connection.OpenAsync();
+        return connection;
+    }
 
     public async Task<T?> ScalarAsync<T>(string sql, params NpgsqlParameter[] parameters)
     {

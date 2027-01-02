@@ -61,6 +61,7 @@ public sealed class AccountPurgeStore : IAccountPurgeStore
         await DeleteAsync(conn, "chat_pins", "owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "permission_requests", "owner = @o", owner, sessions, ct);
         await DeleteAsync(conn, "secret_requests", "owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
+        await DeleteAsync(conn, "session_creations", "owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "decision_requests", "owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "session_usage", "owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "session_messages",
@@ -95,6 +96,10 @@ public sealed class AccountPurgeStore : IAccountPurgeStore
         await DeleteAsync(conn, "user_groups", "owner = @o", owner, sessions, ct);
         await DeleteAsync(conn, "managed_group_members", "owner = @o", owner, sessions, ct);
         await DeleteAsync(conn, "usage_limits", "scope = 'user' AND target = @o", owner, sessions, ct);
+        await DeleteAsync(conn, "user_groups_expired", "owner = @o", owner, sessions, ct);
+        foreach (var table in new[] { "session_message_choices", "shared_chat_receipts" })
+            await DeleteAsync(conn, table, "recipient_owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
+        await DeleteAsync(conn, "project_message_choices", "recipient_owner = @o", owner, sessions, ct);
         await DeleteAsync(conn, "session_shares", "recipient_owner = @o OR session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "session_share_links", "session_id = ANY(@ids)", owner, sessions, ct);
         await DeleteAsync(conn, "session_group_shares", "session_id = ANY(@ids)", owner, sessions, ct);

@@ -21,13 +21,14 @@ public sealed class KubernetesForwardedPeerGuard : BackgroundService, IForwarded
     private DateTimeOffset _refreshed;
     private const string Selector = "agenthub.dev/component in (agent,browser)";
 
-    public KubernetesForwardedPeerGuard(IConfiguration configuration, ILogger<KubernetesForwardedPeerGuard> logger)
+    public KubernetesForwardedPeerGuard(IConfiguration configuration, ILogger<KubernetesForwardedPeerGuard> logger,
+        KubernetesClientConfiguration? cluster = null)
     {
         _logger = logger;
         _namespace = configuration["AgentHub:Namespace"] ?? "agenthub-sessions";
-        _kubernetes = new Kubernetes(KubernetesClientConfiguration.IsInCluster()
+        _kubernetes = new Kubernetes(cluster ?? (KubernetesClientConfiguration.IsInCluster()
             ? KubernetesClientConfiguration.InClusterConfig()
-            : KubernetesClientConfiguration.BuildConfigFromConfigFile());
+            : KubernetesClientConfiguration.BuildConfigFromConfigFile()));
     }
 
     public Task<bool> CanForwardAsync(IPAddress address, CancellationToken ct)
@@ -67,22 +68,26 @@ public sealed class KubernetesForwardedPeerGuard : BackgroundService, IForwarded
                         _logger.LogInformation("Forwarded-header workload inventory recovered; configured proxy trust is restored.");
                     _outageReported = false;
                 }
-                await foreach (var (type, pod) in response.WatchAsync<V1Pod, V1PodList>(cancellationToken: timeout.Token))
+                try
                 {
-                    lock (_gate)
+                    await foreach (var (type, pod) in response.WatchAsync<V1Pod, V1PodList>(cancellationToken: timeout.Token))
                     {
-                        if (type == WatchEventType.Deleted) _pods.Remove(pod.Metadata.Name);
-                        else if (type is WatchEventType.Added or WatchEventType.Modified)
-                            _pods[pod.Metadata.Name] = Addresses(pod);
+                        lock (_gate)
+                        {
+                            if (type == WatchEventType.Deleted) _pods.Remove(pod.Metadata.Name);
+                            else if (type is WatchEventType.Added or WatchEventType.Modified)
+                                _pods[pod.Metadata.Name] = Addresses(pod);
+                        }
                     }
                 }
+                // No pod changed during the watch: the server closed it with an empty body, and the client has no
+                // first line to read. Taken for an outage, that dropped the inventory after nearly every watch. Only
+                // a complete answer with a success status ends like this; an error status, a lost connection and a
+                // cut answer carry other exceptions and still end below. The list keeps its own time.
+                catch (HttpRequestException e) when (e.InnerException is EndOfStreamException) { }
             }
-            catch (k8s.Autorest.HttpOperationException) { Invalidate(); }
-            catch (HttpRequestException) { Invalidate(); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (OperationCanceledException) { Invalidate(); }
-            catch (k8s.KubernetesException) { Invalidate(); }
-            catch (IOException) { Invalidate(); }
+            catch (Exception e) when (Services.BackgroundPass.GoesOn(e, stoppingToken)) { Invalidate(); }
             // An unavailable or stale inventory must not turn workloads into trusted proxies.
             if (stoppingToken.IsCancellationRequested) break;
             await Task.Delay(TimeSpan.FromMilliseconds(250), stoppingToken);

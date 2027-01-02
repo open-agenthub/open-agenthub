@@ -92,6 +92,11 @@ prevents:
 // fetching its state fails the TLS handshake against a plain-HTTP port.
 ```
 
+In the backend, a `BackgroundService` catches each pass with
+`catch (Exception e) when (BackgroundPass.GoesOn(e, stoppingToken))`, not with a list of types and not
+with a bare `catch (OperationCanceledException)`: an exception that leaves `ExecuteAsync` stops the whole
+hub, and a timeout is not a shutdown (`docs/background-services.md`).
+
 Do not add a comment that restates the code. Do not leave commented-out code behind.
 
 ## Things that will bite you
@@ -125,8 +130,8 @@ Do not add a comment that restates the code. Do not leave commented-out code beh
   the allow list is the boundary and an uncovered tool is denied. The MCP sharing policy is a hard
   deny either way.
 - **Agent CLI versions are pinned per runtime** and verified after install; see
-  `docs/agent-runtime-updates.md` before changing one. Cursor is deliberately unpinned, and
-  OpenClaw and OpenCode deliberately held back — for reasons documented there.
+  `docs/agent-runtime-updates.md` before changing one. Cursor,
+  OpenClaw and OpenCode are deliberately held back — for reasons documented there.
 - **`image.tag` selects every component at once**, so the runtimes have to move together.
 
 ## Documentation

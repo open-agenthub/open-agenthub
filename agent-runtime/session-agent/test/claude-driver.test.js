@@ -7,7 +7,12 @@ const path = require('node:path');
 const test = require('node:test');
 
 const runtimeDir = path.join(__dirname, '..', '..');
-const driver = require('../../claude/driver');
+const claude = require('../../claude/driver');
+// Every command starts with the settings file of claude-provider-address.test.js; its path is new each time.
+const driver = { ...claude, buildCommand: (...given) => {
+  const command = claude.buildCommand(...given), at = command.args.indexOf('--settings');
+  return { ...command, args: command.args.toSpliced(at, 2) };
+} };
 
 // A HOME without a saved session id. Without HOME the driver falls back to /home/agent, which in a
 // session pod is the pod's own home: its ~/.claude/agenthub-session-id then replaced the fixture's
@@ -71,7 +76,7 @@ test('Claude interactive session starts on its prompt and stays a live REPL', ()
     AGENTHUB_PROMPT: 'triage the failing build',
     AGENTHUB_CLAUDE_SESSION_ID: 'fixed-session'
   }), true), {
-    cmd: 'claude', args: ['--session-id', 'fixed-session', 'triage the failing build']
+    cmd: 'claude', args: ['--session-id', 'fixed-session', '--', 'triage the failing build']
   });
 
   const bare = driver.buildCommand(environment({ AGENTHUB_CLAUDE_SESSION_ID: 'fixed-session' }), true);
@@ -85,7 +90,7 @@ test('Claude appends a caller system prompt in every mode without replacing its 
     AGENTHUB_PROMPT: 'look at the diff'
   }), true);
   assert.deepEqual(interactive.args,
-    ['--append-system-prompt', 'You review, you do not commit.', 'look at the diff']);
+    ['--append-system-prompt', 'You review, you do not commit.', '--', 'look at the diff']);
   // --system-prompt would drop Claude Code's own instructions along with its tool guidance.
   assert.ok(!interactive.args.includes('--system-prompt'));
 
@@ -98,7 +103,7 @@ test('Claude appends a caller system prompt in every mode without replacing its 
     AGENTHUB_MODE: 'autonomous', AGENTHUB_SYSTEM_PROMPT: 'be terse', AGENTHUB_PROMPT: 'fix it'
   }), true);
   assert.deepEqual(autonomous.args,
-    ['--append-system-prompt', 'be terse', '-p', 'fix it', '--permission-mode', 'acceptEdits']);
+    ['--append-system-prompt', 'be terse', '-p', '--permission-mode', 'acceptEdits', '--', 'fix it']);
 });
 
 test('Claude appends the built-in tool list before the owner prompt (#585)', () => {
@@ -136,7 +141,7 @@ test('Claude does not re-submit the prompt when resuming an interactive session'
     AGENTHUB_RESUME: '1',
     AGENTHUB_STATE_RESTORED: '0',
     AGENTHUB_CLAUDE_SESSION_ID: 'fixed-session'
-  }), true).args, ['--session-id', 'fixed-session', 'triage the failing build']);
+  }), true).args, ['--session-id', 'fixed-session', '--', 'triage the failing build']);
 });
 
 test('Claude continues a converted autonomous run as the same conversation, without the prompt', () => {
@@ -148,7 +153,7 @@ test('Claude continues a converted autonomous run as the same conversation, with
     AGENTHUB_CLAUDE_SESSION_ID: 'fixed-session'
   }), true);
   assert.deepEqual(autonomous.args,
-    ['--session-id', 'fixed-session', '-p', 'triage the failing build', '--permission-mode', 'acceptEdits']);
+    ['--session-id', 'fixed-session', '-p', '--permission-mode', 'acceptEdits', '--', 'triage the failing build']);
 
   const terminal = driver.buildCommand(environment({
     AGENTHUB_MODE: 'interactive', AGENTHUB_PROMPT: 'triage the failing build',
@@ -252,7 +257,7 @@ test('Claude chat ui mode only applies to interactive sessions', () => {
     AGENTHUB_PROMPT: 'fix it'
   }), true), {
     cmd: 'claude',
-    args: ['-p', 'fix it', '--permission-mode', 'acceptEdits']
+    args: ['-p', '--permission-mode', 'acceptEdits', '--', 'fix it']
   });
 });
 
@@ -263,7 +268,7 @@ test('Claude autonomous command retains prompt permission mode and allowlist', (
     AGENTHUB_ALLOWED_TOOLS: '["Read","Edit"]'
   }), true), {
     cmd: 'claude',
-    args: ['-p', 'fix it', '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Edit']
+    args: ['-p', '--permission-mode', 'acceptEdits', '--allowedTools', 'Read,Edit', '--', 'fix it']
   });
 });
 
@@ -276,8 +281,8 @@ test('Claude automation translates MCP rules and exact shell commands into nativ
     AGENTHUB_ALLOWED_COMMANDS: '["git status","npm test"]'
   }), true), {
     cmd: 'claude',
-    args: ['-p', 'fix it', '--permission-mode', 'acceptEdits', '--allowedTools',
-      'Read,Edit,mcp__docs__search,mcp__git__*,Bash(git status),Bash(npm test)']
+    args: ['-p', '--permission-mode', 'acceptEdits', '--allowedTools',
+      'Read,Edit,mcp__docs__search,mcp__git__*,Bash(git status),Bash(npm test)', '--', 'fix it']
   });
 });
 
@@ -299,7 +304,7 @@ test('Claude built-in policy accepts only a non-broadening single-entry legacy v
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous',
     AGENTHUB_ALLOWED_TOOLS: 'Read'
-  }), true).args.slice(-2), ['--allowedTools', 'Read']);
+  }), true).args.slice(-4, -2), ['--allowedTools', 'Read']);
   assert.throws(() => driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous',
     AGENTHUB_ALLOWED_TOOLS: 'Read,Bash(*)'
@@ -339,7 +344,7 @@ test('Claude scheduled command and MCP config retain current ordering', () => {
   }), true), {
     cmd: 'claude',
     args: ['--mcp-config', '/secrets/mcp/mcp.json', '--session-id', 'fixed-session',
-      '-p', 'report', '--permission-mode', 'acceptEdits']
+      '-p', '--permission-mode', 'acceptEdits', '--', 'report']
   });
 });
 
@@ -411,7 +416,7 @@ test('Claude without a credential signs in inside the agent PTY before the inter
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_CLAUDE_SIGN_IN: '1', AGENTHUB_PROMPT: 'triage the failing build',
     AGENTHUB_CLAUDE_SESSION_ID: '11111111-1111-4111-8111-111111111111'
-  }), true), { cmd: 'bash', args: [signIn, '--session-id', '11111111-1111-4111-8111-111111111111', 'triage the failing build'] });
+  }), true), { cmd: 'bash', args: [signIn, '--session-id', '11111111-1111-4111-8111-111111111111', '--', 'triage the failing build'] });
   // Chat mode and unattended runs have no terminal to sign in through.
   assert.equal(driver.buildCommand(environment({ AGENTHUB_CLAUDE_SIGN_IN: '1', AGENTHUB_UI_MODE: 'chat' }), true).cmd, 'claude');
   assert.equal(driver.buildCommand(environment({ AGENTHUB_CLAUDE_SIGN_IN: '1', AGENTHUB_MODE: 'autonomous' }), true).cmd, 'claude');
@@ -433,7 +438,7 @@ function entrypointDecision({ mounted = false, env = {} } = {}) {
       .replace('node "$RUNTIME/common/model-endpoint.js" probe messages', ':');
     const result = require('node:child_process').spawnSync('bash', ['-c',
       'set -euo pipefail\n' + section + '\necho "sign-in=${AGENTHUB_CLAUDE_SIGN_IN:-0}"'], {
-      env: { PATH: process.env.PATH, HOME: dir, ...env }, encoding: 'utf8'
+      env: { PATH: process.env.PATH, HOME: dir, RUNTIME: runtimeDir, ...env }, encoding: 'utf8'
     });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim().split('\n').at(-1);

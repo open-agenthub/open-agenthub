@@ -44,11 +44,26 @@ if (completionProof)
     builder.Services.AddSingleton<INotifier, TelegramNotifier>();
     builder.Services.AddSingleton<INotifier, SlackNotifier>();
     builder.Services.AddHostedService<ChatCompletionWorker>();
+    builder.Services.AddSingleton<ChatDeliveries>();
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<ChatDeliveries>());
+}
+// The copies for Collaborators (tests/ReminderTurnProof): carol's own private chat is 7.
+var copies = Environment.GetEnvironmentVariable("SHARED_PROOF") == "1";
+if (copies)
+{
+    builder.Services.AddSingleton<SharedChatStore>();
+    builder.Services.AddSingleton<Func<DecisionRequestService>>(sp => sp.GetRequiredService<DecisionRequestService>);
+    builder.Services.AddKeyedSingleton<ChatDeliveries>(SharedChatRelay.Deliveries);
+    builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredKeyedService<ChatDeliveries>(SharedChatRelay.Deliveries));
+    builder.Services.AddSingleton<ISharedChat, SharedTelegramChat>();
+    builder.Services.AddSingleton<SharedChatRelay>();
+    builder.Services.AddSingleton<INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
 }
 var service = DispatchProxy.Create<ISessionService, Unused>();
+builder.Services.AddSingleton(service);
+builder.Services.AddSingleton(new ChatTitles(() => service));
 if (resume)
 {
-    builder.Services.AddSingleton(service);
     builder.Services.AddSingleton<ISessionExpiryLock, PostgresSessionExpiryLock>();
     builder.Services.AddSingleton<ResumeFixture>();
     builder.Services.AddSingleton<IAgentPodRequests>(sp => sp.GetRequiredService<ResumeFixture>());
@@ -74,10 +89,11 @@ builder.Services.AddSingleton<ISecretRequestStore, PostgresSecretRequestStore>()
 builder.Services.AddSingleton<INotifier, RecordingRelay>();
 builder.Services.AddSingleton<IDecisionObserver, RecordingRelay>();
 builder.Services.AddSingleton<DecisionRequestService>();
+// CHAT_URL: stand-ins of the chats outside this process, which live on when it stops (tests/ChatDeliveryProof).
 var selfUrl = Environment.GetEnvironmentVariable("PROOF_URL") ?? "http://127.0.0.1:8613";
 var standIns = new StandIns();
 builder.Services.AddSingleton(standIns);
-builder.Services.AddSingleton<IHttpClientFactory>(new StandInFactory(new Uri(selfUrl)));
+builder.Services.AddSingleton<IHttpClientFactory>(new StandInFactory(new Uri(Environment.GetEnvironmentVariable("CHAT_URL") ?? selfUrl)));
 builder.Services.AddSingleton(new TelegramOptions { Enabled = true, BotToken = "stand-in" });
 builder.Services.AddSingleton<TelegramClient>();
 builder.Services.AddSingleton(new SlackOptions { Enabled = true, BotToken = "xoxb-proof", AppToken = "xapp-proof" });
@@ -92,7 +108,7 @@ builder.Services.AddSingleton<IDecisionObserver, TelegramDecisionRelay>();
 builder.Services.AddSingleton<IDecisionObserver, SlackDecisionRelay>();
 builder.Services.AddTransient<InternalController>(s => new InternalController(
     s.GetRequiredService<ISessionStore>(), s.GetServices<INotifier>(), service, null!, [], [], null!, null!,
-    configuration: s.GetRequiredService<IConfiguration>(), decisions: s.GetRequiredService<DecisionRequestService>(), completions: s.GetService<ChatCompletions>()));
+    configuration: s.GetRequiredService<IConfiguration>(), decisions: s.GetRequiredService<DecisionRequestService>(), completions: s.GetService<ChatCompletions>(), deliveries: s.GetService<ChatDeliveries>()));
 var app = builder.Build();
 
 var sessions = app.Services.GetRequiredService<PostgresSessionStore>();
@@ -105,6 +121,14 @@ if (resume)
     app.MapPost("/__limit/{max:int}", (int max) =>
     {
         app.Configuration["AgentHub:MaxRunningSessionsPerOwner"] = max.ToString();
+        return Results.Ok();
+    });
+    // What Pause needs of the real service: the lifecycle lock, and a refusal without it.
+    app.MapPost("/__pause/{id}", async (string id, ISessionExpiryLock locks, ISessionStore store) =>
+    {
+        await using var held = await locks.TryAcquireAsync(id);
+        if (held is null) return Results.Conflict("Session maintenance is already in progress.");
+        await store.UpdateStatusAsync(id, "Paused");
         return Results.Ok();
     });
     app.MapGet("/__resume/{id}", async (string id) => new { info = await fixture.InfoAsync(id), fixture.Starts });
@@ -173,6 +197,16 @@ if (completions is not null)
             schedule = (await sessions.GetByIdAsync("schedule"))!.Schedule
         });
     }
+    if (copies)
+    {
+        await users.SetTelegramLinkAsync("carol", "7", false);
+        await users.SetTelegramEnabledAsync("carol", true);
+        foreach (var agent in new[] { "claude", "codex" })
+            await shares.UpsertDirectAsync("alice", $"job-{agent}", "carol", ShareRole.Collaborator);
+    }
+    // A message with a file as ChatFollowUps notes it once the file is in the workspace (tests/ReminderTurnProof).
+    app.MapPost("/__begin/{id}/{platform}", async (string id, string platform, HttpRequest request) =>
+        await completions.BeginAsync(id, "alice", platform, default, await new StreamReader(request.Body).ReadToEndAsync()));
     app.MapPost("/__enabled/{enabled:bool}", async (bool enabled) =>
     {
         await users.SetTelegramEnabledAsync("alice", enabled);
@@ -358,11 +392,14 @@ public class Unused : DispatchProxy
         {
             "MaskSessionSecretsAsync" => Task.FromResult(SecretMask.Apply((string)args![1]!,
                 SecretMask.SessionCredentials("proof-hidden-value", null))),
+            "OwnerMaskAsync" => Task.FromResult<Func<string, string>>(text => text),
+            "MaskSessionTextsAsync" => Task.FromResult<IReadOnlyList<string>>(((IReadOnlyList<string>)args![1]!)
+                .Select(text => SecretMask.Apply(text, SecretMask.SessionCredentials("proof-hidden-value", null))).ToList()),
             "GetScrollbackAsync" when Resume is not null => Task.FromResult<string?>(null),
             "OpenTranscriptFileAsync" when Resume is not null => Task.FromResult<Stream?>(null),
             "GetSessionAsync" when Resume is not null => Resume.InfoAsync((string)args![1]!),
             "CreateSessionAsync" when Resume is not null => Resume.CreateAsync((CreateSessionRequest)args![1]!),
-            "ConvertSessionAsync" when Resume is not null => Resume.ConvertAsync((string)args![1]!, (ConvertSessionRequest)args[2]!),
+            "ConvertHeldSessionAsync" when Resume is not null => Resume.ConvertAsync((string)args![1]!, (ConvertSessionRequest)args[2]!),
             "GetSessionAsync" => Task.FromResult(new SessionInfo
             {
                 Id = (string)args![1]!, Owner = "alice", Title = "Proof", Phase = "Running",

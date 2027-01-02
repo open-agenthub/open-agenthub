@@ -39,6 +39,16 @@ public class NativeTranscriptTests
         """;
 
     [Fact]
+    public void CallIdsAreShortPlainIdentifiersOrAbsent()
+    {
+        foreach (var id in new[] { "", "not an id", "<tag>", new string('a', 129) })
+        {
+            var entries = NativeTranscript.Parse(CodexJsonl.Replace("c1", id));
+            Assert.All(entries, entry => Assert.Null(entry.CallId));
+        }
+    }
+
+    [Fact]
     public void Codex_MidTurnInputIsAUserEntryEvenWithinTheSameNativeTurn()
     {
         var entries = NativeTranscript.Parse("""
@@ -86,6 +96,7 @@ public class NativeTranscriptTests
     public void Claude_ReadsPeopleTurnsToolCallsAndResultsAndSkipsTheRest()
     {
         var entries = NativeTranscript.Parse(ClaudeJsonl);
+        Assert.Equal(["t1", "t1"], entries.Where(e => e.Role is "tool" or "result").Select(e => e.CallId));
 
         Assert.Equal(
         [
@@ -98,10 +109,70 @@ public class NativeTranscriptTests
         Assert.Equal(new DateTime(2026, 10, 10, 7, 30, 8, 959, DateTimeKind.Utc), entries[0].At);
     }
 
+    // Codex 0.180.0 rollout with both global and project instructions. Keep the two content
+    // parts and their native kinds. Paths, timestamps and unrelated metadata are omitted.
+    [Fact]
+    public void Codex_StartupContextCannotDisplaceTheReviewedFirstTurn()
+    {
+        const string rollout = """
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /workspace\n\n<INSTRUCTIONS>\nUse session rules.\n\n--- project-doc ---\n\nUse project conventions.\n</INSTRUCTIONS>"},{"type":"input_text","text":"<environment_context>\n  <cwd>/workspace</cwd>\n</environment_context>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions","environments.environment_context"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions\n<environment_context>reviewed</environment_context>  "}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            """;
+        var first = Assert.Single(NativeTranscript.Parse(rollout));
+        Assert.Equal(first.Text, NativeTranscript.FirstHandoverTurn(rollout));
+        Assert.Equal("user", first.Role);
+        Assert.Equal("# AGENTS.md instructions\n<environment_context>reviewed</environment_context>  ", first.Text);
+    }
+
+    [Fact]
+    public void Codex_AnEarlierTaggedUserTurnStillBlocksAHandover()
+    {
+        var entries = NativeTranscript.Parse("""
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>typed</environment_context>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"reviewed handover"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            """);
+        Assert.Equal("<environment_context>typed</environment_context>", entries.First(e => e.Role == "user").Text);
+    }
+
+    // Both 0.167.0 and 0.180.0 wrote these user-role items after a shell command,
+    // a selected skill and Escape. Keep native text and kinds, omit run identifiers.
+    [Fact]
+    public void Codex_WorkspaceNoticesCannotBeSkippedToFindAMatchingHandover()
+    {
+        const string notices = """
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<user_shell_command>\n<command>\nprintf FRUIT\n</command>\n<result>\nExit code: 0\nDuration: 0.0051 seconds\nOutput:\nFRUIT\n</result>\n</user_shell_command>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["shell.user_command"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<skill>\n<name>fruit</name>\n<path>/home/agent/.codex/skills/fruit/SKILL.md</path>\n---\nname: fruit\ndescription: describe fruit\n---\nList three fruits.\n</skill>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["skills.selected_skill_instructions"]}}}
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<turn_aborted>\nThe user interrupted the previous turn on purpose. Any running unified exec processes may still be running in the background. If any tools/commands were aborted, they may have partially executed.\n</turn_aborted>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["generic.turn_aborted"]}}}
+            """;
+        const string prompt = """
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"reviewed"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}
+            """;
+        foreach (var notice in notices.Split('\n'))
+        {
+            var rollout = notice + "\n" + prompt;
+            Assert.Equal("reviewed", Assert.Single(NativeTranscript.Parse(rollout)).Text);
+            Assert.StartsWith("<", NativeTranscript.FirstHandoverTurn(rollout));
+        }
+    }
+
+    [Theory]
+    [InlineData("agents_md.instructions", true)]
+    [InlineData("environments.environment_context", true)]
+    [InlineData("multi_agent.subagent_notification", false)]
+    public void Codex_OnlyStartupKindsCanBeSkippedForReplacement(string kind, bool startup)
+    {
+        var row = $$$$"""
+            {"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"context"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["{{{{kind}}}}"]}}}
+            """;
+        Assert.Empty(NativeTranscript.Parse(row));
+        Assert.Equal(startup ? null : "context", NativeTranscript.FirstHandoverTurn(row));
+    }
+
     [Fact]
     public void Codex_ReadsResponseItemsOnceAndDropsInjectedInstructions()
     {
         var entries = NativeTranscript.Parse(CodexJsonl);
+        Assert.Equal(["c1", "c1"], entries.Where(e => e.Role is "tool" or "result").Select(e => e.CallId));
 
         Assert.Equal(
         [

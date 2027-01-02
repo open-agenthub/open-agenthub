@@ -12,7 +12,7 @@ FROM node:26-bookworm-slim
 # tool.execute.before firing for every tool call and the credential watcher on the auth.json
 # layout, so update-agent-runtimes.yml reports a newer version instead of applying it — see
 # docs/agent-runtime-updates.md for what to check by hand.
-ARG OPENCODE_VERSION=1.18.35
+ARG OPENCODE_VERSION=1.19.6
 ARG GH_VERSION=2.108.0
 ARG GLAB_VERSION=1.141.0
 # Set by BuildKit per target platform (amd64, arm64); gh and glab use the same names.
@@ -43,9 +43,9 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
  && rm -rf "$pkg/node_modules" \
  && opencode --version | grep -Fxq "$OPENCODE_VERSION" \
  && mkdir -p /tmp/gh /tmp/glab \
- && curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/gh \
+ && curl -fsSL --retry 5 "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/gh \
  && install -m0755 "$(find /tmp/gh -type f -name gh | head -1)" /usr/local/bin/gh \
- && curl -fsSL "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/glab \
+ && curl -fsSL --retry 5 "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/glab \
  && install -m0755 "$(find /tmp/glab -type f -name glab | head -1)" /usr/local/bin/glab \
  && rm -rf /tmp/gh /tmp/glab /root/.cache /root/.local /root/.config /var/lib/apt/lists/* \
  && python3 --version \
@@ -70,6 +70,13 @@ COPY sessions /opt/session-agent/sessions
 COPY network /opt/session-agent/network
 COPY skills /opt/session-agent/skills
 COPY opencode /opt/session-agent/opencode
+# OpenCode installs npm packages inside its own process, and looks for the global npm configuration
+# next to its own binary. npm in the workspace does not read this file. The check fails the build
+# when a version stops reading it; see docs/agent-runtime-updates.md.
+RUN etc=/usr/local/lib/node_modules/opencode-ai/etc \
+ && mkdir -p "$etc" \
+ && cp /opt/session-agent/opencode/installer.npmrc "$etc/npmrc" \
+ && node /opt/session-agent/opencode/installer-check.mjs /usr/local/lib/node_modules/opencode-ai/bin/opencode.exe "$etc/npmrc"
 COPY opencode/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh \
     /opt/session-agent/common/entrypoint-common.sh \

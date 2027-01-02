@@ -31,6 +31,18 @@ public sealed class SessionFileAccessTests
     }
 
     [Fact]
+    public void The_answer_says_when_the_file_was_saved()
+    {
+        var reserved = new DateTime(2027, 1, 1, 9, 30, 5, DateTimeKind.Utc);
+        var file = new SessionFileRecord("f1", "s1", "alice", "a.txt", ".txt", "text/plain", null, 1, SessionFileStorageKind.S3, "k",
+            SessionFileState.Ready, SessionFilePreviewState.None, null, "alice", "user", reserved, reserved.AddMinutes(3), null);
+
+        // With its zone: a page in another one would show a time without it as its own.
+        Assert.Contains("\"savedAt\":\"2027-01-01T09:33:05Z\"", System.Text.Json.JsonSerializer.Serialize(SessionFileApi.Response(file), System.Text.Json.JsonSerializerOptions.Web));
+        Assert.Equal(reserved, SessionFileApi.Response(file with { CompletedAt = null }).SavedAt);
+    }
+
+    [Fact]
     public async Task Viewer_user_lists_files_through_a_read_only_actor()
     {
         var files = new RecordingFileService();
@@ -149,7 +161,7 @@ public sealed class SessionFileAccessTests
             .OrderBy(name => name)
             .ToArray();
 
-        Assert.Equal(new[] { "Capabilities", "Content", "List", "Presentation" }, actionNames);
+        Assert.Equal(new[] { "Capabilities", "Content", "Deletions", "List", "Presentation" }, actionNames);
     }
 
     [Fact]

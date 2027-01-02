@@ -4,6 +4,8 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
+using AgentHub.Api.Models;
+using AgentHub.Api.Services;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -17,7 +19,8 @@ namespace AgentHub.Api.Ee.Sharing;
 [ApiController]
 [Authorize]
 [Route("api/ee/sessions/{sessionId}")]
-public sealed class SharingController(ISessionSharingService sharing) : ControllerBase
+public sealed class SharingController(ISessionSharingService sharing, Permissions.PermissionStore? permissions = null,
+    Chat.Signal.SignalNotices? signal = null) : ControllerBase
 {
     private string Owner =>
         User.FindFirstValue("preferred_username")
@@ -30,18 +33,58 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
     /// session id and this listing has none; it stays here rather than in
     /// <c>SessionsController</c> because the data and the licence gate are Enterprise.
     /// </summary>
-    [HttpGet("/api/sessions/shared")]
-    public async Task<IActionResult> ListSharedWithMe(CancellationToken ct)
+    [HttpGet("/api/sessions/shared"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IActionResult> ListSharedWithMe(CancellationToken ct, [FromServices] ISessionService? sessions = null)
     {
         try
         {
-            return Ok(await sharing.ListSharedWithAsync(Owner, ct));
+            var shared = await sharing.ListSharedWithAsync(Owner, ct);
+            shared = await shared.WithApprovalsAsync(permissions, ct);
+            if (signal is not null)
+            {
+                var ids = shared.Where(s => s.AccessRole == nameof(SessionAccessLevel.Collaborator)).Select(s => s.Id).ToArray();
+                var notices = await signal.ReadAsync(Owner, ids, ct);
+                if (notices.Count > 0) shared = shared.Select(s => notices.TryGetValue(s.Id, out var notice)
+                    ? s with { SignalNotice = notice } : s).ToList();
+            }
+            if (sessions is null) return Ok(shared);
+            var schedules = await sessions.CheckSchedulesAsync(shared.Where(s => s.Mode == SessionMode.Scheduled).Select(s => s.Id).ToList(), ct);
+            return Ok(shared.Select(s => s.WithSchedule(schedules.GetValueOrDefault(s.Id))).ToList());
         }
         catch (LicenseRequiredException exception)
         {
             return SharingResponses.LicenseRequired(this, exception);
         }
     }
+
+    /// <summary>In which chats the signed-in person gets messages about sessions shared with them, and why not.</summary>
+    [HttpGet("/api/sessions/shared/chats"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<IReadOnlyList<SharedChatState>> SharedChats([FromServices] SharedChatRelay relay, CancellationToken ct) =>
+        relay.StatesAsync(Owner, ct);
+
+    [HttpPut("messages")]
+    public async Task<IActionResult> SetMessages(string sessionId, [FromBody] bool enabled,
+        [FromServices] SharedChatStore messages, CancellationToken ct) =>
+        await messages.SetAsync(Owner, sessionId, enabled, ct) ? NoContent() : NotFound();
+
+    /// <summary>The session follows its project again.</summary>
+    [HttpDelete("messages")]
+    public async Task<IActionResult> ResetMessages(string sessionId, [FromServices] SharedChatStore messages, CancellationToken ct)
+    {
+        await messages.ResetAsync(Owner, sessionId, ct);
+        return NoContent();
+    }
+
+    /// <summary>The projects whose sessions the signed-in person may write to, and whether they get messages from all of them.</summary>
+    [HttpGet("/api/sessions/shared/projects"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IReadOnlyList<SharedProjectMessages>> SharedProjects([FromServices] SharedChatStore messages,
+        [FromServices] AgentHub.Api.Licensing.IEnterpriseLicense license, CancellationToken ct) =>
+        license.Enabled ? await messages.ProjectsAsync(Owner, ct) : [];
+
+    [HttpPut("/api/ee/projects/{projectId}/messages")]
+    public async Task<IActionResult> SetProjectMessages(string projectId, [FromBody] bool enabled, [FromServices] SharedChatStore messages,
+        [FromServices] AgentHub.Api.Licensing.IEnterpriseLicense license, CancellationToken ct) =>
+        license.Enabled && await messages.SetProjectAsync(Owner, projectId, enabled, ct) ? NoContent() : NotFound();
 
     [HttpGet("shares")]
     public async Task<IActionResult> List(string sessionId, CancellationToken ct)
@@ -73,7 +116,7 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
             if (string.IsNullOrEmpty(identifier) || identifier.Length > 254) return Ok(Array.Empty<object>());
             var people = await users.FindShareRecipientsAsync(Owner, identifier,
                 configuration.GetValue("Sharing:UserSuggestionsEnabled", true), ct);
-            return Ok(people.Select(person => new { username = person.Owner, displayName = person.DisplayName }));
+            return Ok(people.Select(person => ShareRecipientView.Of(person, identifier)));
         }
         catch (LicenseRequiredException exception) { return SharingResponses.LicenseRequired(this, exception); }
         catch (KeyNotFoundException) { return NotFound(); }

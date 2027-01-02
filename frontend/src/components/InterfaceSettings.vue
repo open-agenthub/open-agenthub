@@ -1,4 +1,6 @@
 <script setup>
+import { DESTINATION } from '../lib/speech/order.js'
+import { speechSources } from '../lib/speech/sources.js'
 import CommitTrailer from "./CommitTrailer.vue"
 import { config } from '../auth.js'
 import { inject, ref } from 'vue'
@@ -51,9 +53,12 @@ function chooseTheme() {
       <p v-if="error" role="alert">{{ error }}</p>
     </form>
     <h4>Workspace dictation</h4>
-    <p v-if="config.dictationMode === 'hub'">Recordings go through the hub to your administrator’s transcription service, which may be external.</p>
-    <p v-else-if="config.dictationMode === 'browser'">Browser speech recognition is enabled. Your browser’s speech service processes audio and may send it to the browser vendor.</p>
-    <p v-else>The microphone is hidden because your administrator has not enabled dictation on this hub.</p>
+    <p v-if="config.dictationSources[0] === 'hub'">Recordings go through the hub to your administrator’s transcription service, which may be external.</p>
+    <p v-else-if="config.dictationSources[0] === 'browser'">Browser speech recognition is enabled. Your browser’s speech service processes audio and may send it to the browser vendor.
+      <template v-if="config.dictationSources.includes('hub')">If that does not work, recordings go through the hub to your administrator’s transcription service, which may be external.</template></p>
+    <p v-if="config.dictationSources.length > 1" role="status" data-dictation-now>On this page your voice goes to <strong>{{ DESTINATION[speechSources[0]] }}</strong>{{ speechSources[0] === config.dictationSources[0] ? '' : ', because your browser’s speech service is missing or did not work' }}.</p>
+    <p v-if="config.dictationSources.length">Conversation mode, next to the microphone in an empty message field, sends what you say after a short countdown and reads the agent’s answer aloud with a voice on this device.</p>
+    <p v-if="!config.dictationSources.length">The microphone is hidden because your administrator has not enabled dictation on this hub.</p>
     <template v-if="openGuide">
       <h4>Getting started</h4>
       <p>The guide shows what agents can do for you, how to sign in to your AI account and how agents work together as a team.</p>
@@ -66,7 +71,7 @@ function chooseTheme() {
   </div>
 </template>
 <style scoped>
-.interface-settings { max-width: 560px; padding: 26px 30px; }
+.interface-settings { max-width: 560px; }
 h3 { font-size: 22px; margin: 0 0 16px; }
 p { color: var(--muted-2); font-size: 13px; line-height: 1.6; }
 fieldset { border: 1px solid var(--border-2); border-radius: var(--radius); margin: 20px 0; padding: 16px; }

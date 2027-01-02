@@ -15,8 +15,11 @@ public sealed class N8nNotifier : INotifier
     private readonly string _frontendOrigin;
     private readonly ILogger<N8nNotifier> _log;
 
-    public N8nNotifier(HttpClient http, IConfiguration cfg, ILogger<N8nNotifier> log)
+    private readonly AgentHub.Api.Chat.ChatTitles _titles;
+
+    public N8nNotifier(HttpClient http, IConfiguration cfg, ILogger<N8nNotifier> log, AgentHub.Api.Chat.ChatTitles titles)
     {
+        _titles = titles;
         _http = http;
         _webhookUrl = cfg["N8n:WebhookUrl"];
         _frontendOrigin = cfg["FrontendOrigin"] ?? "http://localhost:5173";
@@ -35,7 +38,7 @@ public sealed class N8nNotifier : INotifier
         {
             @event = eventType,           // question | decision | finished | failed
             sessionId = s.Id,
-            title = s.Title,
+            title = (await _titles.ForChatAsync(s.Owner, s.Title, ct)).Or(s.Id),
             owner = s.Owner,
             mode = s.Mode.ToString(),
             message,
@@ -43,7 +46,12 @@ public sealed class N8nNotifier : INotifier
             timestamp = DateTime.UtcNow
         };
 
-        try { await _http.PostAsJsonAsync(_webhookUrl, payload, ct); }
+        try
+        {
+            using var response = await _http.PostAsJsonAsync(_webhookUrl, payload, ct);
+            // Nobody waits for an answer here, so a webhook that is switched off or has moved shows only in the log.
+            if (!response.IsSuccessStatusCode) _log.LogWarning("The n8n webhook answered {Status}", (int)response.StatusCode);
+        }
         catch (Exception e) { _log.LogWarning(e, "n8n notification failed"); }
     }
 }

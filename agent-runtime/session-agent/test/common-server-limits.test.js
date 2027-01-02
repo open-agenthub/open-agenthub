@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const { createHarness, createChatHarness, requestHttp } = require('./common-server-harness');
+const { createHarness, createChatHarness, requestHttp, until } = require('./common-server-harness');
 
 const patterns = [{ pattern: /You've hit your usage limit/, resetsAt: (match, text) => (/resets at (\S+)/.exec(text) || [])[1] || null }];
 const modHeaders = { Authorization: 'Bearer mod-secret', 'Content-Type': 'application/json' };
@@ -39,6 +39,16 @@ test('a limit notice in the terminal is reported to the hub once per agent start
   harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
   harness.terminals[1].emitData('You\'ve hit your usage limit\r\n');
   assert.equal(limitReports(harness).length, 2);
+});
+
+test('a long limit line reaches the hub whole', async () => {
+  const value = 'sekrit-value-1234';
+  const harness = createHarness({ AGENTHUB_CALLBACK_URL: 'http://hub/internal/sessions/s1', AGENTHUB_CALLBACK_TOKEN: 'correct-token',
+    AGENTHUB_SECRET_ENV: 'RIG_TOKEN', RIG_TOKEN: value }, { limitPatterns: patterns });
+  harness.terminals[0].emitData('You\'ve hit your usage limit ' + 'x'.repeat(262) + value + 'y'.repeat(300) + ' end\r\n');
+  const { detail } = limitReports(harness)[0].body;
+  assert.match(detail, /^You've hit your usage limit x+\S+y+ end$/);
+  assert.doesNotMatch(detail, /sek/);
 });
 
 test('a chat pipe reports a limit carried by a result event and stderr alike', async () => {
@@ -130,7 +140,7 @@ test('a priority message that arrives while the agent restarts is typed into the
 
   harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
   // The new terminal gets it, after the TUI has had time to draw its prompt.
-  await new Promise(resolve => setImmediate(resolve));
+  await until(() => harness.terminals[1].writes.length >= 2, 'the message was not typed');
   assert.ok(delays.includes(3000));
   assert.deepEqual(harness.terminals[1].writes, ['[AgentHub message from outside the fleet]\n' + reason, '\r']);
 });
@@ -164,4 +174,36 @@ test('a push receipt outlives the hub claim and a provider restart inside this p
   clock += 61000;
   assert.equal((await push()).body, first.body);
   assert.deepEqual(harness.terminals[1].writes, []);
+});
+
+test('a message acknowledged during restart waits out a dialog on the replacement terminal', async t => {
+  const log = t.mock.method(console, 'log');
+  for (const turnHooks of [true, false]) {
+    const pending = [];
+    const h = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token' }, { turnHooks }, {
+      setTimeout(callback, ms) { if (ms === 3000) pending.push(callback); else setImmediate(callback); return 1; }
+    });
+    await requestHttp(h, 'PUT', '/agenthub/credentials', credentialHeaders, '{"token":"t"}');
+    const sent = await requestHttp(h, 'POST', '/agenthub/messages', credentialHeaders,
+      JSON.stringify({ id: 'm', from: null, body: 'Review the draft', priority: true }));
+    assert.equal(JSON.parse(sent.body).deferred, true);
+    h.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+    const target = h.terminals[1];
+    target.emitData('\x1b[2J\x1b[HChoose a theme\r\n❯ 1. Light\r\n  2. Dark\r\nEsc to cancel');
+    await pending.shift()();
+    // Once the dialog is gone, a check that is still drawing the screen would rightly type the message.
+    await until(() => pending.length || log.mock.calls.some(call => /a dialog is open/.test(call.arguments[0])), 'the dialog was not noticed');
+    assert.deepEqual(target.writes, []);
+    target.emitData('\x1b[2J\x1b[H❯ ');
+    if (turnHooks) {
+      const stop = async () => JSON.parse((await requestHttp(h, 'POST', '/agenthub/turn', credentialHeaders,
+        '{"event":"stop"}', '127.0.0.1')).body);
+      assert.match((await stop()).text, /Review the draft/);
+      assert.deepEqual(await stop(), {});
+    } else {
+      await pending.shift()();
+      assert.deepEqual(target.writes, ['[AgentHub message from outside the fleet]\nReview the draft', '\r']);
+    }
+    assert.equal(pending.length, 0);
+  }
 });

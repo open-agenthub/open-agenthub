@@ -85,6 +85,38 @@ public class SessionAccessTests
         Assert.DoesNotContain("ClaudeSessionId", properties);
     }
 
+    [Theory]
+    [InlineData("start")]
+    [InlineData("lastActivity")]
+    public async Task Deadline_ReachesNamedRecipientsButNoLink(string from)
+    {
+        var session = Session();
+        session.LastActivityAt = session.CreatedAt.AddHours(5);
+        session.AutoDeleteAfterSeconds = 7200;
+        session.AutoDeleteFrom = from;
+        var access = new SessionAccessResult(session, SessionAccessLevel.Viewer, session.Owner);
+
+        var named = SharedSessionSanitizer.Sanitize(access).WithDeadline(session);
+        Assert.Equal((7200, from, session.CreatedAt.AddHours(from == "start" ? 2 : 7)),
+            (named.AutoDeleteAfterSeconds, named.AutoDeleteFrom, named.ExpiresAt));
+        Assert.False(named.CanManage);
+
+        // Whoever holds a link would learn when the owner last worked.
+        var controller = new SharedSessionsController(new FakeAccessService { TokenResult = access });
+        var ok = Assert.IsType<OkObjectResult>((await controller.GetSession("secret-token", CancellationToken.None)).Result);
+        var json = System.Text.Json.JsonSerializer.Serialize(ok.Value);
+        Assert.DoesNotContain("AutoDelete", json);
+        Assert.DoesNotContain("ExpiresAt", json);
+    }
+
+    [Fact]
+    public void Deadline_IsLeftOutWhenTheSessionIsKept()
+    {
+        var session = Session();
+        var shared = SharedSessionSanitizer.Sanitize(new SessionAccessResult(session, SessionAccessLevel.Viewer, session.Owner));
+        Assert.Equal(shared, shared.WithDeadline(session));
+    }
+
     [Fact]
     public void ShareRoleJson_RejectsNumericInputWithoutChangingGlobalEnumSettings()
     {

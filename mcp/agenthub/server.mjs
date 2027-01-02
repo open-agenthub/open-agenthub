@@ -49,6 +49,8 @@ const createSchema = z.object({
     // 16 to match the backend's own cap. The old 32 was the only limit anywhere and did not
     // apply to the REST API, so it described nothing the server actually enforced.
   })).max(16).optional(),
+  // Left out of the schema it would be dropped before the hub sees it, and a "false" would start them after all.
+  repositorySettings: z.boolean().optional(),
   projectId: z.string().max(128).optional(),
   parentSessionId: z.string().max(128).optional(),
   schedule: z.string().max(128).optional(),
@@ -96,7 +98,10 @@ register('session_create', {
     + 'secretIds (comma-separated, "none" for none) the stored secrets it gets as variables or files; '
     + 'secret_conflict means two of them share a name and delivery, and one session can hold only one. '
     + 'accountFailover "off" keeps the session on its account when that hits a usage limit; the '
-    + 'default "auto" moves it to another available one.',
+    + 'default "auto" moves it to another available one. '
+    + 'repositorySettings false starts without the MCP servers, hooks, plugins and skills the repository brings; AGENTS.md and '
+    + 'CLAUDE.md are always read. With parentSessionId they start only if the parent has them, and for a repository the parent does '
+    + 'not have only if the owner allowed them for it; repositorySettingsReason in the response says why not.',
   inputSchema: createSchema
 }, async (body) => text(sanitizeSession(await client.create(withCredentialSelection(withExpiry(body))))));
 
@@ -213,6 +218,18 @@ register('session_wait', {
 }, async ({ id, timeoutMs, intervalMs }) =>
   text(await waitForSession(sessionId => client.get(sessionId), id, { timeoutMs, intervalMs })));
 
+register('session_pause', {
+  description: 'Save and pause a running session. Pausing stops background processes. Check session_get for mode. Autonomous sessions require interrupt=true and only their owner can resume them. Wait for idle unless the owner explicitly wants to interrupt. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.',
+  inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
+    reason: z.string().min(1).max(500), interrupt: z.boolean().optional() })
+}, async ({ id, ...request }) => text(await client.control(id, 'pause', request)));
+
+register('session_resume', {
+  description: 'Resume a paused or failed session. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt. Autonomous tasks must never have started. Ask the owner to resume a personal pause in AgentHub.',
+  inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
+    reason: z.string().min(1).max(500) })
+}, async ({ id, ...request }) => text(await client.control(id, 'resume', request)));
+
 register('session_delete', {
   description: 'Delete a session (pod and record). Does not cascade to its children.',
   inputSchema: z.object({ id: z.string().min(1).max(128) })
@@ -228,7 +245,7 @@ register('context_clear', {
 
 register('session_convert', {
   description: 'Continue a finished or paused Autonomous session as an Interactive one, so a person '
-    + 'can take the conversation on. Claude and Codex keep the conversation; Cursor and OpenClaw start '
+    + 'can take the conversation on. Claude, Codex, OpenCode and OpenClaw keep the conversation. Cursor starts '
     + 'a new one in the same workspace. Resumes right away unless resume is false. Fails with '
     + 'agenthub_http_409 while the session is running or is not Autonomous.',
   inputSchema: z.object({
@@ -260,8 +277,9 @@ register('agent_send', {
   description: 'Send a message/task to one of your agents. "to" is a session id or a unique title '
     + '(scope the lookup with projectId); an ambiguous title fails with the candidate list. By default '
     + 'the agent reads it via its in-session agent_inbox tool. priority pushes it straight into the '
-    + 'running agent\'s prompt; interrupt also stops its current work first (implies priority). The '
-    + 'result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
+    + 'running agent\'s prompt; interrupt also stops its current work first (implies priority). '
+    + 'Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. '
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),

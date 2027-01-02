@@ -23,6 +23,8 @@ public sealed record WebhookTriggerInfo
     public string? ProjectId { get; init; }
     public AgentKind Agent { get; init; } = AgentKind.Claude;
     public bool AutoApprove { get; init; }
+    /// <summary>As on a session; null is a trigger from before the choice, whose sessions use them.</summary>
+    public bool? RepositorySettings { get; init; }
     public DateTime CreatedAt { get; init; }
     public DateTime? LastTriggeredAt { get; init; }
     /// <summary>Public delivery URL; derived by the API layer, never stored.</summary>
@@ -40,6 +42,8 @@ public sealed record CreateWebhookTriggerRequest
     public string? ProjectId { get; init; }
     public AgentKind Agent { get; init; } = AgentKind.Claude;
     public bool AutoApprove { get; init; }
+    /// <summary>Left out unless asked for: somebody else's event starts the session.</summary>
+    public bool RepositorySettings { get; init; }
 }
 
 /// <summary>Creation response; the plaintext secret is returned exactly once.</summary>

@@ -34,7 +34,7 @@ const server = new McpServer({ name: 'agenthub_sessions', version: '1.0.0' }, {
 const register = (name, config, handler) => server.registerTool(name, config, async input => {
   try { return await handler(input ?? {}); }
   catch (error) {
-    const code = safeError(error);
+    const code = safeError(error, name);
     const message = code === 'chat_inbox_unsupported'
       ? 'This session runs in chat mode and cannot receive inbox messages. Type into its conversation as the owner or a Collaborator instead.'
       : undefined;
@@ -55,6 +55,8 @@ const createSchema = z.object({
     // the schema, zod strips it and the child can clone a public repository but never push.
     providerId: z.string().max(128).optional()
   })).max(32).optional(),
+  // Left out of the schema it would be dropped before the hub sees it, and a "false" would start them after all.
+  repositorySettings: z.boolean().optional(),
   projectId: z.string().max(128).optional(),
   parentSessionId: z.string().max(128).optional(),
   schedule: z.string().max(128).optional(),
@@ -105,8 +107,13 @@ register('session_create', {
     + 'its last use or work (autoDeleteFrom "lastActivity", the default) or since its start, even while it works. '
     + 'credentialId picks the stored provider login and gitPatIds (comma-separated, one per host, "none" for no '
     + 'token) the git tokens the child gets. secretIds (comma-separated ids from secrets_list, "none" for none) '
-    + 'narrows the secrets it gets; omitted, it gets the project selection this session holds and grants marked inheritToChildren. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '
-    + 'when that hits a usage limit; the default "auto" moves it to another available one.',
+    + 'narrows the secrets selected for it; omitted, it inherits the project selection this session holds and grants marked inheritToChildren. Its own secrets_list shows which of them arrive. Non-inheritable grants cannot be requested. accountFailover "off" keeps the child on its account '
+    + 'when that hits a usage limit; the default "auto" moves it to another available one. '
+    + 'A repository this session does not have starts without its own agent settings (MCP servers, hooks, plugins, skills) '
+    + 'unless the owner allowed them for it; repositorySettingsReason in the result then says so, and only the owner can change it. '
+    + 'repositorySettings: false leaves them out in any case. '
+    + 'Values of this session\'s secrets in title and prompt are replaced by their names, such as [secret:DEPLOY_TOKEN], and the '
+    + 'result\'s note says so; the child gets a secret through secretIds.',
   inputSchema: createSchema
 }, async (body) => text(sanitizeSession(await client.create(withCredentialSelection(withExpiry(body))))));
 
@@ -120,7 +127,9 @@ register('secrets_list', {
 register('secret_request', {
   description: 'Ask the session owner for a secret you need (an API key, a token, a key file) instead '
     + 'of asking for it in the conversation. Give the name it should have (an environment variable '
-    + 'name, or a file name for ~/.secrets), delivery "env" or "file", and what it is for. The owner '
+    + 'name, or a file name for ~/.secrets), delivery "env" or "file", and what it is for. To sign in to a '
+    + 'website, use delivery "browser" and site (its https address): the person confirms the site, and '
+    + 'browser_type then types it by its name, without you ever having it. The owner '
     + 'gets a notification, enters the value in the web app and grants it to this session; you never '
     + 'see it here. Waits up to waitMinutes (default 10, at most 30) and returns status "provided" '
     + 'with where to find it, or "not provided" when the owner refused or did not answer. A secret '
@@ -128,7 +137,8 @@ register('secret_request', {
     + 'the session; a file appears in the running session.',
   inputSchema: z.object({
     name: z.string().min(1).max(64),
-    delivery: z.enum(['env', 'file']).optional().default('env'),
+    delivery: z.enum(['env', 'file', 'browser']).optional().default('env'),
+    site: z.string().max(2048).optional(),
     purpose: z.string().max(500).optional(),
     waitMinutes: z.number().min(0).max(30).optional()
   })
@@ -229,6 +239,18 @@ register('session_wait', {
 }, async ({ id, timeoutMs, intervalMs }) =>
   text(await waitForSession(childId => client.get(childId), id, { timeoutMs, intervalMs })));
 
+register('session_pause', {
+  description: 'Save and pause a running session. Pausing stops background processes. Check session_get for mode. Autonomous sessions require interrupt=true and only their owner can resume them. Wait for idle unless the owner explicitly wants to interrupt. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.',
+  inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
+    reason: z.string().min(1).max(500), interrupt: z.boolean().optional() })
+}, async ({ id, ...request }) => text(await client.control(id, 'pause', request)));
+
+register('session_resume', {
+  description: 'Resume a paused or failed session. Autonomous tasks must never have started. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt. If the owner paused, wait for the returned decision and repeat with its decisionId.',
+  inputSchema: z.object({ id: z.string().min(1).max(128), requestId: z.string().uuid(),
+    reason: z.string().min(1).max(500), decisionId: z.string().max(64).optional() })
+}, async ({ id, ...request }) => text(await client.control(id, 'resume', request)));
+
 register('session_delete', {
   description: 'Delete a descendant session (pod and record). Does not cascade to its children.',
   inputSchema: z.object({ id: z.string().min(1).max(128) })
@@ -236,8 +258,8 @@ register('session_delete', {
 
 register('session_convert', {
   description: 'Continue a finished or paused Autonomous descendant session as an Interactive one, so '
-    + 'a person can take its conversation on (hand them its id). Claude and Codex keep the conversation; '
-    + 'Cursor and OpenClaw start a new one in the same workspace. Resumes right away unless resume is '
+    + 'a person can take its conversation on (hand them its id). Claude, Codex, OpenCode and OpenClaw keep the conversation. '
+    + 'Cursor starts a new one in the same workspace. Resumes right away unless resume is '
     + 'false. Fails with sessions_backend_http_409 while the session is running or is not Autonomous.',
   inputSchema: z.object({
     sessionId: z.string().min(1).max(128),
@@ -259,9 +281,13 @@ register('agent_send', {
   description: 'Send a message/task to a peer agent (anyone in agents_list). "to" is a session id or a '
     + 'unique agent title (see agents_list); an ambiguous title fails with the candidate list. '
     + 'Shared sessions require collaborator access and accept normal priority only. '
-    + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority pushes into the '
-    + 'peer\'s running prompt; interrupt also stops the peer\'s current work first (implies priority). '
-    + 'The result\'s deliveredVia says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).',
+    + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority requests delivery during the '
+    + 'current turn. interrupt also requests a stop first (implies priority). '
+    + 'Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. '
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox). '
+    + 'deliveryNote explains queue timing when available. An answer is the only proof that it was read. '
+    + 'Values of this session\'s secrets are replaced by their names, such as [secret:DEPLOY_TOKEN], and the result\'s note says so; '
+    + 'a peer that needs the value asks for it with secret_request.',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),
@@ -292,8 +318,11 @@ register('agent_inbox', {
 
 if (process.env.AGENTHUB_CONTAINERS_ENABLED === '1') registerContainerTools(register, client);
 
-function safeError(error) {
+function safeError(error, tool) {
   if (error?.detail === 'chat_inbox_unsupported') return error.detail;
+  if (error?.message === 'sessions_backend_http_503' && error.detail === 'temporarily_unavailable_try_again')
+    return 'Open AgentHub could not take this request right now, so ' + ({ agent_send: 'the message was not sent. ', agents_list: 'there is no list. ', session_create: 'no session was created. ' }[tool] ?? 'nobody was asked. ')
+      + 'Wait about half a minute, then call this tool again with the same input.';
   const message = error instanceof Error ? error.message : '';
   const stable = [
     'sessions_backend_not_configured', 'sessions_backend_invalid_url',

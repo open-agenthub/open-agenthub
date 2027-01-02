@@ -34,6 +34,8 @@ test('every reserved name in the project file is found, and no other', t => {
 test('comments, trailing commas, a byte order mark and a url entry count as Cursor reads them', t => {
   const text = '\ufeff// ours\n{ "mcpServers": { /* a */ "agenthub_browser": { "url": "http://example.com/a//b", }, "x": { "command": ",}" }, }, }';
   assert.deepEqual(check(project(t, text)), [['agenthub_browser'], 0]);
+  for (const end of ['\r', '\r\n'])
+    assert.deepEqual(check(project(t, '// config' + end + config(RESERVED))), [RESERVED, 0]);
 });
 
 test('entries that Cursor drops do not count', t => {

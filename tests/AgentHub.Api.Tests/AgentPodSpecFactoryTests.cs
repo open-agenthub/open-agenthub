@@ -8,6 +8,36 @@ namespace AgentHub.Api.Tests;
 
 public class AgentPodSpecFactoryTests
 {
+    [Fact]
+    public void StartFilesOnlyGuardTheRequestedPods()
+    {
+        foreach (var agent in Enum.GetValues<AgentKind>())
+        {
+            var request = new CreateSessionRequest { Agent = agent, AuthMode = AgentAuthMode.ApiKey };
+            OpenClawApiKeySource? source = agent == AgentKind.OpenClaw ? OpenClawApiKeySource.OpenAI : null;
+            var ordinary = AgentPodSpecFactory.Build(Record(agent, request.AuthMode, SessionMode.Interactive, source), request, Context());
+            Assert.DoesNotContain(ordinary.InitContainers, c => c.Name == "check-start-files");
+            Assert.DoesNotContain(ordinary.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES");
+            var waiting = Record(agent, request.AuthMode, SessionMode.Interactive, source, files: StartFiles.New(
+                [new("one.txt", "text/plain", 5)], DateTime.UtcNow));
+            var pod = AgentPodSpecFactory.Build(waiting, request, Context());
+            var started = Record(agent, request.AuthMode, SessionMode.Interactive, source,
+                files: waiting.StartFiles! with { Started = true, Released = "old" });
+            var resumed = AgentPodSpecFactory.Build(started, request with { Mode = SessionMode.Autonomous, Prompt = "Run once" }, Context() with { StateGetUrl = "https://example.com/state" });
+            Assert.DoesNotContain(resumed.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES");
+            Assert.Contains(resumed.Containers.Single().Env, e => e.Name == "AGENTHUB_PROMPT" && e.Value == "Run once");
+            Assert.Equal("check-start-files", pod.InitContainers.First().Name);
+            Assert.Contains(pod.Containers.Single().Env, e => e.Name == "AGENTHUB_WAIT_FOR_FILES" && e.Value == "1");
+        }
+        var failure = SessionStartupFailure.FromPod(new V1Pod { Status = new()
+        {
+            InitContainerStatuses = [new() { Name = "check-start-files", Image = "runtime", ImageID = "runtime",
+                State = new() { Terminated = new() { ExitCode = 1 } } }]
+        } }, []);
+        Assert.True(failure!.Terminal);
+        Assert.Contains("too old to start with files", failure.Message);
+    }
+
     [Theory]
     [InlineData(AgentKind.Claude, SessionMode.Interactive, true)]
     [InlineData(AgentKind.Claude, SessionMode.Autonomous, false)]
@@ -938,6 +968,36 @@ public class AgentPodSpecFactoryTests
         finally { Directory.Delete(scratch, recursive: true); }
     }
 
+    [Fact]
+    public async Task CloneScript_TakesTheRepositoryAddressAsAnAddress()
+    {
+        // The real git, not the stand-in of the other tests: whether an address that begins with a
+        // dash is read as an option is git's decision.
+        if (OperatingSystem.IsWindows()) return;
+        var scratch = Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            var pod = Build(AgentKind.Claude, AgentAuthMode.Subscription, request => request with { RepoUrl = "https://example.com/repo" });
+            var clone = Assert.Single(pod.InitContainers, c => c.Name == "git-clone");
+            var marker = Path.Join(scratch, "marker");
+            Directory.CreateDirectory(Path.Join(scratch, "workspace"));
+            var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = scratch };
+            start.ArgumentList.Add("-c"); start.ArgumentList.Add(clone.Command[2].Replace("/workspace/", scratch + "/workspace/"));
+            start.Environment["HOME"] = scratch;
+            start.Environment["REPOS"] = $"repo\t\t--upload-pack=touch {marker};git-upload-pack";
+            start.Environment["TERMINATION_MESSAGE_PATH"] = Path.Join(scratch, "termination");
+            start.Environment["CLONE_RETRY_DELAYS"] = "";
+            using var process = System.Diagnostics.Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            Assert.NotEqual(0, process.ExitCode);
+            Assert.Contains("repository '--upload-pack=", await output + await error);
+            Assert.False(File.Exists(marker));
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
     [Theory]
     [InlineData("fatal: unable to access 'https://user:private-value@example.com/repo/': Could not resolve host: example.com")]
     [InlineData("fatal: unable to access 'https://example.com/repo/': Failed to connect to example.com port 443 after 3 ms: Couldn't connect to server")]
@@ -1018,8 +1078,9 @@ public class AgentPodSpecFactoryTests
     }
 
     private static SessionRecord Record(AgentKind agent, AgentAuthMode auth, SessionMode mode,
-        OpenClawApiKeySource? openClawApiKeySource = null, bool autoApprove = false) => new()
+        OpenClawApiKeySource? openClawApiKeySource = null, bool autoApprove = false, StartFiles? files = null) => new()
     {
+        StartFiles = files,
         Id = "session-id",
         Owner = "owner",
         Title = "Session",

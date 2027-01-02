@@ -2,8 +2,13 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { notASubcommand, ownArguments } = require('../common/prompt-argument');
 
+const { ruleParts } = require('../common/mcp-names');
 const modelEndpoint = require('../common/model-endpoint');
+const { writeCredentialFile } = require('../common/credential-install');
+const setupToken = require('./setup-token');
+const providerAddress = require('./provider-address');
 const { sessionSystemPrompt } = require('../common/platform-capabilities');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -13,6 +18,7 @@ function prepare(env) {
   if ((env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive') {
     env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION ??= '1';
   }
+  setupToken.load(env);
   const apiKey = env.ANTHROPIC_API_KEY;
   delete env.ANTHROPIC_API_KEY;
   if (env.AGENTHUB_STATE_RESTORED === undefined) {
@@ -25,10 +31,12 @@ function prepare(env) {
     // inherits; the CLI child gets it as ANTHROPIC_AUTH_TOKEN and nothing else does.
     const childEnv = modelEndpoint.claudeChildEnv(env);
     delete env[modelEndpoint.KEY_ENV];
+    providerAddress.remember(childEnv, true);
     return { childEnv };
   }
   const childEnv = {};
   if (apiKey !== undefined) childEnv.ANTHROPIC_API_KEY = apiKey;
+  providerAddress.remember(childEnv);
   // The model chosen at create (#461). The CLI reads it on every start, so a resumed conversation
   // keeps it too; the CLI's own /model still switches within the session.
   const model = String(env.AGENTHUB_MODEL_NAME || '').trim();
@@ -79,7 +87,11 @@ function builtInPolicyList(env) {
 function nativeAllowedTools(env) {
   const builtIns = builtInPolicyList(env);
   const mcpRules = structuredPolicyList(env, 'AGENTHUB_ALLOWED_MCP_TOOLS', 'MCP')
-    .map(rule => {
+    .flatMap(configured => {
+      // A rule may name the server as it is configured.
+      const parts = ruleParts(configured, env);
+      if (parts === false) return [];
+      const rule = parts ? `mcp__${parts.server}__${parts.tool}` : configured;
       if (!/^mcp__[A-Za-z0-9_-]+__(?:[A-Za-z0-9_-]+|\*)$/.test(rule)) {
         throw new Error(`Invalid Claude MCP policy entry: ${rule}`);
       }
@@ -111,7 +123,7 @@ function buildCommand(env, allowResume) {
       if (UUID.test(saved)) { sessionId = saved; env.AGENTHUB_CLAUDE_SESSION_ID = saved; }
     } catch {}
   }
-  const args = [];
+  const args = [...providerAddress.args(env, setupToken.inUse())];
 
   if (env.AGENTHUB_MCP_CONFIG) args.push('--mcp-config', env.AGENTHUB_MCP_CONFIG);
   else if (env.AGENTHUB_HAS_MCP === '1') args.push('--mcp-config', '/secrets/mcp/mcp.json');
@@ -139,9 +151,11 @@ function buildCommand(env, allowResume) {
   }
 
   if (mode !== 'interactive') {
-    args.push('-p', prompt, '--permission-mode', 'acceptEdits');
+    args.push('-p', '--permission-mode', 'acceptEdits');
     const allowed = nativeAllowedTools(env);
     if (allowed.length) args.push('--allowedTools', allowed.join(','));
+    // Last, and behind the separator: nothing after it is read as an option any more.
+    args.push('--', prompt);
     return { cmd: 'claude', args };
   }
 
@@ -153,7 +167,9 @@ function buildCommand(env, allowResume) {
   //
   // Never on a resume: the conversation already holds the task, and re-submitting it would make
   // a resumed session start its work from the top.
-  if (prompt && !resuming) args.push(prompt);
+  //
+  // Measured on 2.1.358: without -p the CLI still runs a subcommand named behind the separator.
+  if (prompt && !resuming) args.push('--', notASubcommand(prompt));
 
   // Set by the entrypoint when the pod has no credential at all; sign-in.sh signs in first and
   // then execs the same command, so the pid server.js tracks is the TUI's.
@@ -164,7 +180,7 @@ function buildCommand(env, allowResume) {
 }
 
 function isResumeCommand(command) {
-  return command.args.includes('--resume');
+  return ownArguments(command.args).includes('--resume');
 }
 
 // Only the CLI's own words ("No conversation found with session ID: …", "No conversation found
@@ -235,11 +251,12 @@ function transcriptElsewhere(home, sessionId, fileSystem) {
 // @anthropic-ai/claude-code 2.1.285 ("You've hit your limit", "You've hit your usage limit",
 // "Usage limit reached", "You're out of extra usage"; the runtime pins 2.1.287). Fallback
 // only: with the agenthub-fleet mod alive the session agent ignores these, because the mod
-// reports the rate-limit windows themselves (docs/account-limits.md). The reset is read off
+// reports the rate-limit windows themselves (docs/account-limits.md). 2.1.358 names the window:
+// "5-hour limit" with a hyphen, "weekly limit", "Opus limit". The reset is read off
 // the CLI's own "resets at 3pm" / "resets in 2h" suffix when it prints one.
 const RESET_SUFFIX = /resets?\s+(?:at|in)\s+([^.\n\r)]{1,40})/i;
 const limitPatterns = [
-  { pattern: /You've hit your (?:\w+ )?(?:usage )?limit/i, resetsAt: (match, text) => resetFromText(text, match.index) },
+  { pattern: /You've hit your (?:(?:\w+|\d+-hour) )?(?:usage )?limit/i, resetsAt: (match, text) => resetFromText(text, match.index) },
   { pattern: /\bUsage limit reached\b/, resetsAt: (match, text) => resetFromText(text, match.index) },
   { pattern: /You're out of extra usage/, resetsAt: (match, text) => resetFromText(text, match.index) }
 ];
@@ -275,7 +292,7 @@ module.exports = {
     // CLI also saves the switch as its default in ~/.claude/settings.json; the entrypoint rewrites
     // that file at every pod start, and ANTHROPIC_MODEL wins over it at an agent restart (checked
     // on 2.1.318), so the model the hub stores is the one a restart comes back on.
-    childEnv: model => ({ ANTHROPIC_MODEL: model })
+    childEnv: model => { providerAddress.switched(model); return { ANTHROPIC_MODEL: model }; }
   },
   contextClearCommand: '/clear',
   turnHooks: true,
@@ -319,7 +336,17 @@ module.exports = {
   prepare,
   // Same shape check the watcher applies before uploading, so a swap never installs a file the
   // watcher would then refuse to back up.
-  validCredential: require('./auth-watcher').validCredential,
+  validCredential: body => setupToken.parse(body) !== null || require('./auth-watcher').validCredential(body),
+  installCredential(env, body, target, fileSystem = fs) {
+    const token = setupToken.parse(body);
+    setupToken.use(token, env, fileSystem);
+    if (!token) writeCredentialFile(target, body, fileSystem);
+  },
+  // A renewed login belongs to another account than the token, and would end up in front of it.
+  takesLiveReload: (env, body) => !setupToken.active(env) && setupToken.parse(body) === null,
+  startEnv: setupToken.startEnv,
+  secretValues: setupToken.secretValues,
+  createAccountWatch: setupToken.createWatch,
   // Verified with 2.1.287: a running CLI keys its token cache on the file's mtime and sends the
   // next request with a file swapped in by rename, without a 401 first (issue #116).
   reloadsCredentialLive: true

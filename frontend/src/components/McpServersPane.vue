@@ -1,12 +1,15 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { computed, ref, onMounted } from 'vue'
 import { MCP_CUT_OFF } from '../lib/project-mcp.js'
 import { api } from '../api.js'
 import { hasLiteralMcpValues } from '../lib/mcp-literals.js'
+import { mcpNameProblem, sameNameInSession } from '../lib/mcp-names.js'
 import LibraryShareControls from './LibraryShareControls.vue'
 
 // Personal MCP library (mode=personal) or admin org catalog (mode=org).
 // Own / org entries are editable; personal entries shared by others are read-only.
+const actionDialog = ref(null)
 const props = defineProps({
   isAdmin: { type: Boolean, default: false },
   mode: { type: String, default: 'personal' } // 'personal' | 'org'
@@ -35,6 +38,9 @@ const formTab = ref('api')
 const form = ref(emptyForm())
 const formError = ref('')
 const saving = ref(false)
+const savedName = computed(() => items.value.find(item => item.id === editingId.value)?.name)
+const nameProblem = computed(() => mcpNameProblem(form.value.name, savedName.value))
+const nameTwin = computed(() => nameProblem.value ? null : sameNameInSession(form.value.name, items.value, editingId.value))
 const literalWarning = 'This raw entry contains literal header or environment values. When shared, it is delivered as written: recipients cannot see these values in the UI, but their agents can read them from the session MCP config. Use an API entry or a secret reference supported by your agent instead.'
 
 function emptyForm() {
@@ -107,6 +113,7 @@ async function save() {
   formError.value = ''
   const name = form.value.name.trim()
   if (!name) { formError.value = 'Name is required.'; return }
+  if (nameProblem.value) return
 
   saving.value = true
   try {
@@ -194,14 +201,16 @@ async function savedButPending(e) {
   return true
 }
 
-async function remove(item) {
-  if (!confirm(`Delete MCP server "${item.name}"? ${MCP_CUT_OFF}`)) return
-  error.value = ''
-  try {
-    if (isOrg.value) await api.deleteAdminMcpServer(item.id)
-    else await api.deleteMcpServer(item.id)
-    await load()
-  } catch (e) { if (!await savedButPending(e)) error.value = String(e.message || e) }
+function remove(item) {
+  actionDialog.value.open({ title: `Delete MCP server “${item.name}”?`, message: MCP_CUT_OFF, action: 'Delete server', focusAfter: '[data-mcp-add], [data-mcp-name]', cancel: 'Keep', danger: true,
+    run: async () => {
+      error.value = ''
+      try {
+        if (isOrg.value) await api.deleteAdminMcpServer(item.id)
+        else await api.deleteMcpServer(item.id)
+        await load()
+      } catch (e) { if (!await savedButPending(e)) throw e }
+    } })
 }
 
 // Sharing expander: personal owners on own items; org catalog always (admin tab).
@@ -221,6 +230,7 @@ const note = computed(() => isOrg.value
 
 <template>
   <div class="embed">
+    <ActionDialog ref="actionDialog" />
     <div class="embed-inner">
       <h3 class="pane-head">{{ title }}</h3>
       <p class="note">{{ note }}</p>
@@ -234,7 +244,15 @@ const note = computed(() => isOrg.value
           <button type="button" class="tab" data-mcp-tab-api :class="{ on: formTab === 'api' }" @click="formTab = 'api'">From API URL</button>
           <button type="button" class="tab" data-mcp-tab-raw :class="{ on: formTab === 'raw' }" @click="formTab = 'raw'">Raw MCP config</button>
         </div>
-        <div class="field"><label>Name</label><input v-model="form.name" data-mcp-name placeholder="docs-search" /></div>
+        <div class="field">
+          <label for="mcp-server-name">Name <span class="dim">— letters, digits, “.”, “-” and “_”</span></label>
+          <input id="mcp-server-name" v-model="form.name" data-mcp-name placeholder="docs-search"
+            :aria-invalid="!!nameProblem" aria-describedby="mcp-server-name-note" />
+          <div id="mcp-server-name-note" aria-live="polite">
+            <p v-if="nameProblem" class="err name-note" data-mcp-name-problem>{{ nameProblem }}</p>
+            <p v-else-if="nameTwin" class="note name-note" data-mcp-name-twin>Agents cannot tell this name from “{{ nameTwin }}”. A session with both gives one of them another name and shows it at the start.</p>
+          </div>
+        </div>
         <div class="field"><label>Description <span class="dim">— optional</span></label><input v-model="form.description" data-mcp-desc placeholder="What this server provides" /></div>
 
         <template v-if="formTab === 'api'">
@@ -270,7 +288,7 @@ const note = computed(() => isOrg.value
         <p v-if="formError" class="err" data-mcp-form-error>{{ formError }}</p>
         <div class="row">
           <button @click="formOpen = false">Cancel</button>
-          <button class="primary" data-mcp-save :disabled="saving || !form.name.trim()" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
+          <button class="primary" data-mcp-save :disabled="saving || !form.name.trim() || !!nameProblem" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
         </div>
       </div>
 
@@ -310,6 +328,7 @@ const note = computed(() => isOrg.value
 .literal-warning { padding: 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--strong); background: var(--panel-2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .pane-head { font-size: 22px; margin: 0 0 16px; }
 .note { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 0 0 16px; }
+.name-note { margin: 6px 0 0; }
 .row { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 .row.start { justify-content: flex-start; margin-bottom: 16px; }
 .form-card { padding: 18px 20px; margin-bottom: 16px; }
@@ -332,4 +351,5 @@ const note = computed(() => isOrg.value
 .muted { color: var(--muted); font-size: 12px; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
 @media (max-width: 620px) { .item-row { flex-wrap: wrap; } }
+@media (pointer: coarse) { .form-card button, .form-card .field > input, .form-card .field > select, .item-actions button { min-height: 44px; } }
 </style>

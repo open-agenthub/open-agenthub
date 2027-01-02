@@ -1,3 +1,5 @@
+import { sessionCapabilities } from './access.js'
+
 // Pure helpers for session status + terminal-tab display (unit-tested).
 
 /** Dot / badge colour per session phase (CSS custom properties). */
@@ -21,6 +23,18 @@ export function canPause(session) {
   return session.phase === 'Running' || session.phase === 'Pending'
 }
 
+/** A run nobody types into. */
+export function isUnattended(session) {
+  return ['autonomous', 'scheduled'].includes(String(session?.mode).toLowerCase())
+}
+
+/** Whether priority and interrupt can reach the agent while it works. Nobody types into an unattended run, and only
+ * Claude takes a message from inside the CLI (docs/priority-messages.md). The others refuse and work on, so neither is
+ * offered there. Whether Claude did take it tells the answer. */
+export function canPushMessage(session) {
+  return !isUnattended(session) || session?.agent === 'Claude'
+}
+
 /** Labels for the terminal tabs. */
 export const TAB_LABELS = { agent: 'Agent', shell: 'Shell' }
 
@@ -33,12 +47,21 @@ export function tabLabel(kind) {
  *  question dialog as "Question open" and a pending reply (#343) as "Your turn". */
 export function sessionStatus(session) {
   if (!session) return 'Unknown'
+  if (session.waitingForFiles) return WAITING_FOR_FILES
   if (session.questionOpen) return QUESTION_OPEN
   if (session.questionPending) return YOUR_TURN
   // The hub is bringing it back after the platform lost its pod (#621); its phase meanwhile is
   // whatever the dead or new pod says, which read as "Failed" or "Starting" for no reason of its own.
   if (session.interruption?.state === 'restarting') return RESTARTING
   return { Succeeded: 'Done', Pending: 'Starting' }[session.phase] || session.phase || 'Unknown'
+}
+
+export const WAITING_FOR_FILES = 'Waiting for files'
+
+export function needsFiles(session) {
+  const wait = session?.waitingForFiles
+  return Boolean(wait && sessionCapabilities(session).canManage && !session.uploadingStartFiles &&
+    (wait.readFailed || (!wait.confirming && wait.missing > 0)))
 }
 
 export const QUESTION_OPEN = 'Question open'
@@ -61,7 +84,7 @@ export function interruptionText(session) {
  *  shows the status and the status filters still find it. */
 export function needsYou(session) {
   if (session?.accessRole === 'Viewer') return false
-  return Boolean(session?.questionOpen || session?.questionPending)
+  return needsFiles(session) || Boolean(session?.questionOpen || session?.questionPending)
 }
 
 /** The tooltip over an open question dialog's marker: the question it asks (#361). */
@@ -72,6 +95,8 @@ export function questionTooltip(session) {
 
 /** The status as a person reads it. Someone who can only watch never has a turn. */
 export function statusLabel(session) {
+  if (session?.stoppedBy) return 'Stopped by ' + session.stoppedBy
+  if (session?.scheduleState === 'missing') return 'No schedule'
   const status = sessionStatus(session)
   return status === YOUR_TURN && session.accessRole === 'Viewer' ? 'Waiting for an answer' : status
 }
@@ -90,6 +115,7 @@ export const STATUS_STYLES = {
 }
 
 export function statusStyle(session) {
+  if (needsFiles(session)) return STATUS_STYLES[YOUR_TURN]
   return STATUS_STYLES[sessionStatus(session)] || { color: 'var(--muted)', bg: 'color-mix(in srgb, var(--muted) 10%, transparent)' }
 }
 
@@ -101,9 +127,10 @@ export function isSessionStopped(session) {
 /** The shape of a session's mark (components/SessionMark.vue): wants the person, failed, starting,
  *  running, or at rest. */
 export function sessionMark(session) {
+  if (session?.waitingForFiles) return needsFiles(session) ? 'ask' : 'rest'
   if (session?.questionOpen || session?.questionPending) return 'ask'
   if (session?.interruption?.state === 'restarting') return 'start'
-  if (session?.failureReason || session?.phase === 'Failed') return 'failed'
+  if (session?.failureReason || session?.phase === 'Failed' || session?.scheduleState === 'missing') return 'failed'
   if (session?.phase === 'Pending') return 'start'
   return session?.phase === 'Running' ? 'work' : 'rest'
 }
@@ -112,8 +139,11 @@ export function sessionMark(session) {
  *  the list carries no progress or result, so none is suggested. */
 export function sessionLine(session, now = new Date(), asking = false) {
   if (!session) return ''
+  if (session.stoppedBy) return statusLabel(session)
+  if (session.accessRole === 'Viewer' && session.phase === 'Running' && session.approvalPending === true) return 'Waiting for owner approval'
   if (session.questionOpen || asking) return 'Waiting for your answer'
   if (session.questionPending) return statusLabel(session)
+  if (session.scheduleState === 'missing') return 'No schedule'
   if (session.phase === 'Scheduled') {
     const next = session.nextRunAt && new Date(session.nextRunAt)
     // The weekday alone would be ambiguous from a week ahead on; then the date replaces it.

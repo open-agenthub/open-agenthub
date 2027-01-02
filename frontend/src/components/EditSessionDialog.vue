@@ -1,5 +1,7 @@
 <script setup>
 import CommitTrailer from "./CommitTrailer.vue"
+import RepositorySettings from "./RepositorySettings.vue"
+import { usedByDefault, useRepositoryChoices } from "../lib/repository-settings.js"
 import RoutineFields from './RoutineFields.vue'
 import RoutineBrowserField from './RoutineBrowserField.vue'
 import { systemPromptError } from '../lib/new-task.js'
@@ -53,19 +55,37 @@ const envSecretsDirty = computed(() => {
 })
 const resourcesPending = computed(() => resourcesDirty.value || props.session.resourcesPendingRestart)
 const secretsPending = computed(() => envSecretsDirty.value || props.session.secretsPendingRestart)
-const offerRestart = computed(() => !scheduled.value && canApplyNow(props.session) && (resourcesPending.value || secretsPending.value))
+const repos = ref([])
+// A session from before the choice has none and uses them. A repository that is added here counts as in New task, but
+// only ever to leave the settings out: what the session already does without is not switched on by a default.
+const settingsChoice = ref(null)
+const listedRepos = ref([])
+const { choices: settingsChoices, offUnlessChosen, read: readSettingsChoices } = useRepositoryChoices(() => api.repositorySettings(), () => api.sessionDefaults())
+const storedSettings = computed(() => props.session.repositorySettings ?? true)
+const addedRepos = computed(() => repos.value.filter(repo => !(props.session.repos || []).some(before => before.url === repo.url)))
+// Without a value the hub decides about the first repository by the administrator's default, so what the box shows has to be said.
+const firstRepository = computed(() => !scheduled.value && props.session.repositorySettings == null && !props.session.repos?.length && repos.value.length > 0)
+watch(() => addedRepos.value.length, count => { if (count) void readSettingsChoices() })
+const useSettings = computed({
+  get: () => settingsChoice.value ?? (storedSettings.value && usedByDefault(addedRepos.value, settingsChoices.value, listedRepos.value, offUnlessChosen.value)),
+  set: value => { settingsChoice.value = value }
+})
+const repositorySettingsDirty = computed(() => useSettings.value !== storedSettings.value)
+const repositorySettingsPending = computed(() => repositorySettingsDirty.value || props.session.repositorySettingsPendingRestart)
+const offerRestart = computed(() => !scheduled.value && canApplyNow(props.session) && (resourcesPending.value || secretsPending.value || repositorySettingsPending.value))
 // When the changes apply, said once beside Save.
 const nextStartNote = computed(() => !scheduled.value && !offerRestart.value && resourcesDirty.value && props.session.phase === 'Running')
 const timingNote = computed(() => {
+  if (scheduled.value && f.value.openedUploadSites && (!f.value.scheduledBrowser || f.value.uploadSites !== f.value.openedUploadSites))
+    return 'Removing upload websites takes effect immediately. Other changes apply next run.'
   if (scheduled.value) return 'Changes apply from the next scheduled run; a run in progress keeps going.'
   if (offerRestart.value && restartNow.value) return ''
   if (offerRestart.value) return `The new ${restartWhat.value} apply at the next start; everything else applies now.`
   if (nextStartNote.value) return `New resources apply at the session's next start; a running ${props.session.mode.toLowerCase()} session is not restarted for them.`
   return 'Title, auto approve, auto-delete and secret files apply now; image, root mode, resources, system prompt and secret variables at the next start.'
 })
-const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables'].filter(Boolean).join(' and '))
+const restartWhat = computed(() => [resourcesPending.value && 'resources', secretsPending.value && 'secret variables', repositorySettingsPending.value && 'repository setting'].filter(Boolean).join(' and '))
 const autoDelete = ref(autoDeleteForm(null))
-const repos = ref([])
 const developer = ref(null)
 const connected = ref(false)
 const busy = ref(false)
@@ -89,6 +109,13 @@ const ephemeralName = ref('')
 const ephemeralSaveToLibrary = ref(false)
 
 const scheduled = computed(() => props.session.mode === 'Scheduled')
+const sitesConflict = ref(null)
+const sitesNotice = ref(null)
+function resolveSites(useSaved) {
+  f.value.openedUploadSites = sitesConflict.value.join('\n')
+  if (useSaved) f.value.uploadSites = f.value.openedUploadSites
+  sitesConflict.value = null
+}
 // The task as this dialog last took it from the session (#728 review). The app refreshes the session
 // every few seconds without reopening the dialog, so comparing with the live prop would turn a task
 // changed elsewhere (another tab, MCP) into a "change" here, and saving a title would send the old
@@ -113,6 +140,7 @@ const taskMissing = computed(() => taskEdited.value && !f.value.prompt.trim())
 const automated = computed(() => props.session.mode !== 'Interactive')
 
 function reset(session) {
+  settingsChoice.value = null
   f.value = {
     title: session.title,
     timeZone: session.timeZone || 'Etc/UTC',
@@ -125,6 +153,8 @@ function reset(session) {
     runAsRoot: !!session.runAsRoot,
     autoApprove: !!session.autoApprove,
     scheduledBrowser: !!session.scheduledBrowser,
+    uploadSites: (session.routineUploadSites || []).join('\n'),
+    openedUploadSites: (session.routineUploadSites || []).join('\n'),
     autoUpdateRuntimeImages: session.autoUpdateRuntimeImages ?? 'default',
     mcpConfigJson: session.mcpConfigJson || '',
     projectId: session.projectId || '',
@@ -132,6 +162,7 @@ function reset(session) {
     credentialId: session.credentialId || '',
     accountFailover: session.accountFailover === 'off' ? 'off' : 'auto'
   }
+  sitesConflict.value = null
   currentTask.value = session.prompt || ''
   openedPrompt.value = session.prompt || ''
   autoDelete.value = autoDeleteForm(session)
@@ -228,12 +259,20 @@ async function save() {
     // Off has to be said as 0: null would mean "leave the stored deadline alone".
     const expiry = autoDeletePayload(autoDelete.value, { off: 0 })
     if (scheduled.value && props.session.schedule && !f.value.schedule.trim()) { error.value = 'Choose when this routine runs before you save it.'; busy.value = false; return }
+    // What the page showed at the click is the limit: a late answer can leave the settings out, never bring them in, and
+    // it must not add a restart that nobody was offered.
+    const shown = useSettings.value, restart = offerRestart.value && restartNow.value
+    if (settingsChoice.value === null && storedSettings.value && addedRepos.value.length) await readSettingsChoices()
+    const newSettings = shown && useSettings.value
     const payload = scheduled.value
       // Auto approve and the auto-delete deadline are not part of the pod spec, so they are
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;
       // the description ("" clears it) is plain metadata and applies immediately too.
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
           ...(f.value.scheduledBrowser !== !!props.session.scheduledBrowser ? { scheduledBrowser: f.value.scheduledBrowser } : {}),
+          ...(f.value.scheduledBrowser && f.value.uploadSites !== f.value.openedUploadSites
+            ? { routineUploadSites: f.value.uploadSites.split('\n').filter(line => line.trim()),
+                expectedRoutineUploadSites: f.value.openedUploadSites.split('\n').filter(Boolean) } : {}),
           // The task is patched into the CronJob's template like the schedule (#724). Sent only when
           // changed, so saving a title does not rewrite the template.
           ...(taskEdited.value ? { prompt: f.value.prompt, expectedPrompt: openedPrompt.value } : {}) }
@@ -255,6 +294,7 @@ async function save() {
           ...(ephemeralApiSources.length ? { ephemeralApiSources } : {}),
           projectId: f.value.projectId || null
         }
+    if (firstRepository.value || newSettings !== storedSettings.value) payload.repositorySettings = newSettings
     if (!scheduled.value && f.value.authMode !== 'Auto') {
       Object.assign(payload, agentPayload(f.value))
     }
@@ -273,9 +313,9 @@ async function save() {
     }
     if (f.value.autoUpdateRuntimeImages !== (props.session.autoUpdateRuntimeImages ?? 'default'))
       payload.autoUpdateRuntimeImages = f.value.autoUpdateRuntimeImages === 'default' ? null : f.value.autoUpdateRuntimeImages
-    const restart = offerRestart.value && restartNow.value
     if (restart && !await progress.confirm(props.session.id, 'Restart')) return
     let updated = await api.updateSession(props.session.id, payload)
+    if (payload.repositorySettings !== undefined && settingsChoice.value !== null) void api.rememberRepositorySettings(repos.value.map(repo => repo.url), payload.repositorySettings).catch(() => {})
     if (restart) {
       // Saved first, so a refused restart loses nothing: the values then apply at the next start.
       try {
@@ -293,6 +333,13 @@ async function save() {
     notify({ kind: 'ok', text: restart ? 'Saved. The session restarts with the new values.' : 'Session saved.' })
     emit('updated', updated)
   } catch (e) {
+    if (e.status === 409 && e.code === 'upload_sites_changed' && Array.isArray(e.body?.sites)) {
+      sitesConflict.value = e.body.sites
+      await nextTick()
+      sitesNotice.value?.scrollIntoView?.({ block: 'center' })
+      sitesNotice.value?.focus({ preventScroll: true })
+      return
+    }
     if (taskEdited.value && e.status === 409) {
       try {
         currentTask.value = (await api.getSession(props.session.id)).prompt || ''
@@ -321,8 +368,18 @@ async function save() {
 
       <div v-if="scheduled" class="card sect">
         <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
-        <RoutineBrowserField v-model="f.scheduledBrowser" :auto-approve="f.autoApprove"
+        <RoutineBrowserField v-model="f.scheduledBrowser" v-model:sites="f.uploadSites" :has-sites="!!f.openedUploadSites" :auto-approve="f.autoApprove"
           :updates-runtime="!!session.outdatedImage && !session.scheduledBrowser" :own-image="!!session.image" />
+        <div v-if="f.scheduledBrowser && sitesConflict" ref="sitesNotice" tabindex="-1" class="conflict" role="alert" data-sites-conflict>
+          <p>Upload websites changed elsewhere. Saving your list can allow a website again.</p>
+          <p>Currently saved</p>
+          <p v-if="!sitesConflict.length">No websites</p>
+          <p v-for="site in sitesConflict" :key="site"><bdi>{{ site }}</bdi></p>
+          <div class="conflict-actions">
+            <button type="button" data-sites-take @click="resolveSites(true)">Use saved list</button>
+            <button type="button" data-sites-keep @click="resolveSites(false)">Keep my list</button>
+          </div>
+        </div>
         <p class="note">A previous job may delay the run.</p>
       </div>
       <div class="card sect">
@@ -397,7 +454,12 @@ async function save() {
         </div>
         <div v-if="!scheduled" class="card sect">
           <label>Repositories</label>
-          <RepoPicker v-model="repos" @connected="connected = $event" />
+          <RepoPicker v-model="repos" @connected="connected = $event" @listed="listedRepos.push($event)" />
+          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" :agent="f.agent" />
+        </div>
+        <div v-else-if="repos.length" class="card sect">
+          <label>Repositories</label>
+          <RepositorySettings v-model="useSettings" :several="repos.length > 1" :agent="f.agent" note="Applies from the next run." />
         </div>
         <div class="card sect">
           <label>Git access</label>
@@ -456,7 +518,7 @@ async function save() {
           <span><b>Restart now to apply the new {{ restartWhat }}.</b> A turn in progress is interrupted; the conversation continues.</span>
         </label>
         <p v-if="secretWait" class="warn wait" role="status" data-secret-wait>{{ secretWait }} <button type="button" @click="showSecrets">Show secrets</button></p>
-        <button class="primary" data-submit :disabled="busy || secretOpen || secretClash || taskMissing || taskConflict" @click="save">{{ busy ? (offerRestart && restartNow ? 'Saving and restarting…' : 'Saving…') : (offerRestart && restartNow ? 'Save and restart' : 'Save changes') }}</button>
+        <button class="primary" data-submit :disabled="busy || secretOpen || secretClash || taskMissing || taskConflict || !!(f.scheduledBrowser && sitesConflict)" @click="save">{{ busy ? (offerRestart && restartNow ? 'Saving and restarting…' : 'Saving…') : (offerRestart && restartNow ? 'Save and restart' : 'Save changes') }}</button>
         <button @click="$emit('close')">Cancel</button>
         <span v-if="timingNote" class="dim note-inline" data-save-timing :data-resources-next-start="nextStartNote ? '' : null">{{ timingNote }}</span>
       </div>
@@ -479,7 +541,7 @@ async function save() {
 .hint { display: block; margin-top: 6px; color: var(--muted-3); font-size: 12px; }
 .hint.warn { margin-top: 6px; color: var(--warn); }
 .conflict { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--warn); border-radius: var(--radius); font-size: 12px; line-height: 1.5; color: var(--text); }
-.conflict p { margin: 0 0 8px; }
+.conflict p { overflow-wrap: anywhere; margin: 0 0 8px; }
 .conflict-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 /* Focus moved by Tab stays above the sticky footer (#728 review). */
 .embed-inner :deep(:is(input, select, textarea, button, summary)), .modal :deep(:is(input, select, textarea, button, summary)) { scroll-margin-bottom: 72px; }

@@ -40,3 +40,10 @@ it('carries an open question tool\'s questions as plain strings, only while it w
   expect(parseActivityFrame(JSON.stringify({ type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', reason: 'approval', questions })))
     .toEqual({ state: 'waiting', source: 'hooks', reason: 'approval' })
 })
+
+it('hears that an open approval still waits for the hub, and only then', () => {
+  const frame = more => JSON.stringify({ type: 'agenthub', subtype: 'activity', state: 'waiting', source: 'hooks', ...more })
+  expect(parseActivityFrame(frame({ reason: 'approval', hubAway: true })).hubAway).toBe(true)
+  expect(parseActivityFrame(frame({ reason: 'approval', hubAway: 'yes' }))).not.toHaveProperty('hubAway')
+  expect(parseActivityFrame(frame({ reason: 'answer', hubAway: true }))).not.toHaveProperty('hubAway')
+})

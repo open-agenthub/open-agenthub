@@ -1,3 +1,5 @@
+using AgentHub.Api.Persistence;
+using Microsoft.Extensions.Configuration;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
@@ -31,6 +33,97 @@ namespace AgentHub.Api.Tests;
 [Collection(SessionFileDeleteHttpCollection.Name)]
 public sealed class SessionFileDeleteHttpPostgresTests
 {
+    [PostgreSqlFact]
+    public async Task Sweep_releases_failed_uploads_after_a_day_with_their_content()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 3);
+        var old = await rig.UploadAsync("alice", "old.txt");
+        var recent = await rig.UploadAsync("alice", "recent.txt");
+        var ready = await rig.UploadAsync("alice", "ready.txt");
+        var locator = rig.Locator(old);
+        await using var db = new Npgsql.NpgsqlConnection(rig.Database.Configuration.GetConnectionString("Postgres"));
+        await db.OpenAsync();
+        await using var cmd = new Npgsql.NpgsqlCommand("""
+            UPDATE session_files SET state = CASE WHEN id = $1 THEN 'Ready' ELSE 'Failed' END,
+                created_at = now() - CASE WHEN id = $2 THEN interval '23 hours' ELSE interval '25 hours' END
+            WHERE session_id = 's1'
+            """, db);
+        cmd.Parameters.AddWithValue(ready);
+        cmd.Parameters.AddWithValue(recent);
+        Assert.Equal(3, await cmd.ExecuteNonQueryAsync());
+        var cleanup = new SessionFileCleanup(rig.Registry, rig.Artifacts, DispatchProxy.Create<IAgentFileClient, Unused>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SessionFileCleanup>.Instance);
+        var expired = Assert.Single(await rig.Registry.ExpireReservationsAsync(DateTime.UtcNow.AddMinutes(-15)));
+        Assert.Equal(old, expired.Id);
+        await cleanup.DeleteExpiredAsync(expired, null);
+        Assert.False(rig.Artifacts.Objects.ContainsKey(locator));
+        Assert.Equal(2, rig.Artifacts.Objects.Count);
+        Assert.Equal(SessionFileState.Deleted, (await rig.Registry.GetAsync("s1", old))!.State);
+        Assert.Equal(SessionFileState.Failed, (await rig.Registry.GetAsync("s1", recent))!.State);
+        Assert.Equal(new[] { "ready.txt" }, await rig.ListAsync("alice"));
+        await rig.ReserveAsync("alice", "next.txt");
+    }
+
+    [PostgreSqlFact]
+    public async Task Listing_can_count_pending_slots_without_showing_their_names()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 5);
+        await rig.ReserveAsync("alice", "pending.txt");
+        await rig.UploadAsync("alice", "done.txt");
+        foreach (var user in new[] { "bob", null })
+        {
+            var url = user is null ? $"/api/shared/{rig.ViewerLink}/files" : "/api/sessions/s1/files";
+            using var response = await rig.Send(user, HttpMethod.Get, url + "?includeUsage=true");
+            response.EnsureSuccessStatusCode();
+            var value = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(2, value.GetProperty("count").GetInt32());
+            Assert.Equal(5, value.GetProperty("limit").GetInt32());
+            Assert.Equal(1, value.GetProperty("files").GetArrayLength());
+            Assert.DoesNotContain("pending.txt", value.GetRawText());
+        }
+        Assert.Equal(new[] { "done.txt" }, await rig.ListAsync("alice"));
+    }
+
+    [PostgreSqlFact]
+    public async Task Agent_batch_releases_only_its_own_slots_and_records_a_shared_receipt()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 2);
+        var human = await rig.UploadAsync("alice", "input.txt");
+        const string root = "/internal/sessions/s1/files";
+        using var reserve = await rig.Send(null, HttpMethod.Post, root + "/reserve",
+            new { name = "output.txt", mimeType = "text/plain", size = 5 }, "callback-s1");
+        reserve.EnsureSuccessStatusCode();
+        var id = (await reserve.Content.ReadFromJsonAsync<InternalReserveFileResponse>())!.File.Id;
+        using var put = await rig.Send(null, HttpMethod.Put, $"{root}/{id}/content",
+            new ByteArrayContent("hello"u8.ToArray()), "callback-s1");
+        put.EnsureSuccessStatusCode();
+        using var complete = await rig.Send(null, HttpMethod.Post, $"{root}/{id}/complete", null, "callback-s1");
+        complete.EnsureSuccessStatusCode();
+        var locator = rig.Locator(id);
+        var batch = new { fileIds = new[] { human, id, id } };
+        Assert.Equal(HttpStatusCode.Unauthorized, await rig.SendAsync("alice", HttpMethod.Post, root + "/delete", batch));
+        using var oversized = await rig.Send(null, HttpMethod.Post, root + "/delete",
+            new { fileIds = Enumerable.Repeat(id, 51) }, "callback-s1");
+        Assert.Equal(HttpStatusCode.BadRequest, oversized.StatusCode);
+        using var answer = await rig.Send(null, HttpMethod.Post, root + "/delete", batch, "callback-s1");
+        answer.EnsureSuccessStatusCode();
+        var results = (await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results");
+        Assert.Equal(2, results.GetArrayLength());
+        Assert.False(results[0].GetProperty("deleted").GetBoolean());
+        Assert.True(results[1].GetProperty("deleted").GetBoolean());
+        Assert.False(rig.Artifacts.Objects.ContainsKey(locator));
+        Assert.Equal(new[] { "input.txt" }, await rig.ListAsync("alice"));
+        await rig.UploadAsync("bob", "another.txt");
+        foreach (var user in new[] { "alice", "bob", "carol", null })
+        {
+            var url = user is null ? $"/api/shared/{rig.ViewerLink}/files/deletions" : "/api/sessions/s1/files/deletions";
+            using var receipt = await rig.Send(user, HttpMethod.Get, url);
+            receipt.EnsureSuccessStatusCode();
+            var row = Assert.Single((await receipt.Content.ReadFromJsonAsync<FileDeletion[]>())!);
+            Assert.Equal("output.txt", Assert.Single(row.Names));
+        }
+    }
+
     [PostgreSqlFact]
     public async Task Owner_and_collaborator_delete_completed_files_and_viewers_cannot()
     {
@@ -145,6 +238,63 @@ public sealed class SessionFileDeleteHttpPostgresTests
         Assert.Null((await rig.Registry.GetPresentationAsync("s1"))!.FileId);
     }
 
+    [PostgreSqlFact]
+    public async Task StartFilesAreReservedOnceAndOnlyByTheOwner()
+    {
+        await using var rig = await Rig.StartAsync();
+        var state = StartFiles.New([new("one.txt", "text/plain", 5), new("two.txt", "text/plain", 5)], DateTime.UtcNow);
+        await using var db = new Npgsql.NpgsqlConnection(rig.Database.Configuration.GetConnectionString("Postgres"));
+        await db.OpenAsync();
+        await using var cmd = new Npgsql.NpgsqlCommand("UPDATE sessions SET start_files=$1::jsonb WHERE id='s1'", db);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(state));
+        await cmd.ExecuteNonQueryAsync();
+        const string url = "/api/sessions/s1/start-files";
+        foreach (var who in new[] { "bob", "carol" })
+            Assert.Equal(HttpStatusCode.NotFound, (await rig.Send(who, HttpMethod.Put, url + "/0", new StringContent("hello"))).StatusCode);
+        using var first = await rig.Send("alice", HttpMethod.Put, url + "/0", new StringContent("hello"));
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        var after = (await first.Content.ReadFromJsonAsync<StartFiles>())!;
+        Assert.False(after.Confirmed);
+        Assert.NotNull(after.Files[0].Id);
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Send("alice", HttpMethod.Put, url + "/0", new StringContent("hello"))).StatusCode);
+        Assert.Single(rig.Artifacts.Objects);
+        Assert.Equal(HttpStatusCode.Conflict, (await rig.Send("alice", HttpMethod.Post, url + "/without-missing", new { state.Revision })).StatusCode);
+        using var release = await rig.Send("alice", HttpMethod.Post, url + "/without-missing", new { after.Revision });
+        Assert.True((await release.Content.ReadFromJsonAsync<StartFiles>())!.Confirmed);
+    }
+
+    [PostgreSqlFact]
+    public async Task StartFilesReleaseOnlyTheLateUploadsOwnReservation()
+    {
+        await using var rig = await Rig.StartAsync();
+        var state = StartFiles.New([new("one.txt", "text/plain", 5)], DateTime.UtcNow);
+        await using var db = new Npgsql.NpgsqlConnection(rig.Database.Configuration.GetConnectionString("Postgres"));
+        await db.OpenAsync();
+        await using var cmd = new Npgsql.NpgsqlCommand("UPDATE sessions SET start_files=$1::jsonb WHERE id='s1'", db);
+        cmd.Parameters.AddWithValue(JsonSerializer.Serialize(state));
+        await cmd.ExecuteNonQueryAsync();
+
+        const string url = "/api/sessions/s1/start-files/0";
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.Artifacts.BeforePut = () => held.TrySetResult() ? resume.Task : Task.CompletedTask;
+        var first = rig.Send("alice", HttpMethod.Put, url, new StringContent("first"));
+        await held.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            var store = new StartFileStore(rig.Database.Configuration);
+            await store.ChangeAsync("alice", "s1", (s, now) => s.WithFile(0,
+                s.Files[0] with { UploadUntil = now.AddSeconds(-1) }), default);
+            using var second = await rig.Send("alice", HttpMethod.Put, url, new StringContent("again"));
+            Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        }
+        finally { resume.TrySetResult(); }
+        using var late = await first;
+        Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
+        Assert.Single(await rig.ListAsync("alice"));
+        Assert.Equal("again", System.Text.Encoding.UTF8.GetString(Assert.Single(rig.Artifacts.Objects).Value.Bytes));
+    }
+
     private sealed class Rig : IAsyncDisposable
     {
         private readonly WebApplication _app;
@@ -192,6 +342,10 @@ public sealed class SessionFileDeleteHttpPostgresTests
                 new SessionAccessService(database.Shares, new FakeEnterpriseLicense(licensed)));
             builder.Services.AddSingleton<IArtifactStore>(artifacts);
             builder.Services.AddSingleton(options);
+            builder.Services.AddSingleton<IAgentCallbackAuthorizer, AgentCallbackAuthorizer>();
+            builder.Services.AddSingleton(DispatchProxy.Create<IProjectFileAccess, Unused>());
+            builder.Services.AddSingleton<ISessionStore>(database.Sessions);
+            builder.Services.AddSingleton(new StartFileStore(database.Configuration));
             builder.Services.AddSingleton<ISessionFileService>(new SessionFileService(
                 registry, artifacts, DispatchProxy.Create<IAgentFileClient, Unused>(),
                 DispatchProxy.Create<ISessionService, Unused>(), options));
@@ -261,11 +415,12 @@ public sealed class SessionFileDeleteHttpPostgresTests
             return (response.StatusCode, json.RootElement.GetProperty("code").GetString());
         }
 
-        private async Task<HttpResponseMessage> Send(string? user, HttpMethod method, string path, object? body = null)
+        public async Task<HttpResponseMessage> Send(string? user, HttpMethod method, string path, object? body = null, string? callback = null)
         {
             using var request = new HttpRequestMessage(method, path);
+            if (callback is not null) request.Headers.Add("X-Agent-Token", callback);
             if (user is not null) request.Headers.Add(HeaderUser.Header, user);
-            if (body is not null) request.Content = JsonContent.Create(body);
+            if (body is not null) request.Content = body as HttpContent ?? JsonContent.Create(body);
             return await _http.SendAsync(request);
         }
 
@@ -301,7 +456,7 @@ public sealed class SessionFileDeleteHttpPostgresTests
     {
         protected override bool IsController(TypeInfo type) =>
             base.IsController(type) &&
-            (type == typeof(SessionFilesController) || type == typeof(SharedSessionFilesController));
+            (type == typeof(InternalSessionFilesController) || type == typeof(StartFilesController) || type == typeof(SessionFilesController) || type == typeof(SharedSessionFilesController));
     }
 
     public class Unused : DispatchProxy
@@ -315,11 +470,13 @@ public sealed class SessionFileDeleteHttpPostgresTests
         public System.Collections.Concurrent.ConcurrentDictionary<string, (byte[] Bytes, string? Type)> Objects { get; } = new();
         public bool IsConfigured => true;
         public bool CanServeBrowsersDirectly => false;
+        public Func<Task>? BeforePut { get; set; }
         public async Task<bool> TryPutStreamAsync(string key, Stream content, string? contentType,
             long? contentLength = null, CancellationToken ct = default)
         {
             using var buffer = new MemoryStream();
             await content.CopyToAsync(buffer, ct);
+            if (BeforePut is not null) await BeforePut();
             Objects[key] = (buffer.ToArray(), contentType);
             return true;
         }

@@ -18,7 +18,7 @@ namespace AgentHub.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("api/remote")]
-public sealed class RemoteController : ControllerBase
+public sealed class RemoteController : AgentResponseController
 {
     private readonly Func<string, CancellationToken, Task<RemoteCaller?>> _findCaller;
     private readonly ISessionService _svc;
@@ -26,6 +26,7 @@ public sealed class RemoteController : ControllerBase
     private readonly ISessionMessageDelivery? _delivery;
     private readonly ISessionContextClear? _contextClear;
     private readonly ExternalSessionAccess _external;
+    private readonly AgentControlStore? _controls;
 
     /// <remarks>
     /// Marked as the one to construct from the container. MVC builds a controller through
@@ -37,8 +38,8 @@ public sealed class RemoteController : ControllerBase
     [ActivatorUtilitiesConstructor]
     public RemoteController(ApiTokenStore tokens, ISessionService svc, ISessionMessageStore? messages = null,
         ISessionMessageDelivery? delivery = null, ISessionContextClear? contextClear = null,
-        ISessionAccessService? access = null, ISessionSharingService? sharing = null)
-        : this(tokens.FindCallerByTokenAsync, svc, messages, delivery, contextClear, access, sharing) { }
+        ISessionAccessService? access = null, ISessionSharingService? sharing = null, AgentControlStore? controls = null)
+        : this(tokens.FindCallerByTokenAsync, svc, messages, delivery, contextClear, access, sharing) { _controls = controls; }
 
     /// <summary>Test seam: resolve the caller (owner and scope) from a plaintext token without Postgres.</summary>
     public RemoteController(Func<string, CancellationToken, Task<RemoteCaller?>> findCallerByToken, ISessionService svc,
@@ -63,6 +64,16 @@ public sealed class RemoteController : ControllerBase
     private async Task<string?> ResolveOwnerAsync(CancellationToken ct) => (await ResolveCallerAsync(ct))?.Owner;
 
 
+    [HttpPost("sessions/{id}/control/{operation}")]
+    public async Task<IActionResult> Control(string id, string operation, ControlRequest request,
+        [FromServices] AgentControls controls, CancellationToken ct)
+    {
+        if (await ResolveCallerAsync(ct) is not { } caller) return Unauthorized();
+        if (operation is not ("resume" or "pause")) return NotFound();
+        return Ok(await controls.ActAsync(new(caller.Owner, $"via API token {caller.TokenName}"), id,
+            operation == "resume", request, ct));
+    }
+
     [HttpPost("sessions/{id}/context-clear")]
     public async Task<ActionResult<ContextClearOutcome>> ClearContext(string id,
         [FromBody] ContextClearRequest request, CancellationToken ct)
@@ -85,7 +96,7 @@ public sealed class RemoteController : ControllerBase
     {
         var caller = await ResolveCallerAsync(ct);
         if (caller is null) return Unauthorized();
-        if (req.ScheduledBrowser) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
+        if (req.ScheduledBrowser || req.RoutineUploadSites is not null) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
         try
         {
             if (caller.Scope is { } scope)
@@ -280,7 +291,23 @@ public sealed class RemoteController : ControllerBase
         // A task handed to the session is the owner using it (docs/session-expiry.md).
         await _svc.TouchActivityAsync(owner, target.Id, ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, null, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(AgentMessageDispatch.AnswerToPerson(message, delivery));
+    }
+
+    private async Task RecordScriptAsync(RemoteCaller caller, string id, bool pause)
+    {
+        if (_controls is null) return;
+        // A completed script operation must not look retryable because its audit write was interrupted.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
+        {
+            await _controls.RecordScriptAsync(caller.Owner, id, AgentControls.Label($"via API token {caller.TokenName}", 96), pause, limit.Token);
+        }
+        catch (Exception error) when (error is Npgsql.NpgsqlException or TimeoutException or OperationCanceledException)
+        {
+            HttpContext.RequestServices.GetRequiredService<ILogger<RemoteController>>()
+                .LogWarning("Could not record an API action on a session");
+        }
     }
 
     /// <summary>
@@ -293,9 +320,13 @@ public sealed class RemoteController : ControllerBase
     [HttpPost("sessions/{id}/pause")]
     public async Task<ActionResult<SessionInfo>> Pause(string id, CancellationToken ct)
     {
-        var owner = await ResolveOwnerAsync(ct);
-        if (owner is null) return Unauthorized();
-        try { return Ok(await _svc.PauseSessionAsync(owner, id, ct)); }
+        if (await ResolveCallerAsync(ct) is not { } caller) return Unauthorized();
+        try
+        {
+            var session = await _svc.PauseSessionAsync(caller.Owner, id, ct);
+            await RecordScriptAsync(caller, id, true);
+            return Ok(session);
+        }
         catch (InvalidOperationException e) { return Conflict(new { error = e.Message }); }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
@@ -306,9 +337,13 @@ public sealed class RemoteController : ControllerBase
     [HttpPost("sessions/{id}/resume")]
     public async Task<ActionResult<SessionInfo>> Resume(string id, CancellationToken ct)
     {
-        var owner = await ResolveOwnerAsync(ct);
-        if (owner is null) return Unauthorized();
-        try { return Ok(await _svc.ResumeSessionAsync(owner, id, ct)); }
+        if (await ResolveCallerAsync(ct) is not { } caller) return Unauthorized();
+        try
+        {
+            var session = await _svc.ResumeSessionAsync(caller.Owner, id, ct);
+            await RecordScriptAsync(caller, id, false);
+            return Ok(session);
+        }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (AgentNotAllowedException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Message); }
         catch (ArgumentException e) { return BadRequest(e.Message); }

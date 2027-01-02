@@ -7,6 +7,8 @@ namespace AgentHub.Api.Services;
 
 public sealed record SessionStartupFailure(string Step, string Message, bool Terminal)
 {
+    public const string SlowStart = "The session is still starting after five minutes.";
+
     public static SessionStartupFailure? FromPod(V1Pod? pod, IReadOnlyList<RepoRef> repos, string? memoryCeiling = null, SessionRecord? record = null)
     {
         var status = pod?.Status;
@@ -16,6 +18,8 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
             var init = status.InitContainerStatuses?.Contains(container) == true;
             if (container.State?.Terminated is { ExitCode: not 0 } dead)
             {
+                if (init && container.Name == "check-start-files")
+                    return Failure("initialization", "This runtime image is too old to start with files. Ask your administrator to update the agent runtime and resume the session.", true);
                 var step = container.Name == "git-clone" ? "clone" : init ? "initialization" : "agent start";
                 var detail = dead.Message ?? dead.Reason ?? $"Exit code {dead.ExitCode}";
                 if (step == "clone") detail = CloneDetail(detail, repos);
@@ -34,6 +38,8 @@ public sealed record SessionStartupFailure(string Step, string Message, bool Ter
         var unscheduled = status.Conditions?.FirstOrDefault(c => c.Type == "PodScheduled" && c.Status == "False");
         if (unscheduled is not null)
             return Failure("scheduling", $"No node for the session yet: {unscheduled.Message ?? unscheduled.Reason}. Check available cluster capacity and scheduling constraints.", false);
+        if (status.Phase == "Pending" && pod?.Metadata?.CreationTimestamp is { } created && DateTime.UtcNow - created >= TimeSpan.FromMinutes(5))
+            return new("starting", SlowStart, false);
         if (status.Phase == "Failed")
             return Failure("agent start", $"Session failed: {status.Message ?? status.Reason ?? "The pod failed without a diagnostic."}", true);
         return null;

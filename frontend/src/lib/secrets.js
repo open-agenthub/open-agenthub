@@ -7,8 +7,47 @@
 
 export const DELIVERIES = [
   { value: 'env', label: 'Environment variable' },
-  { value: 'file', label: 'File in ~/.secrets' }
+  { value: 'file', label: 'File in ~/.secrets' },
+  { value: 'browser', label: 'Typed into the browser' }
 ]
+export const deliveryOf = value => DELIVERIES.some(d => d.value === value) ? value : 'env'
+
+// What the person is told wherever they allow a website (docs/design/browser-secrets.md).
+export const BROWSER_RESET = 'First use can close tabs, discard unsaved input and sign out sites without cookies. Direct access (9222) turns off.'
+// SecretMask.MinLength.
+export const SHORT_SECRET_NOTE = 'Typing a browser secret by name requires at least 8 characters.'
+export const isShortSecret = value => Boolean(value) && [...value].length < 8
+
+/** The websites as typed, one per line. The hub checks them and reduces each to its origin. */
+export const parseSites = text => String(text || '').split(/[\s,]+/).filter(Boolean)
+
+const hostOf = site => { try { return new URL(site).host } catch { return '' } }
+function distance(a, b) {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) next[j] = Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+    row = next
+  }
+  return row[b.length]
+}
+
+/**
+ * Why a person should look twice at the website an agent asks for, or ''. The hub has already turned
+ * other alphabets into punycode; that is shown as it is and explained here. `allowed`: the websites the
+ * secret has so far.
+ */
+export function siteWarning(site, allowed = []) {
+  const host = hostOf(site)
+  if (host.split('.').some(label => label.startsWith('xn--'))) return 'This address uses letters of another alphabet and can look like a different website.'
+  const like = allowed.find(other => {
+    const known = hostOf(other)
+    if (!known || !host || known === host) return false
+    // "bank.example.other.example" belongs to other.example; "signin.bank.example" to bank.example.
+    return host.includes(known) && !host.endsWith(`.${known}`) || distance(host, known) <= 2
+  })
+  return like ? `This looks like ${like}, but it is a different website.` : ''
+}
 
 // SessionSecretStore.MaxValueBytes: the store counts UTF-8 bytes, not characters, so a key
 // with non-ASCII comments is refused by the server well before its character count says so.
@@ -58,7 +97,7 @@ export function deliveryError(error) {
 }
 
 export function deliveryLabel(delivery) {
-  return delivery === 'file' ? 'file' : 'env'
+  return deliveryOf(delivery)
 }
 
 /** The secrets a session in `project` can be given: the project's selection, or every stored one outside a project. */
@@ -126,6 +165,8 @@ export function secretConflicts(secrets) {
 
 /** Where a secret lands, as the agent would look for it. */
 export function secretPlace(secret) {
+  // Nowhere in the session: the agent has the name only.
+  if (secret.delivery === 'browser') return secret.name
   return secret.delivery === 'file' ? `~/.secrets/${secret.name}` : `$${secret.name}`
 }
 

@@ -4,12 +4,13 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SessionWorkspace from './SessionWorkspace.vue'
 
 const mocks = vi.hoisted(() => ({
-  capabilities: vi.fn(), list: vi.fn(), presentation: vi.fn(), dismiss: vi.fn(),
+  deletions: vi.fn(), capabilities: vi.fn(), list: vi.fn(), presentation: vi.fn(), dismiss: vi.fn(),
   reserve: vi.fn(), upload: vi.fn(), complete: vi.fn(), remove: vi.fn(), content: vi.fn()
 }))
 vi.mock('../api.js', () => ({
   api: {
     sessionFileCapabilities: mocks.capabilities,
+    fileDeletions: mocks.deletions,
     listSessionFiles: mocks.list,
     getFilePresentation: mocks.presentation,
     setFilePresentation: mocks.dismiss,
@@ -19,6 +20,7 @@ vi.mock('../api.js', () => ({
     deleteSessionFile: mocks.remove
   },
   getSharedFileCapabilities: mocks.capabilities,
+  sharedFileDeletions: mocks.deletions,
   listSharedSessionFiles: mocks.list,
   getSharedFilePresentation: mocks.presentation,
   getSessionFileContent: mocks.content,
@@ -37,6 +39,34 @@ describe('files workspace', () => {
     mocks.upload.mockResolvedValue({})
     mocks.complete.mockResolvedValue({ id: 'f-new', name: 'cv.pdf', mimeType: 'application/pdf', size: 9 })
     mocks.remove.mockResolvedValue({})
+  })
+
+  it('shows deletion receipts as plain text and drops them on a session change', async () => {
+    mocks.deletions.mockResolvedValueOnce([{ batch: 'b', at: '2027-01-02T09:30:00Z',
+      ids: ['f1', 'f2'], names: ['<b>notes</b>.txt', 'draft.txt'] }])
+    const wrapper = mount(SessionWorkspace, { props: { session: { id: 's1' } },
+      global: { stubs: { BrowserPane: true, FilePreview: true } } })
+    await flushPromises()
+    await wrapper.vm.show('files')
+    const line = wrapper.get('.deletion-lines')
+    expect(line.text()).toContain('Agent deleted 2 files')
+    expect(line.text()).toContain('<b>notes</b>.txt')
+    expect(line.find('b').exists()).toBe(false)
+    await wrapper.setProps({ session: { id: 's2' } })
+    await flushPromises()
+    expect(wrapper.find('.deletion-lines').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('lists the newest file first and opens that one', async () => {
+    mocks.list.mockResolvedValue([{ id: 'f1', name: 'a.png', size: 1, state: 'Ready', savedAt: '2027-01-01T08:00:00Z' }, { id: 'f2', name: 'a.png', size: 1, state: 'Ready', savedAt: '2027-01-01T09:00:00Z' }])
+    mocks.presentation.mockResolvedValue({ revision: 0, fileId: null })
+    const wrapper = mount(SessionWorkspace, { props: { session: { id: 's1' } }, global: { stubs: { BrowserPane: true, FilePreview: true } } })
+    await flushPromises()
+    await wrapper.vm.show('files')
+    await flushPromises()
+    expect(wrapper.findAll('[data-file]').map(row => row.attributes('data-file'))).toEqual(['f2', 'f1'])
+    expect(wrapper.get('[data-file="f2"]').classes()).toContain('active')
   })
 
   it('opens Files when a newer presentation revision selects a file', async () => {
@@ -223,4 +253,24 @@ describe('files workspace', () => {
       wrapper.unmount()
     })
   })
+})
+
+it('retires receipts from the conversation after a day but keeps them in Files', async () => {
+  const { provideFileDeletions } = await import('../lib/file-deletions.js')
+  const { default: Lines } = await import('./FileDeletionLines.vue')
+  vi.useFakeTimers()
+  const wrapper = mount({
+    components: { Lines },
+    setup() { return provideFileDeletions({ session: { id: 's1' } }) },
+    template: '<div><Lines recent-only /><Lines /></div>'
+  })
+  try {
+    mocks.deletions.mockResolvedValueOnce([{ batch: 'a', at: new Date().toISOString(), ids: ['f'], names: ['draft'] }])
+    await wrapper.vm.refresh()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll('.deletion-lines')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(86400000)
+    expect(wrapper.findAll('.deletion-lines')).toHaveLength(1)
+    expect(wrapper.text()).toContain('draft')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
 })

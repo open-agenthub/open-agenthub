@@ -537,11 +537,15 @@ test('common transport always archives when the agent exits, unchanged state and
   assert.equal(signatures(harness).length, 1);
 });
 
-function watcherHarness(probesUntilGone, extra = {}) {
+function watcherHarness(probesUntilGone, extra = {}, state = 'S') {
   const events = [];
   let probes = 0;
   const harness = createHarness({}, {}, {
-    files: { '/tmp/agenthub-auth-watcher.pid': '4242\n' },
+    files: {
+      '/tmp/agenthub-auth-watcher.pid': '4242\n',
+      '/proc/4242': '',
+      '/proc/4242/stat': `4242 (node) ${state} ${'0 '.repeat(18)}123 0`
+    },
     kill(pid, signal) {
       events.push([pid, signal]);
       if (signal === 0 && ++probes >= probesUntilGone) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
@@ -557,6 +561,20 @@ test('common transport lets the credential watcher flush before it exits on SIGT
 
   assert.deepEqual(events[0], [4242, 'SIGTERM']);
   assert.deepEqual(events.slice(1), [[4242, 0], [4242, 0], [4242, 0]]);
+  assert.deepEqual(harness.exits, [0]);
+});
+
+test('an incomplete process status does not end the wait for a watcher', () => {
+  const { harness, events } = watcherHarness(2, {}, '');
+  harness.signals.SIGTERM();
+  assert.deepEqual(events, [[4242, 'SIGTERM'], [4242, 0], [4242, 0]]);
+  assert.deepEqual(harness.exits, [0]);
+});
+
+test('an exited watcher needs no further wait while its PID is still listed', () => {
+  const { harness, events } = watcherHarness(Infinity, {}, 'Z');
+  harness.signals.SIGTERM();
+  assert.deepEqual(events, [[4242, 'SIGTERM'], [4242, 0]]);
   assert.deepEqual(harness.exits, [0]);
 });
 
@@ -603,6 +621,21 @@ test('a failed agent exit leaves the CLI\'s last words as the termination messag
     'Test exited with code 1: Starting | Failed to authenticate: OAuth session expired and could not be refreshed'
   ]);
   assert.deepEqual(harness.exits, [1]);
+});
+
+test('only an unattended run that succeeded reports the answer before the skill reminder', async t => {
+  const reminderTurn = require('../../common/reminder-turn');
+  t.mock.method(reminderTurn, 'runSummary', () => 'The real answer.');
+  for (const [mode, exitCode, expected] of [['autonomous', 0, 'The real answer.'], ['scheduled', 0, 'The real answer.'],
+    ['autonomous', 1, undefined], ['interactive', 0, undefined]]) {
+    const harness = createHarness({ AGENTHUB_MODE: mode, TERMINATION_MESSAGE_PATH: '/run/termination',
+      AGENTHUB_CALLBACK_URL: 'https://example.com/internal/sessions/proof', AGENTHUB_CALLBACK_TOKEN: 'synthetic-proof-token' });
+    harness.terminals[0].emitExit({ exitCode, signal: 0 });
+    await settle(harness);
+    const last = harness.requests.filter(request => request.url.endsWith('/status')).at(-1);
+    assert.equal(JSON.parse(last.options.body).status, exitCode ? 'Failed' : 'Succeeded');
+    assert.equal(JSON.parse(last.options.body).summary, expected, mode + ' ' + exitCode);
+  }
 });
 
 test('a signal-killed PTY with code zero reports failure and retains its termination reason', async () => {
@@ -801,6 +834,51 @@ test('a scheduled run names itself and repeats a lost report within one deadline
   await settled();
   assert.equal(other.statuses.length, 1);
   assert.equal('X-Agent-Run' in other.statuses[0].headers || 'X-Agent-Pod' in other.statuses[0].headers || 'signal' in other.statuses[0], false);
+});
+
+test('a run that the hub counts as failed ends its pod with an error, and no other does (#975)', async () => {
+  const run = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a', AGENTHUB_POD_UID: 'pod-a' };
+  const { AGENTHUB_RUN_UID: _, ...session } = run;
+  const failed = { status: 200, json: async () => ({ status: 'Failed' }) };
+  for (const [environment, answer, exitCode, expected] of [
+    [run, failed, 0, 1], [run, failed, 3, 3], [run, { status: 204 }, 0, 0], [session, failed, 0, 0],
+    [run, { status: 200, json: async () => ({}) }, 0, 0]
+  ]) {
+    const harness = createHarness(environment, {}, {
+      fetchResponse: (url, options) => url.endsWith('/status') && JSON.parse(options.body).status !== 'Running'
+        ? { ok: true, text: async () => '', ...answer } : { ok: true, status: 204, text: async () => '' }
+    });
+    harness.terminals[0].emitExit({ exitCode, signal: 0 });
+    await waitForExport(() => harness.exits.length > 0);
+    assert.deepEqual(harness.exits, [expected]);
+  }
+});
+
+test('an answer that breaks off is asked for again until the deadline, and the pod then ends once (#975)', async () => {
+  const run = { AGENTHUB_CALLBACK_URL: 'https://backend.invalid/internal/session', AGENTHUB_CALLBACK_TOKEN: 'synthetic', AGENTHUB_RUN_UID: 'run-a', AGENTHUB_POD_UID: 'pod-a' };
+  const cutOff = { ok: true, status: 200, text: async () => '', json: async () => { throw new Error('cut off'); } };
+  const failed = { ...cutOff, json: async () => ({ status: 'Failed' }) };
+  // Broken once; broken every time; broken once, and then the hub cannot be reached any more.
+  for (const [answers, reports] of [[[cutOff, failed], 2], [[cutOff], 12], [[cutOff, { ok: false, status: 503, text: async () => '' }], 12]]) {
+    let clock = 1000;
+    const ends = [];
+    const harness = createHarness(run, {}, {
+      now: () => clock,
+      fetchResponse: (url, options) => {
+        if (!url.endsWith('/status') || JSON.parse(options.body).status === 'Running') return { ok: true, status: 204, text: async () => '' };
+        ends.push(clock);
+        return answers[Math.min(ends.length, answers.length) - 1];
+      },
+      setTimeout: (callback, ms) => { if (ms === 5000) clock += ms; setImmediate(callback); return { unref() {} }; }
+    });
+    const began = clock;
+    harness.terminals[0].emitExit({ exitCode: 0, signal: 0 });
+    await waitForExport(() => harness.exits.length > 0);
+    for (let turn = 0; turn < 40; turn += 1) await tick();
+    assert.equal(ends.length, reports);
+    assert.ok(ends.at(-1) - began < 60_000);
+    assert.deepEqual(harness.exits, [1]);
+  }
 });
 
 test('no "Running" follows once a run reports its end (#974)', async () => {

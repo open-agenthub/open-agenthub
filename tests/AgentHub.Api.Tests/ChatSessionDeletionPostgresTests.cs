@@ -162,6 +162,27 @@ public class ChatSessionDeletionPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task Signal_ShowsThePreparedTitleEverywhere()
+    {
+        const string raw = "example-value-0123456789";
+        await using var db = await PostgresPurgeDatabase.CreateAsync();
+        var signal = await SignalRig.CreateAsync(db);
+        await AddSession(db, "aaaa1111");
+        var session = (await db.Sessions.GetByIdAsync("aaaa1111"))!;
+        session.Title = $"Deploy {raw}";
+        await db.Sessions.UpsertAsync(session);
+        await signal.Notifier.NotifyAsync(session, "question", "Hello");
+        await signal.SendAsync("!sessions");
+        await signal.SendAsync("!use aaaa");
+        await db.Bindings.RemoveSessionAsync("aaaa1111", session.Title);
+        await db.Sessions.DeleteAsync("aaaa1111");
+        await signal.SendAsync("please continue");
+        // The header, the message, the list, the choice, and the answer for the deleted session.
+        Assert.Equal(5, signal.Sent.Count);
+        Assert.All(signal.Sent, text => { Assert.Contains("Deploy [secret:TOKEN]", text); Assert.DoesNotContain(raw, text); });
+    }
+
+    [PostgreSqlFact]
     public async Task Signal_ExpiryNoticeAfterTheDeleteStillReachesTheChat()
     {
         await using var db = await PostgresPurgeDatabase.CreateAsync();
@@ -304,6 +325,53 @@ public class ChatSessionDeletionPostgresTests
         Assert.Equal("s3", (await db.Bindings.GetActiveAsync("telegram", "chat-1"))?.SessionId);
     }
 
+    // #1120: in the conversation there is, never a new one, and nothing about a switch that worked.
+    [PostgreSqlFact]
+    public async Task Signal_TellsAboutAnAccount_OnlyInAnExistingConversation()
+    {
+        await using var db = await PostgresPurgeDatabase.CreateAsync();
+        var signal = await SignalRig.CreateAsync(db);
+        var session = new SessionRecord { Id = "aaaa1111", Owner = "alice", Title = "Nightly", CallbackToken = "cb-a" };
+        await db.Sessions.UpsertAsync(session);
+
+        Assert.False(await signal.Notifier.HasConversationAsync(session, default));
+        await signal.Notifier.NotifyAsync(session, "account-exhausted", "at its limit");
+        Assert.Empty(signal.Sent);
+
+        await db.Bindings.UpsertAsync(new("signal", "aaaa1111", "alice", SignalRig.Number, null, null, false));
+        Assert.True(await signal.Notifier.HasConversationAsync(session, default));
+        await signal.Notifier.NotifyAsync(session, "account-switched", "moved");
+        await signal.Notifier.NotifyAsync(session, "account-exhausted", "at its limit");
+        Assert.Equal("🤖 Nightly (#aaaa)\n⚠️ at its limit", Assert.Single(signal.Sent));
+        // Quoting it reaches the session, as with its other messages.
+        Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM chat_messages WHERE session_id = 'aaaa1111'"));
+    }
+
+    [PostgreSqlFact]
+    public async Task Signal_TheQuestionFollowsTheHeader_AndAnswersFindTheirMessage()
+    {
+        await using var db = await PostgresPurgeDatabase.CreateAsync();
+        var signal = await SignalRig.CreateAsync(db);
+        var session = new SessionRecord { Id = "aaaa1111", Owner = "alice", Title = "Nightly", CallbackToken = "cb-a" };
+        await db.Sessions.UpsertAsync(session);
+
+        await signal.Notifier.NotifyAsync(session, "question", "Which colour?");
+        await signal.Notifier.NotifyAsync(session, "question", "And which size?");
+        Assert.Collection(signal.Sent,
+            header => Assert.Contains("Quote a message of this session", header),
+            first => Assert.Contains("Which colour?", first),
+            second => Assert.Contains("And which size?", second));
+        Assert.Equal(SignalRig.Number, (await db.Bindings.GetAsync("signal", "aaaa1111"))?.ChatId);
+        Assert.Equal("aaaa1111", await db.Bindings.GetSessionByMessageAsync("signal", SignalRig.Number, "1002"));
+
+        Assert.True(await signal.Permissions.CreateAsync(new() { Id = "p1", SessionId = "aaaa1111", Owner = "alice", Tool = "Bash" }));
+        Assert.True(await signal.Prompts.PostAsync((await signal.Permissions.GetAsync("p1"))!));
+        Assert.StartsWith("🔒 The agent wants to use Bash", signal.Sent.Last());
+        await signal.DispatchAsync(new { reaction = new { emoji = "👍", targetSentTimestamp = 1004 } });
+        Assert.Equal("allow", await signal.Permissions.GetDecisionAsync("p1"));
+        Assert.Equal("✅ Allowed — Bash", signal.Sent.Last());
+    }
+
     internal sealed class SignalRig
     {
         public const string Number = "+15550100";
@@ -312,6 +380,7 @@ public class ChatSessionDeletionPostgresTests
         public required SignalReceiveService Receiver { get; init; }
         public required SignalNotifier Notifier { get; init; }
         public required PermissionStore Permissions { get; init; }
+        public required SignalPermissionNotifier Prompts { get; init; }
 
         public static async Task<SignalRig> CreateAsync(PostgresPurgeDatabase db, ApprovalSharingPolicy? sharing = null)
         {
@@ -330,8 +399,9 @@ public class ChatSessionDeletionPostgresTests
             var receiver = new SignalReceiveService(opts, client, db.Bindings, db.Users, permissions, sessions,
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator, null!, db.Config,
                 NullLogger<SignalReceiveService>.Instance);
-            var notifier = new SignalNotifier(opts, client, db.Bindings, db.Users, indicator, db.Config, NullLogger<SignalNotifier>.Instance);
-            return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier, Permissions = permissions };
+            var notifier = new SignalNotifier(opts, client, db.Bindings, db.Users, indicator, db.Config, NullLogger<SignalNotifier>.Instance, new ChatTitles(() => sessions));
+            return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier, Permissions = permissions,
+                Prompts = new(opts, client, db.Bindings, db.Users, permissions) };
         }
 
         public Task SendAsync(string text) => DispatchAsync(new { message = text });
@@ -351,6 +421,7 @@ public class ChatSessionDeletionPostgresTests
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
             nameof(ISessionService.ListSessionsAsync) => ListAsync((string)args![0]!),
+            nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(text => text.Replace("example-value-0123456789", "[secret:TOKEN]")),
             nameof(ISessionService.GetSessionAsync) => GetAsync((string)args![0]!, (string)args[1]!),
             _ => throw new NotSupportedException(method.Name)
         };
@@ -369,7 +440,8 @@ public class ChatSessionDeletionPostgresTests
 
     private sealed class RecordingFactory(List<string> sent) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(new Recorder(sent));
+        private readonly Recorder _recorder = new(sent);
+        public HttpClient CreateClient(string name) => new(_recorder, disposeHandler: false);
 
         private sealed class Recorder(List<string> sent) : HttpMessageHandler
         {
@@ -379,7 +451,7 @@ public class ChatSessionDeletionPostgresTests
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 lock (sent) sent.Add(body.RootElement.GetProperty("message").GetString()!);
                 return new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new StringContent($"{{\"timestamp\":{Interlocked.Increment(ref _timestamp)}}}") };
+                { Content = new StringContent($"{{\"timestamp\":\"{Interlocked.Increment(ref _timestamp)}\"}}") }; // a string, as the real service
             }
         }
     }

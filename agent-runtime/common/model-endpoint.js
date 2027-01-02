@@ -172,4 +172,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { FIRST_TOKEN_TIMEOUT_MS, KEY_ENV, KEYLESS_TOKEN, PROTOCOLS, claudeBaseUrl, claudeChildEnv, probe, settings };
+module.exports = { FIRST_TOKEN_TIMEOUT_MS, KEY_ENV, KEYLESS_TOKEN, PROTOCOLS, claudeBaseUrl, claudeChildEnv, probe, settings, writeTermination };

@@ -1,4 +1,5 @@
 <script setup>
+import MissingSchedule from './MissingSchedule.vue'
 import SessionMark from './SessionMark.vue'
 import SessionMenu from './workspace/SessionMenu.vue'
 import NavIcon from './NavIcon.vue'
@@ -62,7 +63,7 @@ const filtered = computed(() => own.value
   .filter(s => sessionMatches(s, props.query))
   .filter(s => props.routines || filter.value === 'All' || sessionStatus(s) === filter.value
     // An open question is the person's turn as well, and the count above includes it.
-    || filter.value === YOUR_TURN && s.questionOpen))
+    || filter.value === YOUR_TURN && (s.questionOpen || needsYou(s))))
 
 const groups = computed(() => {
   const names = [...new Set(filtered.value.map(groupKey))]
@@ -74,13 +75,13 @@ const groups = computed(() => {
 
 const counts = computed(() => ({
   total: own.value.length,
-  running: own.value.filter(s => ['Running', 'Pending'].includes(s.phase)).length,
+  running: own.value.filter(s => !s.waitingForFiles && ['Running', 'Pending'].includes(s.phase)).length,
   waiting: own.value.filter(needsYou).length
 }))
 
 function repoLine(s) {
   const repo = repoShortName(sessionRepoUrl(s))
-  return [s.schedule && `Next run ${formatNextRun(s.nextRunAt, s.timeZone)}`, scheduleWords(s.schedule), repo].filter(Boolean).join(' · ')
+  return [s.schedule && s.scheduleState !== 'missing' && `Next run ${formatNextRun(s.nextRunAt, s.timeZone)}`, scheduleWords(s.schedule), repo].filter(Boolean).join(' · ')
 }
 </script>
 <template>
@@ -128,6 +129,7 @@ function repoLine(s) {
               </div>
               <div v-if="s.description" class="row-desc" data-session-description>{{ s.description }}</div>
               <div v-if="repoLine(s)" class="row-repo">{{ repoLine(s) }}</div>
+              <MissingSchedule :session="s" @click.stop />
               <div v-if="s.secretsPendingRestart" class="row-resources" data-secrets-pending><span class="pending">secret variables change at the next restart</span></div>
               <div v-if="s.resources" class="row-resources" :class="{ 'wide-only': !s.resourcesPendingRestart }" data-session-resources title="Request / limit">{{ resourceSummary(s.resources) }}<span v-if="s.resourcesPendingRestart" class="pending" data-resources-pending> · applies at the next restart</span></div>
             </div>

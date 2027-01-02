@@ -74,7 +74,20 @@ public class SessionExpirySweepServiceTests
         Assert.Equal(1, await sweep.SweepOnceAsync(Now, CancellationToken.None));
         Assert.Equal([("bob", "b")], sessions.Deleted);
         // The lock of the one it did take was released again.
-        Assert.Equal(["b"], locks.Released);
+        Assert.Equal([SessionLease.ChatDelivery("a"), "b", SessionLease.ChatDelivery("b")], locks.Released);
+    }
+
+    [Fact]
+    public async Task AChatReplyOnItsWay_KeepsTheSession()
+    {
+        var store = new FakeStore(Due("a", "alice"), Due("b", "bob"));
+        var sessions = new FakeSessions();
+        var locks = new FakeLock { Held = [SessionLease.ChatDelivery("a")] };
+
+        Assert.Equal(1, await Sweep(store, sessions, locks, new FakeNotifier()).SweepOnceAsync(Now, CancellationToken.None));
+        Assert.Equal([("bob", "b")], sessions.Deleted);
+        // Not even asked for: the order of the two locks is fixed.
+        Assert.DoesNotContain("a", locks.Released);
     }
 
     [Fact]
@@ -87,7 +100,7 @@ public class SessionExpirySweepServiceTests
 
         Assert.Equal(1, await sweep.SweepOnceAsync(Now, CancellationToken.None));
         Assert.Equal([("alice", "a"), ("bob", "b")], sessions.Attempted);
-        Assert.Equal(["a", "b"], locks.Released);
+        Assert.Equal(["a", SessionLease.ChatDelivery("a"), "b", SessionLease.ChatDelivery("b")], locks.Released);
     }
 
     [Theory]

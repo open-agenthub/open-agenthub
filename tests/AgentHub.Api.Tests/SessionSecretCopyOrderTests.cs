@@ -133,6 +133,91 @@ public class SessionSecretCopyOrderTests
         Assert.False(rig.HasSecret(ScheduleClusterRig.CopyName(delivery)));
     }
 
+    [Theory, MemberData(nameof(Deliveries))]
+    public async Task ManyTexts_ShareOneLookAtTheCopies(string delivery)
+    {
+        var (rig, _) = await InteractiveAsync(delivery, grant: true);
+        await using var __ = rig;
+        await rig.Service.SyncSessionSecretsAsync("owner");
+        var value = rig.Copy(delivery)[Name];
+        rig.SecretReads.Clear();
+
+        var texts = await rig.Service.MaskSessionTextsAsync("sid", ["", "plain", $"a {value} b", value + value]);
+
+        Assert.Equal(["", "plain", $"a [secret:{Name}] b", $"[secret:{Name}][secret:{Name}]"], texts);
+        // Browser-only values have no session copy, so the batch also needs the owner's store once.
+        var ownerStore = Assert.Single(rig.SecretReads, name => name.StartsWith("usersecrets-", StringComparison.Ordinal));
+        Assert.True(rig.HasSecret(ownerStore));
+        string[] sources = ["mcp-sid", "sessionenv-sid", "sessionsecrets-sid", ownerStore];
+        Assert.Equal(sources, rig.SecretReads.Order(StringComparer.Ordinal));
+        Assert.Equal(texts[2], await rig.Service.MaskSessionSecretsAsync("sid", $"a {value} b"));
+        foreach (var source in sources)
+        {
+            rig.UnreadableSecret = source;
+            await Assert.ThrowsAnyAsync<Exception>(() => rig.Service.MaskSessionTextsAsync("sid", ["plain"]));
+        }
+    }
+
+    [Fact]
+    public async Task ANameThatBecameReserved_LeavesTheCopy_ButStaysMasked_AndCanBeRemoved()
+    {
+        var (rig, id) = await InteractiveAsync("env", grant: true);
+        await using var _ = rig;
+        rig.RenameStored(Name, "NODE_SAMPLE");
+        await rig.Service.SyncSessionSecretsAsync("owner");
+
+        Assert.Empty(rig.Copy("env"));
+        Assert.NotNull(Assert.Single(await rig.Service.ListSessionSecretsAsync("owner"), s => s.Id == id).Notice);
+        // The running container still has the value, and so can what it prints.
+        Assert.Equal("a [secret:NODE_SAMPLE] b", await rig.Service.MaskSessionSecretsAsync("sid", $"a {One} b"));
+        Assert.Equal("a [secret:NODE_SAMPLE] b", (await rig.Service.OwnerMaskAsync("owner"))($"a {One} b"));
+
+        await rig.Service.UpsertSessionSecretAsync("owner", new("RENAMED", "env", null, null, id));
+        Assert.Equal(One, rig.Copy("env")["RENAMED"]);
+        await rig.Service.DeleteSessionSecretAsync("owner", id);
+        Assert.DoesNotContain(await rig.Service.ListSessionSecretsAsync("owner"), s => s.Id == id);
+    }
+
+    [Fact]
+    public async Task ASecretWhoseNameIsReservedNow_CannotBeGranted_UntilTheAnswerChangesIt()
+    {
+        var (rig, id) = await InteractiveAsync("env", grant: false);
+        await using var _ = rig;
+        rig.RenameStored(Name, "NODE_SAMPLE");
+
+        var refused = await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.GrantSessionSecretAsync("owner", "sid", id));
+        Assert.Equal(SessionSecretStore.WithheldNotice, refused.Message);
+        await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.EnsureSecretGrantFitsAsync("owner", "sid", id, null));
+        await Assert.ThrowsAsync<ArgumentException>(() => rig.Service.EnsureSecretGrantFitsAsync("owner", "sid", id, new("NODE_SAMPLE", "env", Two, null, id)));
+
+        var asFile = new UpsertSessionSecretRequest("NODE_SAMPLE", "file", null, null, id);
+        await rig.Service.EnsureSecretGrantFitsAsync("owner", "sid", id, asFile);
+        await rig.Service.UpsertSessionSecretAsync("owner", asFile);
+        await rig.Service.GrantSessionSecretAsync("owner", "sid", id);
+        Assert.Equal(One, rig.Copy("file")["NODE_SAMPLE"]);
+    }
+
+    [Fact]
+    public async Task OwnerMask_IsReadOnce_AndForgottenWithEveryWrite()
+    {
+        var (rig, id) = await InteractiveAsync("env", grant: false);
+        await using var _ = rig;
+        rig.SecretReads.Clear();
+        // Many messages at once, about sessions that hold the secret and others that do not.
+        var masks = await Task.WhenAll(Enumerable.Range(0, 50).Select(_ => rig.Service.OwnerMaskAsync("owner")));
+        // The person's secrets and their Claude accounts, which can hold a setup token.
+        Assert.Equal(2, rig.SecretReads.Count);
+        Assert.Equal(2, rig.SecretReads.Distinct().Count());
+        Assert.All(masks, mask => Assert.Equal($"[secret:{Name}] old", mask($"{One} old")));
+
+        await rig.Service.UpsertSessionSecretAsync("owner", new(Name, "env", "changed-value-1", null, id));
+        Assert.Equal($"[secret:{Name}]", (await rig.Service.OwnerMaskAsync("owner"))("changed-value-1"));
+        await rig.Service.UpsertSessionSecretAsync("owner", new("SHORT", "env", "deploy", null));
+        Assert.Equal("Now deploy it", (await rig.Service.OwnerMaskAsync("owner"))("Now deploy it"));
+        await rig.Service.DeleteSessionSecretAsync("owner", id);
+        Assert.Equal("changed-value-1", (await rig.Service.OwnerMaskAsync("owner"))("changed-value-1"));
+    }
+
     [Fact]
     public async Task RepeatedConflicts_WithdrawTheCopies()
     {
@@ -238,7 +323,7 @@ public class SessionSecretCopyOrderTests
 
         await HeldAsync(rig, delivery, () => first.GrantSessionSecretAsync("owner", "sid", id), async () =>
         {
-            Assert.Equal(1L, await SessionSecretCopyLockTests.TerminateHolderAsync(database, "sid"));
+            Assert.Equal(1L, await database.TerminateLockHolderAsync("sid", 4));
             // Not blocked any more; it finishes while the first write is still on its way.
             await second.UpdateSessionAsync("owner", "sid", new UpdateSessionRequest { SecretGrants = [] });
         }, wait: 5000);
@@ -540,7 +625,7 @@ public class SessionSecretCopyLockTests
         await using var database = await PostgresSharingDatabase.CreateAsync();
         var id = Guid.NewGuid().ToString("n");
         await using var held = await Lock(database).AcquireAsync(id);
-        Assert.Equal(1L, await TerminateHolderAsync(database, id));
+        Assert.Equal(1L, await database.TerminateLockHolderAsync(id, 4));
         await Assert.ThrowsAsync<SessionSecretCopyLockLostException>(held.EnsureHeldAsync);
     }
 
@@ -570,18 +655,6 @@ public class SessionSecretCopyLockTests
             await using var held = await copies.AcquireAsync(ids[0]);
             await store.GetByIdAsync("none");
         })).WaitAsync(TimeSpan.FromSeconds(10));
-    }
-
-    internal static async Task<long> TerminateHolderAsync(PostgresSharingDatabase database, string id)
-    {
-        await using var connection = new NpgsqlConnection(database.Configuration.GetConnectionString("Postgres"));
-        await connection.OpenAsync();
-        await using var command = new NpgsqlCommand("""
-            SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1
-              AND ((classid::bigint << 32) | objid::bigint) = hashtextextended(@id, 4)
-            """, connection);
-        command.Parameters.AddWithValue("id", id);
-        return (long)(await command.ExecuteScalarAsync())!;
     }
 
     [PostgreSqlFact]

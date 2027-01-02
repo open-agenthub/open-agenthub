@@ -19,7 +19,7 @@ defineEmits(['select', 'remove', 'resume', 'pause', 'edit', 'duplicate', 'share'
 
 const now = useClock()
 const asking = inject('sessionsAsking', ref(new Set()))
-function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished) }
+function hasProblem(s) { return Boolean(s.failureReason || s.secretsWithdrawn || s.scheduleSecretsOutdated || s.scheduleMoveUnfinished || s.scheduleState === 'missing') }
 const isShared = s => Boolean(s.accessRole) && s.accessRole !== 'Owner'
 function access(s) {
   if (!isShared(s)) return ''
@@ -49,6 +49,7 @@ watch(() => props.active, id => {
            A reason alone does not mean the session never started: running out of memory after hours leaves
            one too. And a pod that still tries to pull its image has one without having failed. -->
       <div v-if="s.failureReason" class="startup-failure" data-session-failure-marker>{{ s.phase === 'Failed' ? 'Failed' : 'Cannot start' }} · open for details</div>
+      <div v-if="s.scheduleState === 'missing'" class="startup-failure" data-schedule-missing>No schedule · does not run</div>
       <div v-if="s.secretsWithdrawn" class="startup-failure" data-secrets-withdrawn>Secrets withdrawn · open to retry</div>
       <div v-if="s.scheduleSecretsOutdated" class="startup-failure" data-schedule-secrets-outdated>Schedule secrets outdated · open to update</div>
       <div v-if="s.scheduleMoveUnfinished" class="startup-failure" data-schedule-move-unfinished>Move unfinished · schedule paused</div>
@@ -57,7 +58,7 @@ watch(() => props.active, id => {
            narrow sidebar cuts the agent, then the mode. -->
       <!-- The role comes first and also next to a problem: it decides what the person may do about it, and
            the end of the line is what a long group name cuts off. -->
-      <div class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.mode" data-session-mode>{{ isShared(s) || !hasProblem(s) ? ' · ' : '' }}{{ modeLabel(s.mode) }}</span><span v-if="s.agent && s.phase === 'Running' && !hasProblem(s)" data-session-agent> · {{ s.agent }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
+      <div class="meta"><span v-if="isShared(s)" data-session-role>{{ s.accessRole }}</span><span v-if="!hasProblem(s)" data-session-line>{{ isShared(s) ? ' · ' : '' }}{{ sessionLine(s, undefined, asking.has(s.id)) }}</span><span v-if="s.mode" data-session-mode>{{ isShared(s) || !hasProblem(s) ? ' · ' : '' }}{{ modeLabel(s.mode) }}</span><span v-if="s.agent && !s.waitingForFiles && s.phase === 'Running' && !hasProblem(s)" data-session-agent> · {{ s.agent }}</span><span v-if="s.sharedBy"> · by {{ s.sharedBy }}</span><span v-if="s.sharedViaProject" data-shared-via-project> · via project {{ s.sharedViaProject }}</span><span v-else-if="s.sharedViaGroup" data-shared-via-group> · via group {{ groupLabel(s.sharedViaGroup) }}</span><span v-if="s.parentTitle" :title="'Child of ' + s.parentTitle" data-child-marker> · child of {{ s.parentTitle }}</span></div>
       <!-- Auto-delete takes the session away, so near its end it has a line of its own that is not cut off. -->
       <div v-if="deletesSoon(s, now)" class="meta expires" data-expires-at>{{ deletesIn(s, now) }}</div>
     </div>

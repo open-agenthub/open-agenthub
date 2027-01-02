@@ -30,6 +30,7 @@ catch (AgentHub.Api.Auth.HubAuthConfigurationException e)
     Console.Error.WriteLine($"FATAL: {e.Message}");
     return 1;
 }
+AgentHub.Api.Services.OutgoingRequestLog.Register(builder.Services);
 builder.Services.AddSharedDataProtection(builder.Configuration);
 builder.Services.AddSingleton(hubAuth);
 if (hubAuth.Mode == HubAuthMode.ApiKey)
@@ -46,6 +47,7 @@ builder.Services.AddKubernetesFailureLogging();
 builder.Services.AddControllers().AddJsonOptions(o =>
     o.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 builder.Services.AddSingleton<AgentHub.Api.Persistence.SessionDefaultsStore>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.RepositorySettingsChoices>();
 builder.Services.AddSingleton<ISessionService, KubernetesSessionService>();
 builder.Services.AddSingleton<AgentHub.Api.Files.ISessionFileRegistry, AgentHub.Api.Files.PostgresSessionFileRegistry>();
 builder.Services.AddHttpContextAccessor();
@@ -60,11 +62,16 @@ builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionExecutionStore, A
 builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionStore, AgentHub.Api.Persistence.PostgresSessionStore>();
 builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionMessageStore, AgentHub.Api.Persistence.PostgresSessionMessageStore>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserLeaseStore, AgentHub.Api.Browser.PostgresBrowserLeaseStore>();
+builder.Services.AddSingleton<AgentHub.Api.Browser.BrowserDownloads>();
+builder.Services.AddSingleton<AgentHub.Api.Browser.BrowserUploadStore>();
+builder.Services.AddTransient<AgentHub.Api.Browser.BrowserUploads>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserSessionLock, AgentHub.Api.Browser.PostgresBrowserSessionLock>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IAgentPodIdentityResolver, AgentHub.Api.Browser.KubernetesAgentPodIdentityResolver>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserRequestAuthorizer, AgentHub.Api.Browser.BrowserRequestAuthorizer>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserClusterClient, AgentHub.Api.Browser.KubernetesBrowserClusterClient>();
-builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>();
+builder.Services.AddHttpClient<AgentHub.Api.Browser.IBrowserRuntimeClient, AgentHub.Api.Browser.BrowserRuntimeClient>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+builder.Services.AddSingleton<AgentHub.Api.Browser.RunBlocks>();
 builder.Services.AddSingleton<AgentHub.Api.Browser.IBrowserService, AgentHub.Api.Browser.KubernetesBrowserService>();
 builder.Services.AddHostedService<AgentHub.Api.Browser.BrowserReconcileService>();
 // One instance serves both roles: the hosted service owns the LISTEN connection that the
@@ -103,6 +110,8 @@ builder.Services.AddHttpClient("mcp-gateway")
         AllowAutoRedirect = false
     });
 builder.Services.AddSingleton<AgentHub.Api.Library.ISkillStore, AgentHub.Api.Library.SkillStore>();
+builder.Services.AddHostedService<AgentHub.Api.Library.SkillSearchVectorWorker>();
+builder.Services.AddSingleton<AgentHub.Api.Library.SkillBrowser>();
 // EE share matrix: registered as the core ILibraryShareReader so access resolution
 // consults real shares when the license is enabled (EmptyLibraryShareReader unused).
 builder.Services.AddSingleton<AgentHub.Api.Ee.Library.LibraryShareStore>();
@@ -123,6 +132,20 @@ builder.Services.AddSingleton<ISessionAccessStore>(sp => sp.GetRequiredService<S
 builder.Services.AddSingleton<ISessionMcpPolicyReader>(sp => sp.GetRequiredService<SessionShareStore>());
 builder.Services.AddSingleton<ISessionShareStatus>(sp => sp.GetRequiredService<SessionShareStore>());
 builder.Services.AddSingleton<ISessionAccessService, SessionAccessService>();
+builder.Services.AddSingleton<SharedChatStore>();
+// The relay observes decisions, so resolve the service only when a delivery finishes late.
+builder.Services.AddSingleton<Func<AgentHub.Api.Services.DecisionRequestService>>(sp =>
+    () => sp.GetRequiredService<AgentHub.Api.Services.DecisionRequestService>());
+builder.Services.AddKeyedSingleton<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries, (sp, _) =>
+    new(sp.GetRequiredService<ILogger<AgentHub.Api.Chat.ChatDeliveries>>(), sp.GetService<IHostApplicationLifetime>()) { MaxTotal = 2000, SharedPause = TimeSpan.FromSeconds(2) });
+// Not AddHostedService: it keeps one registration for each type, and the owner's queue is of the same.
+builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredKeyedService<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries));
+builder.Services.AddSingleton<ISharedChat, SharedTelegramChat>();
+builder.Services.AddSingleton<ISharedChat, SharedSlackChat>();
+builder.Services.AddSingleton<ISharedChat, SharedSignalChat>();
+builder.Services.AddSingleton<SharedChatRelay>();
+builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
+builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedChatRelay>());
 builder.Services.AddSingleton<ISharedSessionHistory, SharedSessionHistory>();
 builder.Services.AddSingleton<ExternalShareLinkService>();
 // Every sharing surface (web, token API, MCP) goes through this one service, which holds the
@@ -160,6 +183,7 @@ else
 var sessionFileOptions = builder.Configuration.GetSection("Files")
     .Get<AgentHub.Api.Files.SessionFileOptions>() ?? new AgentHub.Api.Files.SessionFileOptions();
 builder.Services.AddSingleton(sessionFileOptions);
+builder.Services.AddSingleton<AgentHub.Api.Persistence.StartFileStore>();
 // Everything that sends a session's callback token or credentials to its pod goes through
 // IAgentPodRequests: the address is confirmed as the session's live pod before each request, and
 // its client follows no redirect (#177, docs/transcripts.md "Which pod gets the token").
@@ -194,6 +218,8 @@ builder.Services.AddHostedService<AgentHub.Api.Files.SessionFilePreviewWorker>()
 builder.Services.AddHttpClient<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Notifications.N8nNotifier>();
 builder.Services.AddHttpClient();
 AgentHub.Api.Controllers.Dictation.Register(builder.Services);
+// A wrong order stops the start instead of sending audio somewhere nobody chose.
+var dictationSources = AgentHub.Api.Controllers.Dictation.Sources(builder.Configuration);
 // Connected-provider tokens: renewed before they expire, one renewal per owner and provider across
 // replicas, and handed to running sessions as they change (docs/git-credentials.md, issue #289).
 var gitOAuthRefresh = builder.Configuration.GetSection("AgentHub:GitOAuthRefresh")
@@ -238,8 +264,7 @@ builder.Services.AddSingleton<AgentHub.Api.Ee.Identity.UserGroupStore>();
 builder.Services.AddSingleton(AgentHub.Api.Ee.Identity.GroupSourceOptions.From(builder.Configuration));
 builder.Services.AddSingleton<AgentHub.Api.Ee.Identity.IGroupSource, AgentHub.Api.Ee.Identity.GroupSource>();
 builder.Services.AddSingleton<AgentHub.Api.Ee.Identity.IdpGroupSync>();
-// Userinfo is called with the user's access token, so neither request nor response is logged.
-builder.Services.AddHttpClient(AgentHub.Api.Ee.Identity.GroupSourceOptions.HttpClientName).RemoveAllLoggers();
+builder.Services.AddHttpClient(AgentHub.Api.Ee.Identity.GroupSourceOptions.HttpClientName);
 builder.Services.AddSingleton<AgentHub.Api.Ee.Usage.UsageLimitStore>();
 builder.Services.AddSingleton<AgentHub.Api.Usage.IAdminUsageLimitProvider, AgentHub.Api.Ee.Usage.EeUsageLimitProvider>();
 builder.Services.AddSingleton<AgentHub.Api.Admin.IAdminRoleProvider, AgentHub.Api.Ee.Usage.GroupRoleAdminProvider>();
@@ -265,13 +290,16 @@ builder.Services.AddSingleton<AgentHub.Api.Services.IScheduledRuns>(_ => new Age
     new k8s.Kubernetes(k8s.KubernetesClientConfiguration.IsInCluster() ? k8s.KubernetesClientConfiguration.InClusterConfig() : k8s.KubernetesClientConfiguration.BuildConfigFromConfigFile()),
     builder.Configuration["AgentHub:Namespace"] ?? "agenthub-sessions"));
 builder.Services.AddSingleton<AgentHub.Api.Persistence.RunReports>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.RunStops>();
 // Both the request path and redirect targets can contain bot credentials.
-builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName).RemoveAllLoggers()
+builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFiles>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFollowUps>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatFollowUps>());
 builder.Services.AddHostedService<AgentHub.Api.Chat.ChatCompletionWorker>();
+builder.Services.AddSingleton<AgentHub.Api.Chat.ChatDeliveries>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatDeliveries>());
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatBindingStore>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.IChatSessionCleanup>(sp => sp.GetRequiredService<AgentHub.Api.Chat.ChatBindingStore>());
 builder.Services.AddSingleton<AgentHub.Api.Chat.WorkingIndicator>();
@@ -282,13 +310,14 @@ builder.Services.AddSingleton<AgentHub.Api.Chat.ChatRepoService>();
 var telegramOpts = builder.Configuration.GetSection("Chat:Telegram").Get<AgentHub.Api.Chat.Telegram.TelegramOptions>() ?? new();
 builder.Services.AddSingleton(telegramOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramClient>();
-// The bot token is part of every Telegram request path, and the HTTP client factory's default
-// loggers write the full request URI — drop them for this client so the token stays out of the logs.
-builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpClientName).RemoveAllLoggers();
+builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpClientName);
 var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Api.Chat.Signal.SignalOptions>() ?? new();
 builder.Services.AddSingleton(signalOpts);
+builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalNotices>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
+AgentHub.Api.Chat.Signal.SignalClient.AddHttpClient(builder.Services);
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatLinkCodeStore>();
+builder.Services.AddSingleton(sp => new AgentHub.Api.Chat.ChatTitles(sp.GetRequiredService<ISessionService>));
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramConversationFactory>();
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Chat.Telegram.TelegramNotifier>();
 
@@ -357,6 +386,11 @@ builder.Services.AddHostedService<SessionExpirySweepService>();
 builder.Services.AddSingleton<AgentHub.Api.Persistence.ISessionInterruptionStore, AgentHub.Api.Persistence.PostgresSessionInterruptionStore>();
 builder.Services.AddSingleton(sp => SessionInterruptionOptions.From(sp.GetRequiredService<IConfiguration>()));
 builder.Services.AddSingleton<ISessionRecoveryRuntime>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
+builder.Services.AddSingleton<AgentHub.Api.Persistence.StartProblemStore>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.AgentControlStore>();
+builder.Services.AddSingleton<AgentControlPolicy>();
+builder.Services.AddSingleton<AgentControls>();
+builder.Services.AddSingleton<StartProblemMonitor>();
 builder.Services.AddHostedService<SessionInterruptionRecoveryService>();
 builder.Services.AddSingleton<TranscriptHistoryTrim>();
 builder.Services.AddHostedService<TranscriptHistoryTrimService>();
@@ -371,7 +405,8 @@ var claudeLoginRefresh = builder.Configuration.GetSection("AgentHub:ClaudeLoginR
 builder.Services.AddSingleton(claudeLoginRefresh);
 builder.Services.AddSingleton<IProviderLoginRepository>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<IProviderLoginLock, PostgresProviderLoginLock>();
-builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>().RemoveAllLoggers();
+builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>();
+builder.Services.AddSingleton<AccountNotices>();
 builder.Services.AddSingleton<ClaudeLoginRefresher>();
 builder.Services.AddSingleton<IClaudeLoginSync>(sp => sp.GetRequiredService<ClaudeLoginRefresher>());
 builder.Services.AddHostedService<ClaudeLoginRefreshService>();
@@ -650,6 +685,7 @@ await AgentHub.Api.Persistence.SchemaMigrationLock.RunAsync(app.Configuration, a
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Ee.Slack.SlackThreadStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Chat.ChatLinkCodeStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Persistence.UserDirectory>().InitializeAsync();
+        await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Chat.Signal.SignalNotices>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Permissions.PermissionStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Persistence.ISecretRequestStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Persistence.IDecisionRequestStore>().InitializeAsync();
@@ -777,25 +813,28 @@ app.UseRateLimiter();
 // Enterprise: the user's IdP groups are synced on their own schedule (IdpGroupSync), because a
 // userinfo source needs its own failure handling and must not hold up the directory record.
 {
-    var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>();
+    // Web and MCP are remembered apart: an MCP client that calls all day would otherwise use up the turn
+    // of the web sign-in, which is the one that knows the person's name.
+    var seen = new System.Collections.Concurrent.ConcurrentDictionary<(string Owner, bool Mcp), DateTime>();
     var refreshEvery = TimeSpan.FromMinutes(5);
     app.Use(async (ctx, next) =>
     {
         if (ctx.User.Identity?.IsAuthenticated == true)
         {
             var owner = ctx.User.FindFirstValue("preferred_username") ?? ctx.User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var mcp = McpSignIn.Accepted(ctx);
             var now = DateTime.UtcNow;
-            if (owner is not null && (!seen.TryGetValue(owner, out var last) || now - last >= refreshEvery))
+            if (owner is not null && (!seen.TryGetValue((owner, mcp), out var last) || now - last >= refreshEvery))
             {
-                seen[owner] = now; // benign race: a concurrent request only repeats the upsert
-                var email = ctx.User.FindFirstValue(ClaimTypes.Email) ?? ctx.User.FindFirstValue("email");
+                seen[(owner, mcp)] = now; // benign race: a concurrent request only repeats the upsert
+                var (email, emailVerified) = AgentHub.Api.Auth.EmailClaims.Read(ctx.User);
                 var name = ctx.User.FindFirstValue("name") ?? ctx.User.FindFirstValue(ClaimTypes.Name);
                 try
                 {
                     await ctx.RequestServices.GetRequiredService<AgentHub.Api.Persistence.UserDirectory>()
-                        .RecordLoginAsync(owner, email, name, ctx.RequestAborted);
+                        .RecordLoginAsync(owner, email, name, emailVerified, nameIsUsername: mcp, ctx.RequestAborted);
                 }
-                catch { seen.TryRemove(owner, out _); } // retry on the next request
+                catch { seen.TryRemove((owner, mcp), out _); } // retry on the next request
             }
             // No-op without a licence: groups drive role mapping, limits and group shares, all of
             // which self-gate, and an unlicensed instance should not call a userinfo endpoint.
@@ -871,7 +910,9 @@ app.MapGet("/api/config", (IGitAuthService git, AgentHub.Api.Ee.Slack.SlackOptio
     scope = oidc["Scope"] ?? "openid profile email",
     // Lets the UI show the "Connect GitHub/GitLab" account section only when configured.
     gitEnabled = git.AnyConfigured,
-    dictationMode = AgentHub.Api.Controllers.Dictation.Mode(app.Configuration),
+    // The first source, for a page loaded before the update that knows only one.
+    dictationMode = dictationSources.FirstOrDefault() ?? "off",
+    dictationSources,
     // Use the configured issuer so copied client URLs agree with token audiences behind ingress.
     mcpEnabled = mcpOptions.IsConfigured,
     mcpUrl = mcpOptions.IsConfigured ? mcpOptions.McpResource : "",

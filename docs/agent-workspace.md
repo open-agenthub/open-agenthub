@@ -336,6 +336,69 @@ another hook that says "ask". A project's own check is a decision of that projec
 lets "ask" win over our "allow", and the card says that a hook asks. It cannot say whose settings
 file the hook is in, because the CLI labels them all alike.
 
+**Codex and OpenCode wait for the hub as well (#1089).** They have no question of their own to fall back
+to, so without an answer the call is refused. Codex gave up after about 12 seconds and OpenCode after one try of at
+most 5, so every update of the hub cost the calls made meanwhile. Both now repeat each request for up to five
+minutes, with the same pauses, the same limit variable and the same lines in the pod log
+(`common/hub-wait.js`). A refusal is not repeated, and no answer is still a refusal in the end. A
+permission request carries a nonce, so the hub files one whose answer was lost only once.
+Codex ends its hook after 1,860 seconds, and a hook that is ended gives no answer. A long outage therefore
+shortens the time for a person's answer. While a filed request waits for that answer, a hub that is away does not
+end the wait any more. Rejected: leaving it to the agent to try again. It reads "denied" and may look for
+another way.
+
+**An interrupted call takes its approval request with it (#1095).** The card used to stay for 35 minutes, and
+answering it did nothing. Measured: Claude Code ends the hook that waits for the answer, Codex kills it without a
+signal it could act on, and OpenCode lets its plugin wait on, but reports `session.idle` for that session at once.
+So the hook tells the session agent its request and its process id, and the session agent takes the request back when
+that process is gone without having said that it ended by itself (`common/request-watch.js`). The start time of the
+process is kept as well, because a process id is used again. In OpenCode the plugin does it, and the process
+stands for the whole CLI. The row then says `interrupted` in `decided_by`. An answer that came first stays one.
+OpenCode ends the whole turn, so two calls side by side both go.
+
+Rejected: taking back all requests of the session when its turn ends. An agent in the background can still wait
+for its answer, and requests for network ports are in the same table. Not kept over a restart of the session
+agent: then the hub expires the request after 35 minutes, as before.
+
+Two gaps remain, and in both the card stays until it expires. The call can be interrupted while its request is being
+filed: if the hook ends before it has the answer, or in OpenCode that answer is lost, nobody knows the request's id.
+And the hook's first report to the session agent can fail; it gets one second and is not repeated, so that
+an approval hardly waits for it. The last report, that the hook ended by itself, is tried three times. Should all three be
+lost, a request that was handed on after an outage is taken back, and Claude Code's question stays with the person.
+A process that cannot be read for a moment counts as running, and the session agent looks again two seconds later.
+
+**An open question is settled once the hub answers (#1089).** After five minutes without the hub,
+Claude Code shows its own question, and the hook that had asked the hub has ended. The question stayed, although
+auto-approve, a rule or a person elsewhere could have answered a moment later. A second hook
+(`claude/hooks/late-approval.mjs`, on `PermissionRequest`) now waits beside the question and goes on asking, with
+pauses of up to a minute. It acts only on a note that the first hook leaves for this call, so a question
+with another cause stays with the person. No answer never means "allowed".
+
+- **A "no" closes the question directly.**
+- **A "yes" closes it with the request to make the same call again.** Measured with 2.1.358: "allow" from this
+  hook would also answer a question that a project's own hook or "ask" rule raises, which our "allow" in time
+  never does. The repeated call passes all of them. After two such closings of the same call,
+  one after another, the question stays. Identical calls made at once are separate calls, and each can be closed.
+- **A person's "yes" counts for the repeated call, once.** This is an exception to the rule above that no later
+  run finds an earlier one-time decision. It holds for the same session and owner, the same start of the
+  pod, the same mode, tool and whole input (by hash), until ten minutes after the decision, and the first call uses
+  it up, also with two hubs (`PermissionStore.TakeRepeatAsync`). A later "no" in the session or switching auto-approve
+  off takes it back, whether the hook has already asked for it or not. A hub from before this change beside a new one knows
+  none of it: the question then stays, and at worst the person is asked a second time.
+- **The person in front of the session answers first:** Claude Code ignores what comes later. The hook notices by the
+  call's result in the transcript, or when the screen shows no question any more. It takes its request
+  back and leaves no unused "yes". The row in the database then says `session` in `decided_by`, but only when the
+  transcript or the screen shows that the person answered. A hook that is ended from outside cannot tell a
+  refusal from a pod that stops, and looks for the call's result first.
+- **Parallel calls:** Claude Code starts the hooks of calls such as Read together and shows their questions one after
+  another; for Bash it starts the next one only after the answer. Each hook settles its own question, also one that is
+  not on the screen yet. Rejected: numbering the questions and giving up when a newer one comes. Two of three
+  hooks then stopped asking although their questions were open.
+
+The hook has a time limit of a day. Claude Code ends a hook at its limit, keeps the question and does not start
+the hook again. Rejected: typing the answer into the terminal, because the next question can be on the screen by then.
+Rejected: a first hook that waits without end, because then nobody could decide in the session.
+
 Verified with the pinned CLI in Chromium (`tests/PermissionPromptProof`): with a hub that failed twice,
 the base asked the person after one request, and the branch asked nobody.
 

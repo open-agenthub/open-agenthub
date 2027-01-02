@@ -21,7 +21,7 @@ async function dialog(name) {
 }
 it('keeps a saved project selected after failure and retries without creating another', async () => {
   api.createProject.mockResolvedValue({ id: 'p1', name: 'Research', secretIds: [] })
-  api.createSession.mockRejectedValueOnce(new Error('Session limit reached')).mockResolvedValueOnce({ id: 's1' })
+  api.createSession.mockRejectedValueOnce(Object.assign(new Error('Session limit reached'), { status: 409 })).mockResolvedValueOnce({ id: 's1' })
   const w = await dialog(' Research ')
   await w.get('[data-submit]').trigger('click'); await flushPromises()
   expect(api.createProject).toHaveBeenCalledWith({ name: 'Research', color: null })

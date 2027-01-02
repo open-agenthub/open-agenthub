@@ -13,6 +13,7 @@ using Xunit;
 namespace AgentHub.Api.Tests;
 
 /// <summary>Auto-delete and an agent at work (#916): the real sweep, lock and stores.</summary>
+[Collection("Session s on Postgres")] // They lock the same session id, for the whole database.
 public sealed class SessionExpiryWorkingPostgresTests
 {
     [PostgreSqlFact]
@@ -109,6 +110,63 @@ public sealed class SessionExpiryWorkingPostgresTests
         var stored = (await scene.Db.Sessions.GetByIdAsync("s"))!;
         var reported = Assert.NotNull(stored.AgentWorkingAt);
         Assert.Equal(reported.AddSeconds(Hour), SessionExpiry.ExpiresAt(stored));
+    }
+
+    [PostgreSqlFact]
+    public async Task McpNoticesBelongToOneLaunch()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        var controller = scene.Controller("token-s");
+        var launch = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", launch);
+        controller.Request.Headers["X-Agent-Launch"] = launch;
+        Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportMcp("s", new([new("bad", "url")]), default));
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("bad", "unknown")]), default));
+        var name = new string('x', 63) + "😀";
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new(name + "x", "name")]), default));
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("a\u202eb", "name")]), default));
+        // A name of ours always comes with the reason for it, and no other notice has one.
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("a.b", "renamed", "a_b_2")]), default));
+        Assert.IsType<BadRequestResult>(await controller.ReportMcp("s", new([new("a.b", "token", "a_b_2", "a_b")]), default));
+        Assert.IsType<NoContentResult>(await controller.ReportMcp("s", new([new("a.b", "renamed", "a_b_2", "a_b")]), default));
+        Assert.Equal(new("a.b", "renamed", "a_b_2", "a_b"), Assert.Single((await scene.Db.Sessions.GetByIdAsync("s"))!.RuntimeMcpProblems));
+        await controller.ReportMcp("s", new([new(name, "name"), new("bad", "token")]), default);
+        var stored = (await scene.Db.Sessions.GetByIdAsync("s"))!;
+        Assert.Equal([name, "bad"], stored.RuntimeMcpProblems.Select(p => p.Name));
+        Assert.Equal("token", stored.RuntimeMcpProblems[1].Reason);
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", Guid.NewGuid().ToString("N"));
+        await controller.ReportMcp("s", new([new("late", "token")]), default);
+        Assert.Empty((await scene.Db.Sessions.GetByIdAsync("s"))!.RuntimeMcpProblems);
+    }
+
+    [PostgreSqlFact]
+    public async Task TheAnswerAboutRepositorySettingsBelongsToOneLaunch()
+    {
+        await using var scene = await Scene.StartAsync();
+        await scene.AddAsync("s", TimeSpan.FromHours(5));
+        var controller = scene.Controller("token-s");
+        async Task<RepositorySettingsReport?> Stored() => (await scene.Db.Sessions.GetByIdAsync("s"))!.RepositorySettingsReport;
+        RepositorySettingsReport Left(params string[] files) => new(files, [], []);
+        var launch = Guid.NewGuid().ToString("N");
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", launch);
+        controller.Request.Headers["X-Agent-Launch"] = launch;
+        Assert.Null(await Stored());
+        Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportRepositorySettings("s", Left(), default));
+        foreach (var bad in new[] { Left(""), Left(new string('x', 201)), Left("a\u202eb"), Left("a\nb"), Left([.. Enumerable.Repeat("x", 51)]), new(null!, [], []), new([], [], [], ["a\nb"]), new([], [], [], [null!]), new([], [], [], null, ["a\nb"]) })
+            Assert.IsType<BadRequestResult>(await controller.ReportRepositorySettings("s", bad, default));
+        // Nothing to leave out is an answer too.
+        await controller.ReportRepositorySettings("s", Left(), default);
+        Assert.Empty((await Stored())!.LeftOut);
+        await controller.ReportRepositorySettings("s", new([".mcp.json"], [".codex/config.toml"], [".claude/x"]), default);
+        var stored = (await Stored())!;
+        Assert.Equal([".mcp.json", ".codex/config.toml", ".claude/x"], [.. stored.LeftOut, .. stored.Present, .. stored.Own]);
+        Assert.Null(stored.NotAllowed); // An older runtime does not send it.
+        await controller.ReportRepositorySettings("s", new([], [], [], ["Shell(git push)"], ["a → b"]), default);
+        Assert.Equal(["Shell(git push)", "a → b"], [.. (await Stored())!.NotAllowed!, .. (await Stored())!.SetAside!]);
+        await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", Guid.NewGuid().ToString("N"));
+        await controller.ReportRepositorySettings("s", Left("late"), default);
+        Assert.Null(await Stored());
     }
 
     [PostgreSqlFact]

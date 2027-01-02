@@ -2,7 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { orderedSessions } from './lib/session-order.js'
 import { api, auth } from './api.js'
+import ActionDialog from './components/ActionDialog.vue'
 import ProjectSidebar from './components/ProjectSidebar.vue'
+import StartFilesWaiting from './components/StartFilesWaiting.vue'
+import { startUploads } from './lib/start-uploads.js'
 import TerminalView from './components/TerminalView.vue'
 import HomeView from './components/HomeView.vue'
 import SessionsView from './components/SessionsView.vue'
@@ -10,6 +13,7 @@ import AccountMenu from './components/AccountMenu.vue'
 import AppVersion from './components/AppVersion.vue'
 import BrandMark from './components/BrandMark.vue'
 import NavIcon from './components/NavIcon.vue'
+import SkillsPage from './components/skills/SkillsPage.vue'
 import UsageView from './components/UsageView.vue'
 import NewSessionDialog from './components/NewSessionDialog.vue'
 import EditSessionDialog from './components/EditSessionDialog.vue'
@@ -29,15 +33,22 @@ import { provideProgressWarnings } from './lib/progress-warning.js'
 import ToastHost from './components/ToastHost.vue'
 import { clearToast, notify } from './lib/toasts.js'
 import { readableError } from './lib/errors.js'
+import { recoverStarts } from './lib/session-start.js'
+import { skillsPath } from './lib/skills.js'
 import { inOrder, limited, loadProblem, pollDelay } from './lib/poll.js'
 import { watchResume } from './lib/reconnect.js'
 import { SETTINGS_DEFAULT_TAB, pageFromPath, pagePath, settingsPath, settingsTabFromPath, sharedTokenFromPath } from './lib/routes.js'
 import { detectAlerts, showAlert } from './lib/desktop-notify.js'
+import { WAITING_FOR_FILES } from './lib/status.js'
 import { answerCount } from './lib/inbox.js'
 import { forgetGoneSessions } from './lib/session-drafts.js'
 import { SIDEBAR_DEFAULT, SIDEBAR_MAX, SIDEBAR_MIN, clampSidebarWidth, loadSidebarLayout, saveSidebarLayout } from './lib/sidebar-layout.js'
 
-const sessions = ref([])
+const listedSessions = ref([])
+const { transfers, deliver } = startUploads(listedSessions, api, auth, refresh)
+// Keep local upload progress out of the list that triggers transfers.
+const sessions = computed(() => listedSessions.value.map(session =>
+  session.waitingForFiles && transfers.get(session.id)?.busy ? { ...session, uploadingStartFiles: true } : session))
 const { dialog: progressDialog, withheld, saveBefore } = provideProgressWarnings()
 const projects = ref([])
 const activeId = ref(null)
@@ -57,7 +68,7 @@ const query = ref('')
 const mobileNavigationOpen = ref(false)
 const NAV = [
   { key: 'inbox', label: 'Inbox' }, { key: 'sessions', label: 'All sessions' },
-  { key: 'routines', label: 'Routines' }, { key: 'usage', label: 'Usage & cost' },
+  { key: 'routines', label: 'Routines' }, { key: 'skills', label: 'Skills' }, { key: 'usage', label: 'Usage & cost' },
   // Last, because it is read once; a first visit opens it by itself (#857).
   { key: 'guide', label: 'Getting started' }
 ]
@@ -86,7 +97,7 @@ watch(mobileNavigationOpen, async open => {
   await nextTick()
   if (phone.value && document.activeElement === document.body) document.querySelector('[data-navigation-toggle]')?.focus()
 }, { flush: 'post' })
-function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else if (key === 'guide') openGuide(); else openPage(key); mobileNavigationOpen.value = false }
+function navigate(key) { sessionsFilter.value = 'All'; if (key === 'inbox') goHome(); else if (key === 'guide') openGuide(); else if (key === 'skills') openSkills(); else openPage(key); mobileNavigationOpen.value = false }
 const searchBox = ref(null)
 const sharedToken = sharedTokenFromPath(location.pathname)
 const activeSession = computed(() => sessions.value.find(session => session.id === activeId.value) || null)
@@ -100,11 +111,31 @@ const needsYouData = ref({ decisions: [], approvals: [] })
 // that simply ended, and the sidebar would say "Your turn" under a question.
 provide('sessionsAsking', computed(() => new Set([...(needsYouData.value?.decisions || []), ...(needsYouData.value?.approvals || [])].filter(item => item.canAnswer).map(item => item.sessionId))))
 const inboxCount = computed(() => answerCount({ sessions: sessions.value, ...needsYouData.value }))
+// The requests the page repeats share one order: a refusal counts only when none of them was answered that
+// was asked later. An order per list is not enough, because the projects are asked less often and their old
+// refusal can arrive after the sessions have shown that the person is signed in (#927).
+const signedInAnswers = inOrder()
+async function repeated(ask) {
+  const newest = signedInAnswers()
+  try {
+    const answer = await limited(signal => ask(signal, { stay: true }))
+    newest()
+    return answer
+  } catch (e) {
+    if (e?.status === 401 && newest()) signInEnded()
+    throw e
+  }
+}
+function signInEnded() {
+  if (signedOut.value) return
+  signedOut.value = true
+  if (auth.enabled) auth.signInAgain()
+}
 async function refreshNeedsYou() {
   // An older backend has no /api/needs-you; the inbox then shows what the session flags say.
   const newest = needsYouAnswers()
   try {
-    const answer = await limited(api.needsYou)
+    const answer = await repeated(api.needsYou)
     if (newest()) needsYouData.value = answer
   } catch { /* keep the last answer */ }
 }
@@ -170,13 +201,12 @@ async function refreshProjects(poll) {
   const newest = projectAnswers()
   projectsAsked++
   try {
-    const listed = await limited(api.listProjects)
+    const listed = await repeated(api.listProjects)
     if (!newest()) return
     projects.value = listed
     projectsLoaded.value = true; projectFailures.value = 0; projectsDue = 0
   } catch (e) {
     if (!newest()) return
-    if (e?.status === 401) signedOut.value = true
     projectFailures.value++
     projectsDue = Date.now() + pollDelay(projectFailures.value)
   } finally { projectsAsked-- }
@@ -184,13 +214,13 @@ async function refreshProjects(poll) {
 async function refreshSessions() {
   const newest = sessionAnswers()
   try {
-    const [listed, order] = await Promise.all([limited(api.listSessions), api.listSessionOrder ? limited(api.listSessionOrder).catch(() => []) : [], refreshNeedsYou()])
+    const [listed, order] = await Promise.all([repeated(api.listSessions), api.listSessionOrder ? repeated(api.listSessionOrder).catch(() => []) : [], refreshNeedsYou()])
     if (!newest()) return
     const prevSessions = sessions.value
     // Not "prevSessions is empty": a user without sessions of their own has an empty list on
     // every poll, and the first share would then be swallowed as if it were the page load.
     const loadedBefore = sessionsLoaded.value
-    sessions.value = orderedSessions(listed, order)
+    listedSessions.value = orderedSessions(listed, order)
     for (const id of withheld) {
       if (!listed.some(s => s.id === id && sessionCapabilities(s).canManage)) withheld.delete(id)
     }
@@ -201,7 +231,6 @@ async function refreshSessions() {
     if (loadedBefore) for (const alert of detectAlerts(prevSessions, sessions.value)) showAlert(alert, selectSession)
   } catch (e) {
     if (!newest()) return
-    if (e?.status === 401) signedOut.value = true
     sessionFailures.value++
   }
 }
@@ -253,12 +282,24 @@ function projectUpdated(project) {
 }
 const sessionsFilter = ref('All')
 function openSessions(filter = 'All') { openPage('sessions'); sessionsFilter.value = filter }
+// Always the list, also from an open skill; with a session, its skills.
+const skillsKey = ref(0)
+function openSkills(session = null) {
+  const target = skillsPath({ session })
+  if (location.pathname + location.search !== target) history.pushState({}, '', target)
+  skillsKey.value++
+  openPage('skills')
+}
+provide('openSkills', openSkills)
 // "New routine" is New task with the schedule already chosen.
 function openRoutine() { openPage('new', '', true) }
 function openEdit(id, field = '') { editId.value = id; editField.value = field; page.value = 'edit' }
 function openDuplicate(id) { editId.value = id; page.value = 'duplicate' }
 function openShare(id) { editId.value = id; page.value = 'share' }
-function openSettings(tab = SETTINGS_DEFAULT_TAB) { initialUi.value = null; settingsTab.value = tab; page.value = 'settings' }
+// The skill a page wants to edit; the Skills tab opens its form and clears this, so that it happens once.
+const skillToEdit = ref(null)
+provide('skillToEdit', skillToEdit)
+function openSettings(tab = SETTINGS_DEFAULT_TAB, skillId = null) { initialUi.value = null; skillToEdit.value = skillId; settingsTab.value = tab; page.value = 'settings' }
 function closePage() { page.value = null; editId.value = null; clearHandoff() }
 function clearHandoffFields() { newPrompt.value = ''; newMode.value = ''; newSchedule.value = ''; newTitle.value = ''; newScheduleHint.value = '' }
 function clearHandoff() {
@@ -352,6 +393,7 @@ provide('openGuide', openGuide)
 // couple panes that have nothing to do with licensing. Injected instead.
 provide('isAdmin', isAdmin)
 provide('openSettings', openSettings)
+provide('refreshSessions', () => refresh())
 async function resume(id) { await api.resumeSession(id); await refresh(); selectSession(id) }
 // The card already made the call; the list has to pick up the new mode before the session page
 // renders it, or the key'd TerminalView would keep showing the autonomous header.
@@ -362,7 +404,20 @@ async function pause(id) {
   } catch (error) { await progressDialog.value?.ask('', error.message || 'Pause failed') }
   await refresh()
 }
-async function remove(id) { if (!confirm('Really delete this session? Its conversation and files are deleted with it.')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }
+const deleteDialog = ref(null)
+function remove(id) {
+  const session = sessions.value.find(item => item.id === id)
+  deleteDialog.value.open({
+    title: `Delete session “${session?.title || id}”?`, action: 'Delete session', focusAfter: '[data-new-task], .rail-task, [data-phone-new]', cancel: 'Keep', danger: true,
+    message: 'Any running work stops. The conversation and files are deleted. Any running child sessions keep running.' +
+      (session?.mode === 'Scheduled' ? ' The schedule is removed.' : ''),
+    run: async () => {
+      await api.deleteSession(id)
+      if (activeId.value === id) activeId.value = null
+      await refresh()
+    }
+  })
+}
 // From the Inbox's old failures, which has asked already and named every session.
 async function removeMany(ids) {
   try { for (const id of ids) await api.deleteSession(id) }
@@ -382,6 +437,24 @@ async function newCreated(session, ui) {
   emptyNewTask()
   if (here) await created(session, ui)
   else await refresh()
+}
+
+// A start that was still open when the page was reloaded (docs/session-creation.md). Its session is opened after the
+// load, unless the person has gone somewhere since. Later, when the page is looked at again, it is only named.
+const OPEN_START = 'open-start'
+function recoverOpenStarts({ loaded = false } = {}) {
+  const at = () => [page.value, activeId.value].join(), before = at()
+  // One notice, which the next outcome replaces; closed, an unknown start is not brought up again.
+  const say = (kind, text) => notify({ kind, text, sticky: true, key: OPEN_START })
+  void recoverStarts(api, async ({ outcome, session, routine }) => {
+    if (outcome === 'unknown') return say('warn', `It is not known yet whether your last ${routine ? 'routine was saved' : 'task was started'}. ${routine ? 'Saving' : 'Starting'} it again in this tab is safe: it does not count twice.`)
+    clearToast(OPEN_START)
+    if (outcome === 'deleted') return say('info', `Your last ${routine ? 'routine had been saved' : 'task had started'} and has been deleted since.`)
+    await refresh()
+    const open = loaded && at() === before
+    if (open) selectSession(session.id)
+    say('info', `“${session.title || 'Session'}” ${routine ? 'was saved' : 'had started'} before the page was reloaded.${open ? '' : ' It is in your list.'}`)
+  })
 }
 
 // Derives page + settings tab + session from the URL, on load and on every popstate.
@@ -429,6 +502,8 @@ function onSearchBlur(event) {
   if (!query.value && !event.currentTarget.contains(event.relatedTarget)) searchOpen.value = false
 }
 function onKey(e) {
+  // A pending form disables its focused control. Escape can then reach the drawer underneath.
+  if (document.querySelector('dialog[open]')) return
   if (e.key === 'Escape' && drawerOpen.value) { closeNavigation(); return }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); void openSearch() }
 }
@@ -466,15 +541,18 @@ function closeNavigation() {
 }
 const LIST_PAGES = ['sessions', 'routines']
 const onListPage = computed(() => LIST_PAGES.includes(page.value) || !page.value && !activeId.value)
-const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.value === 'usage' ? 'Usage & cost' : page.value === 'sessions' ? 'All sessions'
+const pageLabel = computed(() => page.value === 'settings' ? 'Settings' : page.value === 'usage' ? 'Usage & cost' : page.value === 'skills' ? 'Skills' : page.value === 'sessions' ? 'All sessions'
   : page.value === 'routines' ? 'Routines'
-  : page.value === 'new' ? 'New task' : page.value === 'admin' ? 'Admin' : page.value === 'guide' ? 'Getting started' : page.value ? 'Open AgentHub' : 'Inbox')
+  : page.value === 'new' ? 'New task' : page.value === 'admin' ? 'Admin' : page.value === 'guide' ? 'Getting started' : page.value ? 'Open AgentHub'
+  : activeSession.value?.waitingForFiles ? WAITING_FOR_FILES : 'Inbox')
 
 // The URL follows the state, never the other way round (except in restoreLocation). Only the
 // pathname is compared: a `?git=` or legacy `?session=` query on the same path must not push a
 // second entry before the component that reads it has mounted.
 watch([page, settingsTab, activeId], ([current, tab, id]) => {
   const target = current === 'settings' ? settingsPath(tab) : pagePath(current) || (id ? `/s/${encodeURIComponent(id)}` : '/')
+  // A page with addresses below its own has set the right one already.
+  if (current === 'skills' && pageFromPath(location.pathname) === current) return
   if (location.pathname !== target) history.pushState({}, '', target)
 })
 
@@ -483,13 +561,14 @@ onMounted(async () => {
   if (phoneQuery) { followPhone(); phoneQuery.addEventListener?.('change', followPhone) }
   if (needsLogin || sharedToken) return
   if (!(await handleLicenseReturn())) restoreLocation()
+  recoverOpenStarts({ loaded: true })
   window.addEventListener('popstate', restoreLocation)
   window.addEventListener('keydown', onKey)
   // Together: the Inbox shows until both are known, and on a first visit the guide should come first.
   // The polling does not wait for the guide.
   const loaded = look()
   // A hidden tab's interval is throttled to once a minute; coming back shows the current list at once.
-  stopResumeWatch = watchResume(() => { if (!signedOut.value) void look() })
+  stopResumeWatch = watchResume(() => { if (!signedOut.value) { void look(); recoverOpenStarts() } })
   const [guide] = await Promise.all([loadGuideState(), loaded])
   guideState.value = guide.state
   // Only from Home: a link to a session or a settings page is where the person meant to go.
@@ -521,7 +600,7 @@ onBeforeUnmount(() => {
   <SharedSessionView v-if="sharedToken" :token="sharedToken" />
   <ApiKeyLogin v-else-if="needsLogin && auth.mode === 'apiKey'" @signed-in="reloadSignedIn" />
   <div v-else-if="needsLogin" class="login"><div class="login-card"><h1>Open AgentHub</h1><p>Please sign in to manage your agent sessions.</p><button class="primary" @click="auth.login()">Sign in</button></div></div>
-  <div v-else class="shell" :class="{ 'session-open': activeSession && !page, 'mobile-navigation-open': mobileNavigationOpen, 'side-collapsed': sidebarCollapsed, 'side-resizing': sidebarResizing }"
+  <div v-else class="shell" :class="{ 'session-open': activeSession && !activeSession.waitingForFiles && !page, 'mobile-navigation-open': mobileNavigationOpen, 'side-collapsed': sidebarCollapsed, 'side-resizing': sidebarResizing }"
     :style="{ '--side-width': `${sidebarWidth}px` }">
     <aside class="side" id="app-sidebar" data-sidebar :role="drawerOpen ? 'dialog' : null" :aria-modal="drawerOpen ? 'true' : null" :aria-label="drawerOpen ? 'Sessions and navigation' : null">
       <div class="brand"><button type="button" class="brand-home" aria-label="Open AgentHub — Inbox" @click="goHome"><BrandMark /><span>Open AgentHub</span></button>
@@ -588,8 +667,8 @@ onBeforeUnmount(() => {
       <section class="content">
         <!-- Only the person's own page is kept: beside it, the second task from the guide pushed it out. -->
         <div v-show="page === 'new'" class="page">
-          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="markNewTouched" @close="closeNew" @created="newCreated" /></KeepAlive>
-          <NewSessionDialog v-if="page === 'new' && guideKey" :key="guideKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @created="created" />
+          <KeepAlive :max="1"><NewSessionDialog v-if="page === 'new' && !guideKey" :key="newKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" @touched="markNewTouched" @close="closeNew" @started="refresh" @created="newCreated" /></KeepAlive>
+          <NewSessionDialog v-if="page === 'new' && guideKey" :key="guideKey" :entry="newEntry" embedded @project-updated="projectUpdated" :projects="projects" :initial-prompt="newPrompt" :initial-mode="newMode" :initial-schedule="newSchedule" :initial-title="newTitle" :initial-schedule-hint="newScheduleHint" @close="closeNew" @started="refresh" @created="created" />
         </div>
         <template v-if="page === 'new'"></template>
         <SettingsView v-else-if="page === 'settings'" :initial-tab="settingsTab" :is-admin="isAdmin" @navigate="settingsTab = $event" @close="closePage" />
@@ -599,9 +678,13 @@ onBeforeUnmount(() => {
         <div v-else-if="page === 'edit' && editSession" class="page"><EditSessionDialog @project-updated="projectUpdated" :key="editSession.id" :field="editField" embedded :session="editSession" :projects="projects" @close="closePage" @updated="created" /></div>
         <div v-else-if="page === 'duplicate' && editSession" class="page"><DuplicateSessionDialog :key="editSession.id" embedded :session="editSession" :projects="projects" @close="closePage" @duplicated="created" /></div>
         <div v-else-if="page === 'share' && editSession" class="page"><ShareSessionDialog :key="editSession.id" embedded :session="editSession" @close="closePage" /></div>
+        <StartFilesWaiting v-else-if="activeSession?.waitingForFiles" :key="activeSession.id" :session="activeSession"
+          :transfer="transfers.get(activeSession.id)" @deliver="(action, file) => deliver(transfers.get(activeSession.id), action, file)"
+          @delete="remove(activeSession.id)" @resume="resume(activeSession.id)" />
         <TerminalView @runtime-updated="refresh" @transferred="refresh" v-else-if="activeSession" :key="activeSession.id" :session="activeSession" :initial-ui="initialUi"
           :show-title="sidebarCollapsed" :navigation-open="mobileNavigationOpen" @navigation="openNavigation" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" />
         <SessionsView v-else-if="sessionsLoaded && (page === 'sessions' || page === 'routines')" :key="page" :routines="page === 'routines'" :initial-filter="sessionsFilter" :sessions="sessions" :projects="projects" :query="query" @select="selectSession" @new="page === 'routines' ? openRoutine() : openPage('new')" @remove="remove" @resume="resume" @pause="pause" @edit="openEdit" @duplicate="openDuplicate" @converted="converted" @clear-query="query = ''; searchOpen = false" />
+        <SkillsPage v-else-if="page === 'skills'" :key="skillsKey" />
         <UsageView v-else-if="page === 'usage'" />
         <p v-else-if="activeId && sessionsLoaded" role="status" class="page">This session is unavailable or is not shared with this account. Sign in with the invited account or ask the owner for access.</p>
         <div v-else-if="!sessionsLoaded" class="page" data-sessions-pending><p v-if="!problem">Loading your sessions…</p></div>
@@ -609,7 +692,7 @@ onBeforeUnmount(() => {
       </section>
       <!-- Pages other than a session have no session bar; on a phone this one holds the way to the
            navigation, in the same place. -->
-      <nav v-if="!(activeSession && !page)" class="phone-bar" aria-label="Navigation" data-phone-bar>
+      <nav v-if="!(activeSession && !activeSession.waitingForFiles && !page)" class="phone-bar" aria-label="Navigation" data-phone-bar>
         <button type="button" class="phone-nav" data-navigation-toggle aria-controls="app-sidebar" :aria-expanded="mobileNavigationOpen ? 'true' : 'false'"
           :aria-label="`${pageLabel} — sessions and navigation`" @click="openNavigation">
           <NavIcon name="menu" /><span class="phone-page">{{ pageLabel }}</span><span v-if="inboxCount" class="wait-badge" :title="`${inboxCount} question(s) for you`">{{ inboxCount }}</span></button>
@@ -621,6 +704,7 @@ onBeforeUnmount(() => {
       </nav>
     </div>
   </div>
+  <ActionDialog ref="deleteDialog" />
 </template>
 <style scoped>
 .login { height: 100%; display: flex; align-items: center; justify-content: center; }

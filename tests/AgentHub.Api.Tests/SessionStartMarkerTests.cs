@@ -53,6 +53,26 @@ public class SessionStartMarkerTests
     }
 
     [PostgreSqlFact]
+    public async Task StartFilesFollowTheSessionThroughOwnerHandover()
+    {
+        await using var scene = await Scene.StartAsync();
+        var session = await scene.Service.CreateSessionOnceAsync("owner", new CreateSessionRequest
+        {
+            Title = "notes", Prompt = "Read", Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey,
+            InitialFiles = [new("one.txt", "text/plain", 5)]
+        }, Guid.NewGuid());
+        await scene.Service.PauseSessionAsync("owner", session.Id);
+        await scene.HandOverAsync();
+        var moved = (await scene.Database.Sessions.GetAsync("next", session.Id))!;
+        Assert.Equal(session.WaitingForFiles!.Deadline, moved.StartFiles!.Deadline);
+        var starts = new StartFileStore(scene.Database.Configuration);
+        Task<StartFiles?> Reserve(string actor) => starts.ChangeAsync(actor, session.Id,
+            (s, now) => s.Begin(0, Guid.NewGuid(), now), default);
+        Assert.Null(await Reserve("owner"));
+        Assert.NotNull(await Reserve("next"));
+    }
+
+    [PostgreSqlFact]
     public async Task APodOnItsWay_KeepsTheHandoverOut_AlsoWithoutTheLock()
     {
         await using var scene = await Scene.StartAsync();
@@ -61,7 +81,7 @@ public class SessionStartMarkerTests
         var start = scene.Service.ResumeSessionAsync("owner", "sid");
         await arrived.Task.WaitAsync(Soon);
         // The connection with the lifecycle lock is gone.
-        Assert.Equal(1L, await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)"));
+        Assert.Equal(1L, await scene.Database.TerminateLockHolderAsync("sid", 1));
 
         var busy = await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync);
         Assert.Equal("sid", Assert.Single(busy.Sessions).Id);
@@ -223,7 +243,7 @@ public class SessionStartMarkerTests
         scene.Rig.HoldCreate = (arrived, release);
         var first = scene.Service.ResumeSessionAsync("owner", "sid");
         await arrived.Task.WaitAsync(Soon);
-        await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)");
+        Assert.Equal(1L, await scene.Database.TerminateLockHolderAsync("sid", 1));
 
         // This backend knows that its first start is still at work, whatever became of the connection. Another one does not.
         await Assert.ThrowsAsync<InvalidOperationException>(() => scene.Service.ResumeSessionAsync("owner", "sid"));
@@ -517,22 +537,23 @@ public class SessionStartMarkerTests
     public async Task ASessionWithSecrets_WaitingForAHandover_HoldsNoSecret()
     {
         await using var scene = await Scene.StartAsync();
+        var secret = Guid.NewGuid().ToString("N");
         var requests = new PostgresSecretRequestStore(scene.Database.Configuration);
         await requests.InitializeAsync();
         Task? create = null;
         var handover = new OwnerHandoverStore(scene.Database.Configuration, async (step, _) =>
         {
             if (create is not null || step != "sessions") return;
-            create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), ["secret"]);
+            create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), [secret]);
             await Task.Delay(500);
             Assert.False(create.IsCompleted);
             // Somebody else's use of the same secret goes on during the switch.
-            await requests.RemoveSecretAsync("secret", "none", () => Task.FromResult(false)).WaitAsync(TimeSpan.FromSeconds(3));
+            await requests.RemoveSecretAsync(secret, "none", () => Task.FromResult(false)).WaitAsync(TimeSpan.FromSeconds(3));
         });
 
         await handover.ApplyAsync("root", "owner", "next", false, (await handover.InventoryAsync("owner", "next")).Moves).WaitAsync(Soon);
 
-        await create!.WaitAsync(TimeSpan.FromSeconds(3));
+        await create!.WaitAsync(Soon);
         Assert.Equal("new", Assert.Single(await scene.Database.Sessions.ListAsync("owner")).Id);
         Assert.Equal("sid", Assert.Single(await scene.Database.Sessions.ListAsync("next")).Id);
     }
@@ -541,13 +562,14 @@ public class SessionStartMarkerTests
     public async Task AHandover_WaitsForASessionThatWaitsForItsSecret_AndBothEnd()
     {
         await using var scene = await Scene.StartAsync();
+        var secret = Guid.NewGuid().ToString("N");
         var requests = new PostgresSecretRequestStore(scene.Database.Configuration);
         await requests.InitializeAsync();
         var moves = (await scene.Handover.InventoryAsync("owner", "next")).Moves;
         TaskCompletionSource holds = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removal = requests.RemoveSecretAsync("secret", "none", async () => { holds.SetResult(); await release.Task; return false; });
+        var removal = requests.RemoveSecretAsync(secret, "none", async () => { holds.SetResult(); await release.Task; return false; });
         await holds.Task.WaitAsync(Soon);
-        var create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), ["secret"]);
+        var create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), [secret]);
         await Task.Delay(300);
         var handover = scene.Handover.ApplyAsync("root", "owner", "next", false, moves);
         await Task.Delay(300);
@@ -555,9 +577,9 @@ public class SessionStartMarkerTests
         release.SetResult();
         Assert.Equal((false, false), waiting);
 
-        await Task.WhenAll(removal, create).WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.WhenAll(removal, create).WaitAsync(Soon);
         // The session it waited for is new since the count, so nothing moves.
-        await Assert.ThrowsAsync<HandoverStaleException>(() => handover.WaitAsync(TimeSpan.FromSeconds(3)));
+        await Assert.ThrowsAsync<HandoverStaleException>(() => handover.WaitAsync(Soon));
         Assert.Equal(2, (await scene.Database.Sessions.ListAsync("owner")).Count);
     }
 
@@ -619,7 +641,7 @@ public class AdvisoryLockReleaseTests
         }
         finally
         {
-            await RunAsync(admin, $"DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+            await TestDatabase.DropAsync(admin, name);
             await RunAsync(admin, $"DROP ROLE IF EXISTS {name}");
         }
     }

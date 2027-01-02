@@ -9,13 +9,14 @@ data:
   ForwardedHeaders__KnownProxies: {{ dig "backend" "forwardedHeaders" "knownProxies" "127.0.0.1,::1" .Values.AsMap | quote }}
   ForwardedHeaders__KnownNetworks: {{ dig "backend" "forwardedHeaders" "knownNetworks" "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16" .Values.AsMap | quote }}
   Sharing__UserSuggestionsEnabled: {{ dig "sharing" "userSuggestionsEnabled" true .Values.AsMap | quote }}
+  Dictation__Order: {{ include "agenthub.dictationOrder" . | quote }}
   Dictation__BrowserSpeechRecognition: {{ dig "dictation" "browserSpeechRecognition" false .Values.AsMap | quote }}
   {{- /* The bundled service is reached through its Service only, never a pod address. */}}
   Dictation__Endpoint: {{ (dig "dictation" "bundled" "enabled" false .Values.AsMap) | ternary (printf "http://agenthub-speech.%s.svc:8080/v1/audio/transcriptions" .Release.Namespace) (dig "dictation" "endpoint" "" .Values.AsMap) | quote }}
   Dictation__Model: {{ dig "dictation" "model" "whisper-1" .Values.AsMap | quote }}
   Kestrel__Limits__MaxRequestBodySize: "57671680"
   Postgres__MaxPoolSize: {{ dig "backend" "database" "maxPoolSize" 20 .Values.AsMap | quote }}
-  Postgres__LockPoolSize: {{ dig "backend" "database" "lockPoolSize" 9 .Values.AsMap | quote }}
+  Postgres__LockPoolSize: {{ dig "backend" "database" "lockPoolSize" 8 .Values.AsMap | quote }}
   ASPNETCORE_ENVIRONMENT: {{ .Values.backend.environment | default "Production" | quote }}
   DevelopmentAuth__Enabled: {{ .Values.backend.developmentAuth.enabled | default false | quote }}
   DevelopmentAuth__HeaderName: {{ .Values.backend.developmentAuth.headerName | default "X-AgentHub-Test-User" | quote }}
@@ -136,6 +137,7 @@ data:
   Oidc__ClientId: {{ .Values.oidc.clientId | quote }}
   Oidc__Scope: {{ .Values.oidc.scope | quote }}
   Oidc__RequireHttpsMetadata: {{ .Values.oidc.requireHttpsMetadata | quote }}
+  Oidc__EmailsManaged: {{ .Values.oidc.emailsManaged | default false | quote }}
   {{- $authMode := include "agenthub.authMode" . }}
   {{- if eq $authMode "oidc" }}
   {{- with include "agenthub.formerApiKeyOwner" . }}

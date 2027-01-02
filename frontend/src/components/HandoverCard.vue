@@ -23,7 +23,8 @@ const MOVES = {
 }
 const CREDENTIALS = {
   apiKeys: 'Provider API keys', sshKey: 'SSH key', gitIdentity: 'Git name, e-mail and known hosts',
-  gitPats: 'Git access tokens', gitOAuth: 'Connected Git providers', userSecrets: 'Stored secrets'
+  gitPats: 'Git access tokens', gitOAuth: 'Connected Git providers', userSecrets: 'Stored secrets',
+  'providerLogins.claude': 'Claude logins and setup tokens'
 }
 const credentialLabel = (kind) => CREDENTIALS[kind]
   || (kind.startsWith('providerLogins.') ? `${kind.slice(15).replace(/^./, c => c.toUpperCase())} logins` : kind)

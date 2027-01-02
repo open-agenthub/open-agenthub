@@ -3,30 +3,27 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
+const { prepare } = require('./own-git');
+const { leftOutFiles } = require('./project-settings');
 const LIMITS = Object.freeze({ repositories: 32, manifestBytes: 65536, pathBytes: 1024,
   entries: 10000, names: 200, namesBytes: 16384, outputBytes: 1024 * 1024, networkMs: 60000 });
 
 // Git parses helper configuration as a command, even when execFile itself uses argument arrays.
 function shellWord(value) { return "'" + value.split("'").join("'\\''") + "'"; }
-function gitEnvironment(credentialFile = null) {
-  const env = { ...process.env };
-  // Git's inherited directory/config/trace variables can redirect an otherwise explicit cwd
-  // or borrow source-only auth. A fresh clone init does not inherit these source overrides.
-  for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name];
-  Object.assign(env, { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_CONFIG_COUNT: '0', GIT_CONFIG_GLOBAL: '/dev/null', GIT_EXTERNAL_DIFF: '', GIT_PAGER: 'cat' });
-  if (credentialFile) Object.assign(env, { HOME: path.dirname(credentialFile), GIT_ASKPASS: '/bin/false',
-    SSH_ASKPASS: '/bin/false', SSH_AUTH_SOCK: '', GIT_SSL_NO_VERIFY: '0' });
-  return env;
+/** Only the configuration of the repository itself. One call goes to a server, with the credentials of the destination if it has any. */
+function call(cwd, args, credentialFile = null) {
+  const variables = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1' };
+  const settings = args[0] === 'fetch' ? { 'protocol.http.allow': 'always', 'protocol.https.allow': 'always' } : {};
+  if (credentialFile) {
+    Object.assign(variables, { HOME: path.dirname(credentialFile), SSH_AUTH_SOCK: '', GIT_SSL_NO_VERIFY: '0' });
+    settings['credential.helper'] = `store --file=${shellWord(credentialFile)}`;
+  }
+  return prepare(cwd, args, { variables, settings });
 }
 function git(cwd, args, credentialFile = null) {
-  return new Promise((resolve, reject) => execFile('git', ['--no-optional-locks',
-    '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
-    '-c', 'protocol.file.allow=never', '-c', 'protocol.ext.allow=never',
-    '-c', 'credential.helper=', '-c', 'credential.interactive=false',
-    ...(credentialFile ? ['-c', `credential.helper=store --file=${shellWord(credentialFile)}`] : []), ...args], {
-    cwd, timeout: LIMITS.networkMs, maxBuffer: LIMITS.outputBytes, encoding: 'utf8',
-    env: gitEnvironment(credentialFile)
+  const prepared = call(cwd, args, credentialFile);
+  return new Promise((resolve, reject) => execFile('git', prepared.args, {
+    ...prepared.options, timeout: LIMITS.networkMs, maxBuffer: LIMITS.outputBytes, encoding: 'utf8'
   }, (error, stdout) => error ? reject(new Error('repository_check_failed')) : resolve(stdout)));
 }
 function names(raw) {
@@ -64,10 +61,8 @@ function remote(value) {
 
 async function ignoredFiles(directory) {
   return new Promise((resolve, reject) => {
-    const child = spawn('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false',
-      'ls-files', '--others', '--ignored', '--exclude-standard', '-z'], {
-      cwd: directory, stdio: ['ignore', 'pipe', 'ignore'], env: gitEnvironment()
-    });
+    const prepared = call(directory, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z']);
+    const child = spawn('git', prepared.args, { ...prepared.options, stdio: ['ignore', 'pipe', 'ignore'] });
     let pending = '', count = 0, bytes = 0, failed = false;
     const retained = [];
     const timer = setTimeout(() => { failed = true; child.kill(); }, LIMITS.networkMs);
@@ -116,9 +111,13 @@ async function inspectRepository(root, configured, index, credentialFile) {
     const tracked = [...new Set([...staged, ...unstaged])];
     const untracked = names(await git(directory, ['ls-files', '--others', '--exclude-standard', '-z']));
     const ignored = await ignoredFiles(directory);
+    // Git ignores a file that was renamed for the agent, but it is a change of the person and would be lost.
+    untracked.push(...names(await git(directory, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '*.agenthub-set-aside*'])));
     result.trackedChanges = tracked.length; result.untracked = untracked.length; result.ignored = ignored;
     const flags = names(await git(directory, ['ls-files', '-v', '-z']));
-    if (flags.some(value => value.startsWith('S ') || /^[a-z] /.test(value)))
+    // A file left out with the repository's agent settings is not in the folder, so it cannot hold work.
+    const leftOut = new Set(flags.some(value => value.startsWith('S ')) ? leftOutFiles(directory) : []);
+    if (flags.some(value => (value.startsWith('S ') && !leftOut.has(value.slice(2))) || /^[a-z] /.test(value)))
       throw new Error('repository_index_flags_unsupported');
     const files = names(await git(directory, ['ls-files', '-z']));
     if (files.some(name => name === '.gitmodules' || name.endsWith('/.gitmodules')))

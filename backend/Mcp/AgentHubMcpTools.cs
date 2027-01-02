@@ -7,6 +7,7 @@ using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using ModelContextProtocol;
 using ModelContextProtocol.Server;
+using OpenIddict.Abstractions;
 
 namespace AgentHub.Api.Mcp;
 
@@ -40,8 +41,8 @@ public sealed class AgentHubMcpTools(
         [Description("Original task text. Omit to allow unconditional replacement.")] string? expectedPrompt = null,
         CancellationToken ct = default)
     {
-        try { return await sessions.UpdateSessionAsync(Owner, sessionId, new UpdateSessionRequest
-            { Title = title, Description = description, Schedule = schedule, TimeZone = timeZone, Prompt = prompt, ExpectedPrompt = expectedPrompt }, ct); }
+        try { return StartProblem.ForAgent(await sessions.UpdateSessionAsync(Owner, sessionId, new UpdateSessionRequest
+            { Title = title, Description = description, Schedule = schedule, TimeZone = timeZone, Prompt = prompt, ExpectedPrompt = expectedPrompt }, ct)); }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException)
         { throw new McpException(error.Message); }
@@ -89,6 +90,11 @@ public sealed class AgentHubMcpTools(
         [Description("\"true\" or \"false\". Approve tool-permission requests automatically. "
                      + "Omit for the instance default (initially on). Pass false to require approval.")]
         string? autoApprove = null,
+        [Description("\"true\" or \"false\". Whether the MCP servers, hooks, plugins and skills the repository brings start "
+                     + "with the session. Omit for the instance default (initially true). AGENTS.md and CLAUDE.md are always read. With "
+                     + "parentSessionId they start only if the parent has them, and for a repository the parent does not have only "
+                     + "if the owner allowed them for it; repositorySettingsReason in the answer says why not.")]
+        string? repositorySettings = null,
         [Description("\"true\" or \"false\". Run the container as root so the agent can install "
                      + "packages (apt, npm -g). Off by default: it gives up the read-only root "
                      + "filesystem, so only turn it on for a task that genuinely needs tooling the "
@@ -136,6 +142,7 @@ public sealed class AgentHubMcpTools(
             ParentSessionId = parentSessionId,
             Schedule = schedule, TimeZone = timeZone,
             AutoApprove = ParseFlag(autoApprove),
+            RepositorySettings = ParseFlag(repositorySettings),
             RunAsRoot = ParseFlag(runAsRoot) ?? false,
             AutoDeleteAfterSeconds = ParseAutoDeleteAfter(autoDeleteAfter),
             AutoDeleteFrom = autoDeleteFrom,
@@ -161,7 +168,7 @@ public sealed class AgentHubMcpTools(
         logger.LogInformation("MCP client created session {SessionId} for {Owner}", created.Id, created.Owner);
         // The response carries `url`: the page a person opens to take this session over. It is null
         // on an instance with no FrontendOrigin configured — see SessionUrl.
-        return created;
+        return StartProblem.ForAgent(created);
     }
 
     [McpServerTool(Name = "credentials_list")]
@@ -208,12 +215,34 @@ public sealed class AgentHubMcpTools(
         {
             var switched = await sessions.SwitchSessionCredentialAsync(Owner, sessionId, credentialId?.Trim() ?? "", ct);
             logger.LogInformation("MCP client switched session {SessionId} to account {Account}", sessionId, switched.CredentialId);
-            return switched;
+            return StartProblem.ForAgent(switched);
         }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (ArgumentException e) { throw new McpException("invalid_argument: " + e.Message); }
         catch (InvalidOperationException e) { throw new McpException("session_not_running: " + e.Message); }
         catch (HttpRequestException e) { throw new McpException("pod_refused: " + e.Message); }
+    }
+
+    [McpServerTool(Name = "session_pause")]
+    [Description("Save and pause an owned running session. Pausing stops background processes. Check session_get for mode. Autonomous sessions require interrupt=true and only their owner can resume them. Wait for idle unless the owner explicitly requested interruption. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.")]
+    public Task<ControlReply> PauseSession(string id, string reason, Guid requestId, bool interrupt = false, CancellationToken ct = default)
+        => ControlAsync(id, false, new(reason, requestId, interrupt), ct);
+
+    [McpServerTool(Name = "session_resume")]
+    [Description("Resume an owned paused or failed session with its saved conversation. Autonomous tasks must never have started. A person’s pause requires the owner to resume in AgentHub. Reuse the request UUID only to check a lost reply. Use a new UUID for a new attempt.")]
+    public Task<ControlReply> ResumeSession(string id, string reason, Guid requestId, CancellationToken ct = default)
+        => ControlAsync(id, true, new(reason, requestId), ct);
+
+    private async Task<ControlReply> ControlAsync(string id, bool resume, ControlRequest request, CancellationToken ct)
+    {
+        var context = http.HttpContext ?? throw new McpException("unauthenticated");
+        var clientId = context.User.FindFirstValue("client_id") ?? context.User.FindFirstValue("azp")
+            ?? context.User.GetPresenters().SingleOrDefault();
+        var clients = context.RequestServices.GetRequiredService<McpClientStore>();
+        var name = await clients.ApprovedNameAsync(clientId, Owner, ct)
+            ?? throw new McpException("client_not_approved");
+        return await context.RequestServices.GetRequiredService<AgentControls>().ActAsync(
+            new(Owner, $"via MCP client {name}"), id, resume, request, ct);
     }
 
     [McpServerTool(Name = "session_get")]
@@ -299,7 +328,7 @@ public sealed class AgentHubMcpTools(
         while (true)
         {
             var session = await sessions.GetSessionAsync(Owner, id, ct) ?? throw new McpException("session_not_found");
-            if (session.Phase is "Succeeded" or "Failed") return session;
+            if (session.Phase is "Succeeded" or "Failed") return StartProblem.ForAgent(session);
             if (DateTimeOffset.UtcNow >= deadline) throw new McpException("session_wait_timeout");
             await Task.Delay(interval, ct);
         }
@@ -321,8 +350,8 @@ public sealed class AgentHubMcpTools(
 
     [McpServerTool(Name = "session_convert")]
     [Description("Continue a finished or paused Autonomous session as an Interactive one, so a person "
-                 + "can take the conversation on. Claude and Codex keep the conversation; Cursor and "
-                 + "OpenClaw start a new one in the same workspace. The session resumes right away "
+                 + "can take the conversation on. Claude, Codex, OpenCode and OpenClaw keep the conversation. Cursor "
+                 + "starts a new one in the same workspace. The session resumes right away "
                  + "unless resume is \"false\". Fails with session_not_convertible while the session "
                  + "is running or is not Autonomous.")]
     public async Task<SessionInfo> ConvertSession(
@@ -344,7 +373,7 @@ public sealed class AgentHubMcpTools(
         {
             var converted = await sessions.ConvertSessionAsync(Owner, sessionId, request, ct);
             logger.LogInformation("MCP client converted session {SessionId} to interactive", sessionId);
-            return converted;
+            return StartProblem.ForAgent(converted);
         }
         catch (KeyNotFoundException) { throw new McpException("session_not_found"); }
         catch (InvalidOperationException e) { throw new McpException("session_not_convertible: " + e.Message); }
@@ -423,22 +452,24 @@ public sealed class AgentHubMcpTools(
     {
         var all = await external.ListAsync(Owner, ct);
         return all.Where(s => projectId is null || s.ProjectId == projectId)
-            .Select(s => new AgentSummary(s.Id, s.Title, s.Description, s.Phase, s.ProjectId, s.Owner, s.AccessRole ?? "Owner", s.CanWrite ?? true))
+            .Select(s => new AgentSummary(s.Id, s.Title, s.Description, s.Phase, s.ProjectId, s.Owner, s.AccessRole ?? "Owner", s.CanWrite ?? true, s.StartProblem))
             .ToList();
     }
 
     [McpServerTool(Name = "agent_send")]
     [Description("Send a message or task to one of your agents. \"to\" is a session id or a unique title; "
-                 + "scope the lookup with projectId. By default the agent reads it via its in-session "
-                 + "agent_inbox tool; with priority the message is pushed straight into the running agent's "
-                 + "prompt. deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).")]
+                 + "scope the lookup with projectId. Ordinary messages can reach the inbox, the Claude mod or the next turn. "
+                 + "With priority the session tries to push it into the running agent's "
+                 + "prompt. Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. "
+                 + "deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox). "
+                 + "deliveryNote explains queue timing when available. An answer is the only proof that it was read.")]
     public async Task<AgentMessageResult> SendToAgent(
         [Description("Session id or unique agent title.")] string to,
         [Description("Message body, 1..4000 characters.")] string message,
         [Description("Narrows an ambiguous title to one project.")] string? projectId = null,
-        [Description("\"true\" to deliver into the running agent's prompt now instead of its inbox.")]
+        [Description("\"true\" to request delivery during the current turn instead of its inbox.")]
         string? priority = null,
-        [Description("\"true\" to stop the agent's current work before delivering; implies priority.")]
+        [Description("\"true\" to request an interruption before delivery; implies priority.")]
         string? interrupt = null,
         CancellationToken ct = default)
     {
@@ -493,7 +524,8 @@ public sealed class AgentHubMcpTools(
         };
         await messages.AddAsync(record, ct);
         var sent = await AgentMessageDispatch.PushAsync(delivery, target, record, null, ct);
-        return new AgentMessageResult(record.Id, target.Id, target.Title, sent.Via, sent.Reason);
+        return new AgentMessageResult(record.Id, target.Id, target.Title, sent.Via, sent.Reason,
+            AgentMessageDispatch.DeliveryNote(record, sent));
     }
 
     private static TEnum ParseEnum<TEnum>(string? value, TEnum fallback) where TEnum : struct, Enum
@@ -571,7 +603,9 @@ public sealed class AgentHubMcpTools(
 }
 
 public record AgentSummary(string Id, string Title, string? Description, string Phase, string? ProjectId,
-    string? Owner = null, string? AccessRole = null, bool? CanWrite = null);
+    string? Owner = null, string? AccessRole = null, bool? CanWrite = null, StartProblem? StartProblem = null);
 
 public record AgentMessageResult(string Id, string To, string Title, string DeliveredVia = MessageDeliveryVia.Inbox,
-    string? Reason = null);
+    string? Reason = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? DeliveryNote = null);

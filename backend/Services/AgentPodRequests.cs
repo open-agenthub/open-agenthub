@@ -85,9 +85,10 @@ public sealed class AgentPodRequests : IAgentPodRequests
         }
         if (request.RequestUri is not { IsAbsoluteUri: true } uri)
             throw new AgentPodNotConfirmedException("The pod address is not an IP address.");
-        var scheduledGit = record?.Mode == Models.SessionMode.Scheduled && request.Method == HttpMethod.Put
-            && uri.AbsolutePath == "/agenthub/git-credentials";
-        await ConfirmAsync(sessionId, uri.IdnHost, ct, scheduledGit ? record!.CallbackToken : null);
+        var scheduledAgent = record?.Mode == Models.SessionMode.Scheduled &&
+            ((request.Method == HttpMethod.Put && uri.AbsolutePath == "/agenthub/git-credentials") ||
+             (uri.AbsolutePath == "/agenthub/stop-run" && (request.Method == HttpMethod.Get || request.Method == HttpMethod.Post)));
+        await ConfirmAsync(sessionId, uri.IdnHost, ct, scheduledAgent ? record!.CallbackToken : null);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);

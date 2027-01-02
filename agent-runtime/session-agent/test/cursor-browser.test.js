@@ -13,8 +13,7 @@ const { writeCliConfig } = require('../../cursor/cli-config');
 const root = path.resolve(__dirname, '../..');
 const shell = fs.readFileSync(path.join(root, 'cursor/entrypoint.sh'), 'utf8');
 // Run the actual registration after policy, without restoring state or starting a login.
-const registration = shell.slice(shell.indexOf('# Always omit'), shell.indexOf('# State restore always'))
-  .replaceAll('/secrets/mcp/mcp.json', '"$HOME/user.json"');
+const registration = shell.slice(shell.indexOf('# Always omit'), shell.indexOf('# State restore always'));
 
 for (const state of ['enabled', 'disabled', 'blocked', 'missing', 'browser only']) {
   test('Cursor browser registration and capability: ' + state, t => {
@@ -32,6 +31,8 @@ for (const state of ['enabled', 'disabled', 'blocked', 'missing', 'browser only'
       PATH: process.env.PATH, HOME: home, RUNTIME: home, CURSOR_CONFIG_DIR: home,
       AGENTHUB_CALLBACK_URL: 'https://example.com', AGENTHUB_CALLBACK_TOKEN: 'synthetic',
       AGENTHUB_HAS_MCP: state === 'browser only' ? '0' : '1',
+      // entrypoint-common.sh sets it before this part runs.
+      AGENTHUB_USER_MCP: state === 'browser only' ? '' : path.join(home, 'user.json'),
       AGENTHUB_BROWSER_ENABLED: state === 'disabled' ? '0' : '1',
       AGENTHUB_MODE: 'scheduled', AGENTHUB_RUN_UID: 'job-1', AGENTHUB_POD_UID: 'pod-1',
       AGENTHUB_BLOCKED_MCP_SERVERS: state === 'blocked' ? '["agenthub_browser"]' : '[]'

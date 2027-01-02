@@ -48,9 +48,11 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
     private readonly IAgentCredentialPusher _pusher;
     private readonly ClaudeLoginRefreshOptions _options;
     private readonly ILogger<ClaudeLoginRefresher> _log;
+    private readonly AccountNotices? _notices;
 
     public ClaudeLoginRefresher(IProviderLoginRepository logins, IClaudeTokenEndpoint endpoint, IProviderLoginLock locks,
-        IAgentCredentialPusher pusher, ClaudeLoginRefreshOptions options, ILogger<ClaudeLoginRefresher> log)
+        IAgentCredentialPusher pusher, ClaudeLoginRefreshOptions options, ILogger<ClaudeLoginRefresher> log,
+        AccountNotices? notices = null)
     {
         _logins = logins;
         _endpoint = endpoint;
@@ -58,6 +60,7 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
         _pusher = pusher;
         _options = options;
         _log = log;
+        _notices = notices;
     }
 
     public bool IsDue(ProviderAccount account, byte[] file, DateTimeOffset now)
@@ -85,6 +88,7 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
                     .ToList();
                 foreach (var accountId in due)
                     renewed += await RefreshAccountAsync(secret, accountId, now, ct) ? 1 : 0;
+                if (_notices is not null) await _notices.TellExpiringAsync(snapshot, now, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -142,9 +146,12 @@ public sealed class ClaudeLoginRefresher : IClaudeLoginSync
             {
                 var marked = await ApplyIfUnchangedAsync(secret, accountId, spent,
                     (_, current) => current.LoginRejectedAt = now.UtcDateTime, ct);
-                if (marked)
-                    _log.LogWarning("A Claude login in {Secret} was rejected by the provider ({Reason}); it needs a new sign-in",
-                        secret, result.Detail);
+                if (!marked) return false;
+                _log.LogWarning("A Claude login in {Secret} was rejected by the provider ({Reason}); it needs a new sign-in",
+                    secret, result.Detail);
+                if (_notices is not null)
+                    await _notices.TellRefusedAsync(secret, accountId,
+                        $"Claude no longer accepts the sign-in \"{account.Label}\". Sign in again with /login in a session that uses it.", ct);
                 return false;
             }
             default:
@@ -251,7 +258,7 @@ public sealed class ClaudeLoginRefreshService(ClaudeLoginRefresher refresher, Cl
             {
                 return;
             }
-            catch (Exception error) when (error is not OperationCanceledException)
+            catch (Exception error) when (BackgroundPass.GoesOn(error, stoppingToken))
             {
                 logger.LogWarning(error, "Renewing stored Claude logins failed; retrying next pass");
             }

@@ -1,3 +1,10 @@
+import { BrowserUploads } from './uploads.mjs';
+import { join } from 'node:path';
+import { BrowserDownloads } from './downloads.mjs';
+import { BrowserPort, BrowserProcess } from './browser-process.mjs';
+import { PageText } from './page-text.mjs';
+import { PageTools } from './page-tools.mjs';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { execFile as execFileCallback } from 'node:child_process';
 import http from 'node:http';
 import { promisify } from 'node:util';
@@ -5,6 +12,11 @@ import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const execFile = promisify(execFileCallback);
+
+export function viewerToken(lease) {
+  const key = createHash('sha256').update(lease).digest();
+  return createHmac('sha256', key).update('browser-viewer-v1').digest('hex');
+}
 
 export const COOKIE_STATE_VERSION = 1;
 export const MIN_VIEWPORT = { width: 480, height: 320 };
@@ -22,6 +34,12 @@ const RESTORE_BUDGET_MS = 20_000;
 // How long a cookie call that was already sent may outlast the restore. It cannot be recalled.
 const ADD_COOKIES_SETTLE_MS = 5_000;
 const RESTORE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
+// The hub gives a paste or copy five seconds, then it tells the user that the action failed. It must
+// not happen after that.
+const CLIPBOARD_BUDGET_MS = 4_000;
+const FOCUS_READ_TIMEOUT_MS = 1_500;
+const FRAME_READ_TIMEOUT_MS = 1_000;
+const TARGET_ID_TIMEOUT_MS = 500;
 const VIEWPORT_WINDOW_RETRY_ATTEMPTS = 40;
 const VIEWPORT_WINDOW_RETRY_DELAY_MS = 100;
 const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
@@ -29,6 +47,8 @@ const ALLOWED_SAME_SITE = new Set(['Strict', 'Lax', 'None']);
 // supervisor and Chromium's input pipeline; far above anything typed into a form.
 export const MAX_CLIPBOARD_CHARS = 262_144;
 const MAX_CLIPBOARD_REQUEST_BYTES = 2 * 1024 * 1024;
+// A secret has at most 16 KiB; JSON can write each byte as six.
+const MAX_SECRET_REQUEST_BYTES = 128 * 1024;
 // An error whose message is written in this file and holds at most a number. Only these messages
 // reach the log: those of Playwright and of a parser can quote the data they failed on.
 class SupervisorError extends Error {}
@@ -38,6 +58,17 @@ class ViewportRequestError extends Error {}
 class ClipboardRequestError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
+class ClipboardTargetError extends ClipboardRequestError {
+  constructor(message) { super(message, 409); }
+}
+
+// Of one line: a line break would end the field or send the form.
+export function validateSecret(value) {
+  const { text, sites, anyField = false } = value ?? {};
+  if (typeof text !== 'string' || [...text].length < 8 || /[\r\n\0]/.test(text) || typeof anyField !== 'boolean' ||
+      !Array.isArray(sites) || !sites.every(site => typeof site === 'string')) throw new ClipboardRequestError('Secret request is invalid');
+  return { text, sites, anyField };
+}
 
 export function validateClipboardText(value) {
   const text = value?.text;
@@ -46,13 +77,11 @@ export function validateClipboardText(value) {
   return text;
 }
 
-// Runs inside every frame of a page. The frame whose document has focus and whose focused
-// element is not itself a frame holds the caret; asking only the top document would miss a
-// selection inside an iframe, cross-origin ones included, because each frame is evaluated in
-// its own context. A password field answers empty, as it does for a native copy.
+// Runs in a frame's isolated world, which shares the document with the page's scripts but none of
+// their objects (docs/browser-reliability.md). A password field answers empty, as it does for a
+// native copy.
 export function readFrameSelection() {
   const active = document.activeElement;
-  const focused = document.hasFocus() && !(active && /^(IFRAME|FRAME)$/.test(active.tagName));
   let text;
   if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT') &&
       typeof active.selectionStart === 'number') {
@@ -61,7 +90,155 @@ export function readFrameSelection() {
   } else {
     text = document.getSelection()?.toString() ?? '';
   }
-  return { focused, visible: document.visibilityState === 'visible', text };
+  return { focused: document.hasFocus(), text };
+}
+
+// Also in the isolated world: the element that typed text goes to, in open shadow roots as well.
+export function readActiveElement() {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+// Also in the isolated world. Checks the site and the field and types in one step, so nothing can
+// change in between, and only the document that was checked can get the text: execCommand acts on its
+// own document, while Input.insertText follows the focus. The site is the origin of this very
+// document, not of the page around it: a sign-in form in a frame belongs to the frame's site.
+export function typeIntoField(text, sites, anyField) {
+  const site = self.origin;
+  if (!site.startsWith('https://')) return { refused: 'not_https', site };
+  if (!sites.includes(site)) return { refused: 'site_not_allowed', site };
+  let field = document.activeElement;
+  while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+  const input = field instanceof HTMLInputElement;
+  if (!input && !(field instanceof HTMLTextAreaElement)) return { refused: 'no_field', site };
+  if (!(input && field.type === 'password')) {
+    if (input && !['text', 'email', 'tel', 'url', 'search', 'number'].includes(field.type)) return { refused: 'no_field', site };
+    if (!anyField) return { refused: 'not_a_password_field', site };
+  }
+  if (field.disabled || field.readOnly) return { refused: 'not_editable', site };
+  if (field.maxLength >= 0 && field.maxLength < text.length) return { refused: 'too_long', site };
+  // The field can be focused by a person as well as by the page tool.
+  field.setAttribute('data-agenthub-secret', '');
+  field.select();
+  // Selecting runs no script of the page, and nothing else can between these lines. Checked nonetheless,
+  // because the text cannot be taken back.
+  if (field.getRootNode().activeElement !== field) return { refused: 'no_field', site };
+  if (!document.execCommand('insertText', false, text)) return { refused: 'not_editable', site };
+  // The page can have changed it while it was typed.
+  return field.value === text ? { typed: true, site } : { refused: 'unconfirmed', site };
+}
+
+// The active element is a frame, or holds one in a closed shadow root, and which one is not known.
+const UNKNOWN_FRAME = Symbol('unknown frame');
+
+// The frames from the top document down to the one that typed text goes to, each the active element of
+// the one before. Undefined when a frame on the way is missing because it could not be read. While the
+// page has the focus, every document on the way must report it, and no other.
+export function focusPath(top, frames) {
+  const path = [top];
+  for (let frame = top; frame.into;) {
+    const focusedBelow = frames.filter(other => other.parentId === frame.id && other.focused);
+    const next = frame.into !== UNKNOWN_FRAME ? frames.find(other => other.id === frame.into)
+      : focusedBelow.length === 1 ? focusedBelow[0] : undefined;
+    if (!next || path.includes(next)) return undefined;
+    path.push(frame = next);
+  }
+  if (!top.focused) return path;
+  return frames.every(frame => frame.focused === path.includes(frame)) ? path : undefined;
+}
+
+// Reads which frame of one page has the focus, over CDP sessions of its own. A frame in another
+// process has its own session; the others are read through the session of the page or frame that
+// contains them.
+class PageFocus {
+  constructor(context, page) {
+    this.context = context;
+    this.page = page;
+    this.sessions = [];
+  }
+
+  // Nothing is kept between two reads: a frame or the page can have navigated meanwhile. The top frame
+  // has to answer. Others may fail, as frames come and go and some are broken for good; focusPath
+  // notices when one of those is on the way.
+  async read() {
+    const main = this.page.mainFrame();
+    const inside = this.page.frames().filter(frame => frame !== main);
+    const [own, ...others] = await Promise.all([this.readTarget(this.page), ...inside.map(frame =>
+      within(this.readTarget(frame), FRAME_READ_TIMEOUT_MS).catch(() => []))]);
+    const top = own.find(frame => !frame.parentId);
+    if (!top) throw new SupervisorError('The top frame could not be read');
+    return { focused: top.focused, path: focusPath(top, [...own, ...others.flat()]) };
+  }
+
+  async readTarget(target) {
+    // Refused for a frame without a process of its own.
+    const session = await this.context.newCDPSession(target);
+    this.sessions.push(session);
+    // Given up on meanwhile.
+    if (this.closed) void session.detach().catch(() => undefined);
+    return this.readSession(session);
+  }
+
+  // Playwright 1.66 turns on emulated focus for every tab it attaches to, noDefaults or not, and
+  // every client that connects later (the agent's browser MCP) does it again (#627, #740). Emulated,
+  // every tab reports focus. The setting belongs to the page, not to the client that set it: switched
+  // off here, the page reports the browser's real focus until the next client attaches, hence right
+  // before each read rather than once. Rejected: holding playwright-core at 1.65, because the agent
+  // runtime has moved on and its connection alone re-enables the emulation.
+  async readSession(session) {
+    await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+    const before = await this.framesOf(session);
+    const states = await Promise.all(before.map(frame => within(this.readFrame(session, frame), FRAME_READ_TIMEOUT_MS).catch(() => undefined)));
+    // Context ids start again in a new process, so after a navigation one could name a context of the
+    // next document. The answer counts only if the frame had the same document before and after.
+    const after = await this.framesOf(session);
+    return states.filter(state => state && after.some(frame => frame.id === state.id && frame.document === state.document));
+  }
+
+  async framesOf(session) {
+    const { frameTree } = await session.send('Page.getFrameTree');
+    const frames = [];
+    const collect = ({ frame, childFrames = [] }) => {
+      // The loader changes when the frame loads another document, its id does not.
+      frames.push({ id: frame.id, parentId: frame.parentId, document: frame.loaderId, session });
+      childFrames.forEach(collect);
+    };
+    collect(frameTree);
+    return frames;
+  }
+
+  async readFrame(session, frame) {
+    const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' });
+    const call = async (read, returnByValue) => {
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        functionDeclaration: read.toString(), executionContextId, returnByValue,
+      });
+      if (exceptionDetails || !result) throw new SupervisorError('A frame could not be read');
+      return result;
+    };
+    const { value } = await call(readFrameSelection, true);
+    if (typeof value?.focused !== 'boolean' || typeof value.text !== 'string') throw new SupervisorError('A frame could not be read');
+    const active = await call(readActiveElement, false);
+    return { ...frame, ...value, into: active.objectId ? await this.frameIn(session, active.objectId) : undefined };
+  }
+
+  // The frame an element shows. The browser knows its id, also when it runs in another process.
+  async frameIn(session, objectId) {
+    const { node } = await session.send('DOM.describeNode', { objectId });
+    if (node.frameId) return node.frameId;
+    if (/^(IFRAME|FRAME|OBJECT|EMBED|FENCEDFRAME)$/i.test(node.nodeName)) return UNKNOWN_FRAME;
+    // For a closed shadow root, the page's document names only the element around it.
+    if (!node.shadowRoots?.some(root => root.shadowRootType === 'closed')) return undefined;
+    const { node: whole } = await session.send('DOM.describeNode', { objectId, depth: -1, pierce: true });
+    const showsFrame = part => Boolean(part.frameId) || [...part.children ?? [], ...part.shadowRoots ?? []].some(showsFrame);
+    return whole.shadowRoots.some(showsFrame) ? UNKNOWN_FRAME : undefined;
+  }
+
+  close() {
+    this.closed = true;
+    for (const session of this.sessions) void session.detach().catch(() => undefined);
+  }
 }
 
 // Runs in every frame before the page's own scripts. Chromium gives window.open a window of its
@@ -138,6 +315,7 @@ export function dialogOrigin(url) {
 export class BrowserSupervisor {
   dialogs = new Map();
   dialogOrigins = new WeakMap();
+  targetIds = new WeakMap();
   // Whether the stored cookies are in the browser, or known not to exist. Without that a checkpoint
   // would replace them with whatever the jar holds, an empty one after a failed restore.
   mayCheckpoint = false;
@@ -151,7 +329,7 @@ export class BrowserSupervisor {
     this.cdpUrl = options.cdpUrl ?? 'http://127.0.0.1:9223';
     this.fetch = options.fetch ?? globalThis.fetch;
     // noDefaults keeps the viewer's browser settings; focus emulation, which it no longer
-    // prevents since playwright-core 1.66, is undone in nativeFocus.
+    // prevents since playwright-core 1.66, is undone in PageFocus.
     this.connect = options.connect ?? ((url, timeout) => chromium.connectOverCDP(url, { noDefaults: true, timeout }));
     this.setInterval = options.setInterval ?? globalThis.setInterval;
     this.clearInterval = options.clearInterval ?? globalThis.clearInterval;
@@ -159,6 +337,17 @@ export class BrowserSupervisor {
     this.startBudgetMs = options.startBudgetMs ?? START_BUDGET_MS;
     this.restoreBudgetMs = options.restoreBudgetMs ?? RESTORE_BUDGET_MS;
     this.addCookiesSettleMs = options.addCookiesSettleMs ?? ADD_COOKIES_SETTLE_MS;
+    this.clipboardBudgetMs = options.clipboardBudgetMs ?? CLIPBOARD_BUDGET_MS;
+    this.pageText = new PageText();
+    this.uploads = new BrowserUploads(options.dataDirectory && join(options.dataDirectory, 'uploads'));
+    this.downloads = new BrowserDownloads(this, options.downloadDirectory);
+    this.pageTools = new PageTools(this.cdpUrl, this.pageText.read, this.downloads);
+    this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
+      (this.callbackUrl ? this.callbackUrl + '/values' : ''));
+    this.process = options.launcher;
+    this.port = options.compatibility;
+    this.textReady = !this.preparationUrl && !this.token;
+    this.restricted = false;
     this.healthPort = options.healthPort ?? 6081;
     this.sleep = options.sleep ?? (milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds)));
     this.resizeTail = Promise.resolve();
@@ -250,65 +439,93 @@ export class BrowserSupervisor {
     }
   }
 
-  // Playwright 1.66 turns on emulated focus for every tab it attaches to, noDefaults or not, and
-  // every client that connects later (the agent's browser MCP) does it again (#627, #740). Emulated,
-  // every tab reports focus, and a paste lands in the first tab listed instead of the one being
-  // viewed. The setting belongs to the page, not to the client that set it: switched off here, the
-  // page reports the browser's real focus until the next client attaches, hence right before each
-  // read rather than once. Rejected: holding playwright-core at 1.65, because the agent runtime has
-  // moved on and its connection alone re-enables the emulation.
-  async nativeFocus(page) {
-    const session = await this.context.newCDPSession(page);
+  // Runs action(session, text) for the frame the user is in, on that frame's own session. The browser
+  // decides where that is, never the page (docs/browser-reliability.md). When it is not clear, nothing
+  // happens, and the user is told that the action failed.
+  async withFocusedFrame(action) {
+    const deadline = Date.now() + this.clipboardBudgetMs;
+    const opened = new Map();
     try {
-      await session.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+      const found = await this.locateFocus(opened);
+      // The focus can have moved meanwhile, so everything is read again right before the action.
+      const now = await this.locateFocus(opened);
+      if (now.key !== found.key) throw new ClipboardTargetError('The focus moved');
+      if (Date.now() > deadline) throw new ClipboardTargetError('Chromium took too long');
+      return await action(now.frame.session, now.frame.text, now.frame);
     } finally {
-      await session.detach().catch(() => undefined);
+      // Not awaited: a stuck page may never answer.
+      for (const focus of opened.values()) focus.close();
     }
   }
 
-  // The page the user is looking at: the one holding focus, else the tab the viewer switched to
-  // last.
-  async focusedTarget() {
-    const pages = this.context?.pages?.() ?? [];
-    const unfocused = [];
-    for (const page of pages) {
-      // Best effort: a page closing meanwhile still gets its frames read, which then fail as before.
-      await this.nativeFocus(page).catch(() => undefined);
-      const frames = page.frames?.() ?? [page.mainFrame()];
-      const states = await Promise.all(frames.map(frame =>
-        frame.evaluate(readFrameSelection).catch(() => null)));
-      const focused = states.findLastIndex(state => state?.focused);
-      if (focused >= 0) return { page, state: states[focused] };
-      unfocused.push({ page, state: states[0] });
-    }
-    // No page holds focus: it is in the address bar, or the window has none. Background tabs can
-    // no longer be told apart by visibility: a Playwright 1.66 client keeps every tab 'visible'
-    // for as long as it is attached, and only the client that set that can undo it. Chromium
-    // lists its targets most recently active first, whatever the emulation says, so that order
-    // names the tab the viewer switched to. The visible tab remains the answer when it cannot
-    // be read.
-    const recent = await this.recentlyActive(unfocused).catch(() => null);
-    if (recent) return recent;
-    const visible = unfocused.find(entry => entry.state?.visible);
-    if (visible) return visible;
-    if (pages[0]) return { page: pages[0], state: { text: '' } };
-    throw new SupervisorError('Chromium did not expose a page for the clipboard');
+  async locateFocus(opened) {
+    const fronts = await this.frontPages();
+    const states = await Promise.all(fronts.filter(Boolean).map(async page => {
+      let focus = opened.get(page);
+      if (!focus) opened.set(page, focus = new PageFocus(this.context, page));
+      // A page that is stuck, for example behind a dialog, does not answer.
+      try { return await within(focus.read(), FOCUS_READ_TIMEOUT_MS); }
+      catch { throw new ClipboardTargetError('The page in front does not answer'); }
+    }));
+    const focused = states.filter(state => state.focused);
+    // No page has the focus: it is in the address bar, or the window has none. With one window, the tab
+    // in front is still the one the user is looking at, and text goes to its active element.
+    const target = focused.length === 0 && fronts.length === 1 ? states[0] : focused.length === 1 ? focused[0] : undefined;
+    if (!target?.path) throw new ClipboardTargetError('No single page has the focus');
+    return {
+      frame: target.path.at(-1),
+      // Every document on the way counts: a frame keeps its id when it loads another one.
+      key: JSON.stringify([target.focused, ...target.path.map(frame => [frame.id, frame.document])]),
+    };
   }
 
-  async recentlyActive(entries) {
-    if (!entries.length) return null;
-    const response = await this.fetch(`${this.cdpUrl}/json/list`, { signal: AbortSignal.timeout(2_000) });
-    if (!response.ok) return null;
-    const order = (await response.json()).filter(target => target.type === 'page').map(target => target.id);
-    const ids = await Promise.all(entries.map(entry => this.targetIdOf(entry.page).catch(() => null)));
-    for (const id of order) {
-      const index = ids.indexOf(id);
-      if (index >= 0) return entries[index];
-    }
-    return null;
+  // The front tab of every window, undefined for one that is no page of this context. No other tab is
+  // considered, even if it reports focus. Visibility does not tell them apart either: a Playwright 1.66
+  // client keeps every tab 'visible' for as long as it is attached. Chromium lists its targets most
+  // recently active first, whatever the emulation says; which window is in use is not part of that.
+  async frontPages() {
+    try {
+      const response = await this.fetch(`${this.cdpUrl}/json/list`, { signal: AbortSignal.timeout(FOCUS_READ_TIMEOUT_MS) });
+      if (!response.ok) throw new SupervisorError(`target list returned ${response.status}`);
+      const targets = (await response.json()).filter(target => target.type === 'page').map(target => target.id);
+      const windows = await this.windowsOf(targets);
+      const pages = this.context.pages();
+      const ids = await Promise.all(pages.map(page => within(this.targetIdOf(page), TARGET_ID_TIMEOUT_MS).catch(() => undefined)));
+      const fronts = new Map();
+      targets.forEach((target, index) => {
+        if (windows[index] !== undefined && !fronts.has(windows[index])) fronts.set(windows[index], pages[ids.indexOf(target)]);
+      });
+      return [...fronts.values()];
+    } catch { throw new ClipboardTargetError('The tab in front is not known'); }
   }
 
-  async targetIdOf(page) {
+  async windowsOf(targets) {
+    const session = await this.browser.newBrowserCDPSession();
+    try {
+      // A target in no window is not on the screen. Any other failure must not be skipped: the next tab
+      // in the list would then pass for the one in front.
+      return await within(Promise.all(targets.map(targetId => session.send('Browser.getWindowForTarget', { targetId })
+        .then(({ windowId }) => windowId, error => {
+          if (/Browser window not found/.test(error?.message)) return undefined;
+          throw error;
+        }))), FOCUS_READ_TIMEOUT_MS);
+    } finally {
+      void session.detach().catch(() => undefined);
+    }
+  }
+
+  // Kept, because a page that is stuck does not even open a session. It never changes for a page.
+  targetIdOf(page) {
+    let id = this.targetIds.get(page);
+    if (!id) {
+      id = this.readTargetId(page);
+      this.targetIds.set(page, id);
+      id.catch(() => this.targetIds.delete(page));
+    }
+    return id;
+  }
+
+  async readTargetId(page) {
     const session = await this.context.newCDPSession(page);
     try {
       return (await session.send('Target.getTargetInfo')).targetInfo.targetId;
@@ -319,36 +536,63 @@ export class BrowserSupervisor {
 
   async paste(text) {
     if (!text) return;
-    const { page } = await this.focusedTarget();
-    const session = await this.context.newCDPSession(page);
-    try {
-      await session.send('Input.insertText', { text });
-    } finally {
-      await session.detach().catch(() => undefined);
-    }
+    await this.withFocusedFrame(session => session.send('Input.insertText', { text }));
   }
 
   // Reads the selection first, then lets Chromium run its own copy or cut command, so the page
   // still sees the shortcut it expects and a cut removes the text it handed over. Reading after
   // the cut would find the selection already gone.
   async copy(cut) {
-    const { page, state } = await this.focusedTarget();
-    const text = state?.text ?? '';
-    if (text.length > MAX_CLIPBOARD_CHARS) throw new ClipboardRequestError('Selection exceeds size limit', 413);
-    if (!text) return '';
-    const key = cut ? 'x' : 'c';
-    const event = {
-      key, code: `Key${key.toUpperCase()}`, modifiers: 2,
-      windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
-    };
-    const session = await this.context.newCDPSession(page);
-    try {
+    return this.withFocusedFrame(async (session, text) => {
+      if (text.length > MAX_CLIPBOARD_CHARS) throw new ClipboardRequestError('Selection exceeds size limit', 413);
+      if (!text) return '';
+      const key = cut ? 'x' : 'c';
+      const event = {
+        key, code: `Key${key.toUpperCase()}`, modifiers: 2,
+        windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
+      };
       await session.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event, commands: [cut ? 'cut' : 'copy'] });
       await session.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
-    } finally {
-      await session.detach().catch(() => undefined);
+      return text;
+    });
+  }
+
+  // Types a stored secret into the field in use, on the sites its owner allows
+  // (docs/session-secrets.md). The hub sends both, and neither it nor the agent can tell which site
+  // the field is on; only this place can. The answer never holds the value.
+  async typeSecret({ text, sites, anyField }) {
+    return this.withFocusedFrame(async (session, _, frame) => {
+      const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'agenthub-focus' });
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        functionDeclaration: typeIntoField.toString(), executionContextId, returnByValue: true,
+        arguments: [text, sites, anyField].map(value => ({ value })),
+      });
+      if (exceptionDetails || !result?.value) throw new SupervisorError('The field could not be read');
+      return result.value;
+    });
+  }
+
+  // Errors are reported by status only: a parser's message can quote the value.
+  async handleSecretRequest(request, response) {
+    response.setHeader('Cache-Control', 'no-store');
+    try {
+      const body = await readJsonRequestBounded(request, MAX_SECRET_REQUEST_BYTES, ClipboardRequestError);
+      // Required, unlike for a dialog: by the time a value arrives, another browser can have the address.
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) throw new ClipboardTargetError('Another browser is meant');
+      if (!await this.prepareText()) return response.writeHead(503).end();
+      const secret = validateSecret(body);
+      if (this.exposed || this.restarting || (this.process && !this.restricted)) return response.writeHead(409).end();
+      // A lost response can leave the value in the document.
+      this.pageText.remember(secret.text, body.name, secret.sites);
+      const answer = await this.typeSecret(secret);
+      if (answer.site) answer.site = this.pageText.forOrigin(answer.site)(answer.site, true);
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(answer));
+    } catch (error) {
+      if (error instanceof ClipboardTargetError) diagnostic('secret not typed');
+      response.writeHead(error instanceof ClipboardRequestError ? error.status : error instanceof SyntaxError ? 400 : 500);
+      response.end();
     }
-    return text;
   }
 
   // Clipboard text is the user's own data: a failure is reported by status only and the text
@@ -368,13 +612,16 @@ export class BrowserSupervisor {
     } catch (error) {
       const invalid = error instanceof SyntaxError || error instanceof ClipboardRequestError;
       if (!invalid) diagnostic('clipboard request failed', error);
+      if (error instanceof ClipboardTargetError) diagnostic(`clipboard request refused: ${error.message}`);
       response.writeHead(error instanceof ClipboardRequestError ? error.status : invalid ? 400 : 500);
       response.end();
     }
   }
 
   async watchDialogPage(page) {
+    let topFrame;
     const clear = () => {
+      if (topFrame) this.uploads.release(topFrame);
       this.dialogOrigins.delete(page);
       for (const dialog of this.dialogs.keys())
         if (dialog.page() === page) this.dialogs.delete(dialog);
@@ -385,11 +632,28 @@ export class BrowserSupervisor {
     // initiating frame. A tab can close before the extra session attaches.
     try {
       const session = await this.context.newCDPSession(page);
+      const origins = new Map();
+      session.on('Page.frameNavigated', ({ frame }) => {
+        origins.set(frame.id, frame.securityOrigin);
+        // Same-document history changes leave File objects readable.
+        if (!frame.parentId) {
+          topFrame = frame.id;
+          this.uploads.release(frame.id, frame.loaderId);
+        }
+      });
+      session.on('Page.frameDetached', ({ frameId }) => origins.delete(frameId));
       session.on('Page.javascriptDialogOpening', event => {
-        this.dialogOrigins.set(page, dialogOrigin(event.url));
+        this.dialogOrigins.set(page, { site: dialogOrigin(event.url), origin: origins.get(event.frameId) });
       });
       session.on('Page.javascriptDialogClosed', () => this.dialogOrigins.delete(page));
       await session.send('Page.enable');
+      function remember({ frame, childFrames }) {
+        if (!origins.has(frame.id)) origins.set(frame.id, frame.securityOrigin);
+        childFrames?.forEach(remember);
+      }
+      const { frameTree } = await session.send('Page.getFrameTree');
+      topFrame ??= frameTree.frame.id;
+      remember(frameTree);
     } catch { this.dialogOrigins.delete(page); }
   }
 
@@ -407,10 +671,17 @@ export class BrowserSupervisor {
       const body = await readJsonRequestBounded(request, 65536);
       const [dialog, id] = this.dialogs.entries().next().value ?? [];
       if (body?.accept == null && body?.id == null) {
+        // The dialog and its frame information arrive on separate connections.
+        if (dialog && this.pageText.active) {
+          for (let n = 0; n < 20 && !this.dialogOrigins.has(dialog.page()); n++) await this.sleep(5);
+          if (!this.dialogs.has(dialog)) return response.end(JSON.stringify({ pending: null }));
+        }
+        const source = dialog && this.dialogOrigins.get(dialog.page());
+        const mask = this.pageText.forDialog(source?.origin);
         const pending = dialog ? {
-          id, origin: this.dialogOrigins.get(dialog.page()) ?? null,
-          type: dialog.type(), message: dialog.message().slice(0, 4096),
-          defaultPrompt: dialog.defaultValue().slice(0, 4096)
+          id, origin: mask(source?.site, true) ?? null,
+          type: dialog.type(), message: mask(dialog.message(), false, 4096).slice(0, 4096),
+          defaultPrompt: mask(dialog.defaultValue(), false, 4096).slice(0, 4096)
         } : null;
         response.end(JSON.stringify({ pending }));
         return;
@@ -432,14 +703,79 @@ export class BrowserSupervisor {
   }
 
   async handleRequest(request, response) {
+    const health = request.method === 'GET' && request.url === '/healthz';
+    const supplied = Buffer.from(request.headers['x-browser-viewer'] ?? '');
+    if ('origin' in request.headers || (!health && (!this.token || supplied.length !== 64 ||
+        !timingSafeEqual(supplied, Buffer.from(viewerToken(this.token)))))) {
+      response.writeHead(403);
+      response.end();
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/secret/prepare-v3') {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) return response.writeHead(409).end();
+      try {
+        if (!await this.prepareText()) return response.writeHead(503).end();
+        if (this.exposed || this.restarting) {
+          this.restarting ??= this.restartPrivate();
+          await this.restarting;
+          return response.writeHead(202).end();
+        }
+        await this.process?.restrict();
+        this.restricted = true;
+        return response.writeHead(204).end();
+      } catch { return response.writeHead(503).end(); }
+    }
+    if (this.restarting && request.url !== '/healthz') return response.writeHead(503).end();
+    if (request.method === 'POST' && ['/upload/field', '/upload/file'].includes(request.url)) {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) return response.writeHead(409).end();
+      const reply = value => {
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(value));
+      };
+      try {
+        const meta = JSON.parse(Buffer.from(request.headers['x-browser-upload'], 'base64').toString());
+        if (request.url === '/upload/field') {
+          if (!await this.prepareText()) return reply({ error: 'browser_text_unavailable' });
+          return reply(await this.pageTools.prepareUpload(meta));
+        }
+        return reply(await this.uploads.select(request, meta.files,
+          () => this.pageTools.takeUpload(meta, meta.files.length)));
+      } catch (error) {
+        request.resume();
+        const known = ['browser_upload_full', 'browser_upload_changed', 'browser_upload_field', 'stale_browser_reference', 'browser_upload_https', 'browser_connection_lost'];
+        return reply({ error: known.includes(error.message) ? error.message : 'browser_upload_failed' });
+      }
+    }
+    if (request.method === 'POST' && request.url === '/page' &&
+        request.headers['content-type']?.split(';')[0] === 'application/json') {
+      if (!this.leaseId || request.headers['x-browser-lease'] !== this.leaseId) {
+        response.writeHead(409).end();
+        return;
+      }
+      try {
+        const body = await readJsonRequestBounded(request, 256 * 1024);
+        let result;
+        if (body?.action !== 'open' && !await this.prepareText()) result = { error: 'browser_text_unavailable' };
+        else if (['armDownload', 'cancelDownload'].includes(body?.action)) result = await this.downloads.viewer(body);
+        else result = await this.pageTools.handle(body);
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+        response.end(JSON.stringify(result));
+      } catch { response.writeHead(400).end(); }
+      return;
+    }
     if (request.method === 'POST' && request.url === '/dialog' &&
         request.headers['content-type']?.split(';')[0] === 'application/json') {
+      if (!await this.prepareText()) return response.writeHead(503).end();
       await this.handleDialog(request, response);
       return;
     }
-    if (request.method === 'GET' && request.url === '/healthz') {
+    if (health) {
       response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       response.end('ok');
+      return;
+    }
+    if (request.method === 'POST' && request.url === '/secret/type-v3') {
+      await this.handleSecretRequest(request, response);
       return;
     }
     if (request.method === 'POST' && (request.url === '/clipboard/paste' || request.url === '/clipboard/copy')) {
@@ -463,8 +799,7 @@ export class BrowserSupervisor {
     response.end();
   }
 
-  async start() {
-    const deadline = Date.now() + this.startBudgetMs;
+  async attach(deadline) {
     await waitForCdp(this.cdpUrl, this.fetch, Math.min(CDP_READY_TIMEOUT_MS, this.startBudgetMs));
     // Playwright reads a timeout of 0 as none.
     this.browser = await this.connect(this.cdpUrl, Math.max(1, deadline - Date.now()));
@@ -475,10 +810,49 @@ export class BrowserSupervisor {
     this.context.on('dialog', dialog => this.dialogs.set(dialog, crypto.randomUUID()));
     this.context.on('dialogclosed', dialog => this.dialogs.delete(dialog));
     this.context.on('page', page => void this.watchDialogPage(page));
+    this.context.on('page', page => void this.targetIdOf(page).catch(() => undefined));
+    for (const page of this.context.pages()) void this.targetIdOf(page).catch(() => undefined);
     await Promise.all(this.context.pages().map(page => this.watchDialogPage(page)));
+    if (this.browser.newBrowserCDPSession) await this.downloads.watch(this.browser);
     await this.context.addInitScript(openPopupsAsTabs);
     this.context.on('page', page => void this.keepInFirstWindow(page).catch(() => undefined));
+  }
+
+  async restartPrivate() {
+    await this.port.close();
+    await this.process.restrict();
+    await this.downloads.stop();
+    this.pageTools.close();
+    this.dialogs.clear();
+    const checkpoint = this.mayCheckpoint;
+    this.mayCheckpoint = false;
+    await this.checkpointTail;
+    const cookies = await this.context.cookies();
+    await this.process.stop();
+    await this.uploads.reset();
+    await this.process.start();
+    await this.attach(Date.now() + this.startBudgetMs);
+    await this.context.addCookies(cookies);
+    this.mayCheckpoint = checkpoint;
+    this.exposed = false;
+    this.restricted = true;
+    // Clear only on success. A rejected restart keeps this browser unavailable
+    // because we cannot tell which parts of the transition completed.
+    this.restarting = null;
+  }
+
+  async start() {
+    await this.uploads.reset();
+    const deadline = Date.now() + this.startBudgetMs;
+    this.restricted = await this.process?.restricted() ?? false;
+    await this.process?.start();
+    await this.attach(deadline);
+    await this.prepareText(Math.max(1, Math.min(3000, deadline - Date.now())));
     await this.restore(Math.min(this.restoreBudgetMs, deadline - Date.now()));
+    if (this.textReady && !this.restricted && this.port) {
+      await this.port.open();
+      this.exposed = true;
+    }
     this.timer = this.setInterval(() => void this.checkpoint(), this.checkpointSeconds * 1000);
     this.timer.unref?.();
     this.healthServer = http.createServer((request, response) => {
@@ -488,6 +862,33 @@ export class BrowserSupervisor {
       this.healthServer.once('error', reject);
       this.healthServer.listen(this.healthPort, '0.0.0.0', resolve);
     });
+  }
+
+  async prepareText(timeout = 3000) {
+    if (this.textReady) return true;
+    const signal = AbortSignal.timeout(timeout);
+    this.preparing ??= untilAborted(this.loadText(signal), signal).catch(() => false).finally(() => { this.preparing = null; });
+    return this.preparing;
+  }
+
+  async loadText(signal) {
+    if (!this.token || !this.preparationUrl) return false;
+    try {
+      const response = await this.fetch(this.preparationUrl, {
+        headers: { 'X-Browser-Token': this.token }, redirect: 'error', signal
+      });
+      if (!response.ok) return false;
+      const { restricted, entries } = await readJsonBounded(response, 8 * 1024 * 1024);
+      if (typeof restricted !== 'boolean') return false;
+      if (signal.aborted) return false;
+      if (!Array.isArray(entries) || !entries.every(item => typeof item?.text === 'string' &&
+          item.text && typeof item.name === 'string' && Array.isArray(item.sites) && item.sites.every(site => typeof site === 'string'))) return false;
+      for (const { text, name, sites } of entries) this.pageText.remember(text, name, sites);
+      this.restricted ||= restricted || entries.length > 0;
+      if (this.restricted) await this.process?.restrict();
+      this.textReady = true;
+      return true;
+    } catch { return false; }
   }
 
   async stateUrls(signal) {
@@ -609,10 +1010,15 @@ export class BrowserSupervisor {
   async shutdown() {
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    await this.port?.close();
+    await this.downloads.shutdown();
+    this.pageTools.close();
     if (this.timer) this.clearInterval(this.timer);
     await Promise.race([this.checkpoint(), new Promise(resolve => { const timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS); timer.unref?.(); })]);
     if (this.healthServer) await new Promise(resolve => this.healthServer.close(resolve));
     await this.browser?.close().catch(error => diagnostic('browser disconnect failed', error));
+    await this.process?.stop();
+    await this.uploads.reset();
   }
 }
 
@@ -651,6 +1057,13 @@ async function fetchWithTimeout(fetchImpl, url, { signal, ...options } = {}, tim
 function throwIfTimedOut(signal) {
   if (signal.aborted) throw new SupervisorError('cookie restore timed out');
 }
+async function within(promise, milliseconds) {
+  let timer;
+  const expired = new Promise((_, reject) => { timer = setTimeout(() => reject(new SupervisorError('Chromium did not answer in time')), milliseconds); });
+  try { return await Promise.race([promise, expired]); }
+  finally { clearTimeout(timer); }
+}
+
 // Settles at the abort even when what it waits for does not react to one.
 async function untilAborted(promise, signal) {
   let expire;
@@ -689,11 +1102,16 @@ function errorCategory(error) {
 }
 
 async function main() {
-  const supervisor = new BrowserSupervisor();
+  const [, , command, ...args] = process.argv;
+  const launcher = command ? new BrowserProcess(command, args, process.env.AGENTHUB_BROWSER_DATA_DIR || '/data',
+    () => process.exit(1)) : null;
+  const supervisor = new BrowserSupervisor({ launcher, dataDirectory: process.env.AGENTHUB_BROWSER_DATA_DIR || '/data', compatibility: new BrowserPort() });
+  delete process.env.AGENTHUB_BROWSER_LEASE_TOKEN;
   const terminate = async () => { await supervisor.shutdown(); process.exit(0); };
   process.once('SIGTERM', terminate);
   process.once('SIGINT', terminate);
   await supervisor.start();
+  supervisor.pageTools.guard();
   console.log('[browser-supervisor] ready');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

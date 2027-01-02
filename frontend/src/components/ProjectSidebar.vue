@@ -1,4 +1,6 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
+const actionDialog = ref(null)
 import { computed, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { MCP_CUT_OFF } from '../lib/project-mcp.js'
@@ -72,20 +74,20 @@ function toggleGroup(id) {
   try { localStorage.setItem(storageKey, JSON.stringify([...next])) } catch { /* Keep the in-memory choice. */ }
 }
 async function changed() { emit('projects-changed') }
-async function createProject() {
-  const name = prompt('Project name')?.trim()
-  if (!name) return
-  await api.createProject({ name, color: null }); await changed()
+function createProject() {
+  actionDialog.value.open({ title: 'New project', field: 'name', action: 'Create project',
+    run: async name => { await api.createProject({ name, color: null }); await changed() } })
 }
-async function rename(project) {
-  const name = prompt('Project name', project.name)?.trim()
-  if (!name) return
-  await api.updateProject(project.id, { name }); await changed()
+function rename(project) {
+  actionDialog.value.open({ title: 'Rename project', field: 'name', initial: project.name, action: 'Rename',
+    run: async name => { await api.updateProject(project.id, { name }); await changed() } })
 }
-async function recolor(project) {
-  const color = prompt('Hex color (leave blank to clear)', project.color || '')
-  if (color === null) return
-  await api.updateProject(project.id, { color: color.trim() || null }); await changed()
+function recolor(project) {
+  actionDialog.value.open({ title: `Color for “${project.name}”`, field: 'color', initial: project.color, action: 'Save color',
+    run: async color => {
+      await api.updateProject(project.id, { color })
+      await changed()
+    } })
 }
 async function reorder(project, direction) {
   const ordered = [...(props.projects || [])].sort((a, b) => a.sortOrder - b.sortOrder)
@@ -98,17 +100,22 @@ async function reorder(project, direction) {
   ])
   await changed()
 }
-async function removeProject(project) {
-  const servers = props.projects.find(p => p.id === project.id)?.mcpServers?.length
-  if (!confirm(`Delete project “${project.name}”? Its sessions stay, without a project.${servers ? ` They lose its MCP servers. ${MCP_CUT_OFF}` : ''}`)) return
-  await finishDeletion(project)
+function removeProject(project) {
+  const full = props.projects.find(p => p.id === project.id)
+  const servers = full?.mcpServers?.length ? ` They lose its MCP servers. ${MCP_CUT_OFF}` : ''
+  actionDialog.value.open({ title: `Delete project “${project.name}”?`, action: 'Delete project', focusAfter: '.new-project', cancel: 'Keep', danger: true,
+    message: 'Its sessions stay, without a project.' + servers, run: () => deleteProject(project) })
 }
-async function finishDeletion(project) {
+async function deleteProject(project) {
   orderError.value = ''
   try { await api.deleteProject(project.id) }
-  catch (e) { orderError.value = `“${project.name}” was not deleted: ${e.message || e}` }
-  // Also after a failure: the project is marked then, and only the list shows the way out of that.
-  await changed()
+  catch (e) { throw new Error(`“${project.name}” was not deleted: ${e.message || e}`) }
+  // Also after a failure: the project may be marked and the list offers recovery.
+  finally { await changed() }
+}
+async function finishDeletion(project) {
+  try { await deleteProject(project) }
+  catch (e) { orderError.value = e.message }
 }
 async function keepProject(project) {
   orderError.value = ''
@@ -158,10 +165,14 @@ async function keepProject(project) {
       <SessionList v-else-if="!isCollapsed(group.id) && group.sessions.length" :sessions="group.sessions" :active="active" @organize="organize" @drag-session="dragSession" @drop-session="(event, session) => dropSession(event, group.id, session.id)" @select="$emit('select', $event)" @remove="$emit('remove', $event)" @resume="$emit('resume', $event)" @pause="$emit('pause', $event)" @edit="$emit('edit', $event)" @duplicate="$emit('duplicate', $event)" @share="$emit('share', $event)" />
     </section>
     <p v-if="orderError" role="alert">{{ orderError }}</p>
-    <MoveSessionDialog v-if="organizing" :session="organizing.session" :target="organizing.target" :projects="projects" :sessions="sessions" @close="organizing = null" @changed="changed" @reorder="saveOrder" />
+    <!-- A closed phone drawer must never hide a modal that still owns keyboard focus. -->
+    <Teleport to="body">
+      <ActionDialog ref="actionDialog" />
+      <MoveSessionDialog v-if="organizing" :session="organizing.session" :target="organizing.target" :projects="projects" :sessions="sessions" @close="organizing = null" @changed="changed" @reorder="saveOrder" />
+    </Teleport>
     <p v-if="!groups.length" class="none">No matching sessions.</p>
     <button class="new-project" @click="createProject">+ New project</button>
-    <ProjectSettingsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @saved="secretsSaved" />
+    <ProjectSettingsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @updated="changed" @saved="secretsSaved" />
     <ProjectShareDialog v-if="shareFor" :project="shareFor" @close="shareFor = null" />
   </div>
 </template>

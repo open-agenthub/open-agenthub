@@ -6,12 +6,12 @@ A session cannot update its own agent CLI. `AgentPodSpecFactory` gives every non
 session `ReadOnlyRootFilesystem = true` and runs it as uid 1000, while the CLIs live in
 `/usr/local/lib/node_modules`. A self-update would have to write there, so it fails by
 construction — not for want of a permission that could be granted, but because the
-read-only root filesystem is the point.
+read-only root filesystem is the point. Cursor is the exception: its updater installs into `~/.local`, which a session can write to (see below).
 
 Self-update prompts are unsafe in a managed PTY: the Workspace can hide the terminal picker,
 then the Enter that submits a message confirms an update and ends the agent process. Disable
 the CLI's updater rather than relying on the read-only filesystem to make installation fail.
-The nightly image rollout remains the update mechanism; explicit user-run update commands
+A new image remains the update mechanism; explicit user-run update commands
 are outside this automatic-startup policy.
 
 ## Disabling in-session updates
@@ -22,9 +22,9 @@ Verified against the shipped packages on 2026-10-17:
 |---|---|---|
 | Codex | 0.160.0; smoke re-run on 0.165.0 (2026-10-29) | `check_for_update_on_startup = false` in read-only `/etc/codex/requirements.toml` |
 | Claude Code | 2.1.287 | Entry point exports `DISABLE_AUTOUPDATER=1` |
-| Cursor | 2026.10.16-e3cb207 (installer's current unpinned build) | Driver passes `--disable-auto-update` before the prompt in interactive, resumed and unattended commands |
+| Cursor | 2026.12.29-c9d2c23 | `channel: "static"` in the CLI's configuration, for every start; the driver also passes `--disable-auto-update` |
 | OpenClaw | 2026.7.1-2 | Entry point exports `OPENCLAW_NO_AUTO_UPDATE=1`; after restore, `update-policy.js` writes `update.checkOnStart=false` and `update.auto.enabled=false` |
-| OpenCode | 1.18.35 | Existing `OPENCODE_DISABLE_AUTOUPDATE=1` and managed `autoupdate:false` retained |
+| OpenCode | 1.19.6 | `OPENCODE_DISABLE_AUTOUPDATE=1` from the entrypoint. The managed `autoupdate: false` no longer stops the offer of OpenCode 2 on the home screen |
 
 **Codex:** the tagged [update checker](https://github.com/openai/codex/blob/rust-v0.160.0/codex-rs/tui/src/updates.rs)
 returns before both discovery and popup presentation when the setting is false. Discovery
@@ -59,13 +59,12 @@ The fixture kills its owned process groups and removes its home and certificates
 after common startup so restored preferences cannot enable background installation.
 This does not prohibit an explicitly requested `claude update`.
 
-**Cursor:** the downloaded bundle declares the hidden `--disable-auto-update` option and
-passes it to the startup code that otherwise schedules a background update after two
-seconds. A config key was rejected because the inspected code gates this on the parsed
-option. The real CLI accepts the option and prints its version; driver tests cover option
-ordering and the login wrapper. Since the installer is unpinned, each image smoke must
-continue checking flag compatibility. This covers AgentHub's launched CLI, not a separate
-`agent` command somebody starts manually from the shell.
+**Cursor:** two seconds after its interface starts, the CLI asks for its newest version and installs it into
+`~/.local/share/cursor-agent`, with links in `~/.local/bin`. So the read-only root does not stop it. Measured with 2026.10.22 and a stand-in
+service: an `agent` typed by hand installed 2026.12.29, about 500 MB, into the home folder. The agent itself was not affected, because the
+driver passes the hidden option `--disable-auto-update`. `channel: "static"` in `cli-config.json`, which the entrypoint writes at every start, turns the
+updater off for both, and `agent update` then says that it skips the check. `tests/CursorUpdateProof` repeats this. *Rejected: only the option*, because
+it does not reach a CLI that somebody starts in the shell.
 
 **OpenClaw:** the shipped `dist/update-startup-*.js` has independent hint and auto-install
 gates: `update.checkOnStart` and `update.auto.enabled` plus `OPENCLAW_NO_AUTO_UPDATE`.
@@ -74,9 +73,13 @@ agent/TUI commands rather than a managed gateway, but it disables both gates for
 started in the session too. The pinned CLI validates the generated config; the rewrite
 preserves unrelated fields and replaces restored opt-ins on every pod start.
 
-**OpenCode:** the pinned binary returns before fetching the latest version when either
-`autoupdate === false` or `OPENCODE_DISABLE_AUTOUPDATE` is true, including its notify-only
-path. The existing managed config is merged last, so a user config cannot opt in again.
+**OpenCode:** with `OPENCODE_DISABLE_AUTOUPDATE` the interface never looks for a version. Since 1.19 it installs nothing by itself, but without
+the variable its home screen offers OpenCode 2, also with the managed `autoupdate: false`: for this check it reads only the person's
+configuration. Measured with 1.19.6. `/update`, typed by a person, still works as far as the image lets it: on the read-only root it ends with
+"Upgrade failed for npm" and the version stays. In a session that runs as root it can replace OpenCode 1 by OpenCode 2. Tried with 2.7.0:
+it does not load the policy plugin ("configured plugin path must be a directory"), and the managed `enabled_providers: []` leaves it without a model, so
+nothing runs unasked, but the session only stands still. The driver therefore asks for the version before every start, which takes 0.3 seconds, and ends
+with a message when it is not the image's. The Workspace does not suggest the command. *Rejected: only taking the command away*, because OpenCode has no setting for that.
 
 The Codex fake-service proof exercises the actual updater. The other agents were checked
 through their shipped code, real CLI option/version or config validation, and affected
@@ -98,17 +101,30 @@ RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
 The `ENV` makes the shipped version visible from inside a running session, which is what
 an update notification in the UI would compare against.
 
-**Cursor is the exception — it has no pin.** `https://cursor.com/install` offers no
-version selector and always installs the newest build, so the image cannot choose a
-version. It used to assert an expected one, which turned "not reproducible" into "build
-broken" on every Cursor release and blocked the entire image set twice. The image now
-records what it got in `/usr/local/share/cursor-agent/INSTALLED_VERSION`, and
-`cursor/entrypoint.sh` exports it as `CURSOR_AGENT_VERSION` so a running session can still
-report its version. Cursor is current by construction; nothing needs bumping.
+**Cursor** is not an npm package. Its installer script always takes the newest build, but the address it downloads from holds the version, so the
+Dockerfile fetches that package itself and checks it against a checksum for each architecture.
+
+- *The checksums stand in the Dockerfile* because Cursor publishes them for recent builds only. They are taken from Cursor's own server, so they
+  show that a build is still the one we tested, not that it was good on the first day.
+- *Old builds stay available so far:* on 2027-01-01 all four older builds named in this repository, back to 2026-07-23, could be downloaded for both
+  architectures. Cursor promises nothing. If one disappears, the image build stops with an HTTP error, and published images keep working. The way out is a
+  newer version. *Rejected for now: a mirror of our own*, which would have to be kept and licensed.
+- *Not known:* whether Cursor's service refuses an old CLI at some point.
+
+Before raising `CURSOR_AGENT_VERSION`, take the three lines from `agent-runtime/cursor/latest.sh` and run with the new CLI:
+
+1. `tests/CursorUpdateProof`: it does not update itself.
+2. `tests/CursorToolsProof`: our built-in MCP servers are found and ready.
+3. `tests/CursorProjectMcpProof`: a project's MCP file is read as `cursor/project-mcp.js` expects.
+4. `tests/CursorPermissionsProof`: only the session's own list allows something ([cursor-permissions.md](cursor-permissions.md)).
+5. With an account, if somebody has one at hand: sign in, one answer, resume, and the list of models. Say in the pull request if that was not done.
+
+**OpenClaw, OpenCode and Cursor are held back:** the nightly job looks for newer versions of them but does not apply them. It keeps one open issue,
+"Newer agent CLI versions to check by hand", with what is newer, and closes it when everything is in use. *Rejected: only a line in the pull request
+of the other agents*, as before. On most nights there is none, and the line was lost without a word.
 
 **OpenClaw is deliberately held back.** `sync-auth-profiles.js` reads the agent's
 auth-profile store directly, and its layout is documented per version in the Dockerfile.
-The nightly job reports a new OpenClaw release but does not rewrite the pin.
 
 ### OpenClaw dependency pins (#727)
 
@@ -149,14 +165,27 @@ Seven medium findings remain because their only fix is a major that a dependent 
 Every one of them is reachable only from input the session itself controls, so it gives an agent
 nothing it could not do in its own pod. They close with the next verified OpenClaw bump.
 
-domutils 3.2.2 has findings too, two of them high (fixed in 4.1.0; css-select 5 and htmlparser2 10 ask for `^3`). It comes
-with linkedom as well. The high findings, and why each is accepted for now, are listed in
-`scripts/accepted-image-findings.json` ([image-os-packages.md](image-os-packages.md)).
+The web reader uses domutils through linkedom. Both css-select 5 and htmlparser2 10
+request version 3. The image pins 4.1.0 inside OpenClaw because waiting for a CLI
+update can leave the same older nested copy. Compare text and Markdown output with
+the [reader proof](../tests/OpenClawDependencyPinsProof/README.md) and check a real
+`web_fetch` turn. Both versions ship the same BSD-2-Clause notice in `LICENSE`.
+Before applying the override, the build checks that every installed copy is still
+3.2.2. If a new tree already supplies a fixed version, remove the pin. If only some
+copies are fixed, reassess the nested dependency separately to avoid a downgrade.
 
 The pins name the OpenClaw version they were checked against. A bump fails the image build
 until `dependency-pins.json` is rechecked: scan the new tree (`npm install -g --prefix <dir>
 openclaw@<version>`, then `trivy rootfs` on the package), drop pins the release already meets,
 and rerun `tests/OpenClawBuiltinMcpProof` and `openclaw backup create --verify`.
+
+### glob in the agent images (#977)
+
+npm 11.21.3 and 12.2.3 both bundle glob 13.0.6. All five agent images keep npm.
+OpenClaw also pins a separate glob 13.0.7. Wait for compatible upstream releases
+with glob 15.0.5 or later, or a backport. Replacing npm internals and overriding
+OpenClaw across two major versions would put both outside their tested ranges.
+Recheck both copies when updating the images.
 
 ### npm's own libraries (#899)
 
@@ -178,7 +207,9 @@ distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
 CLI that still installs and prints its version proves neither. Before raising
-`OPENCODE_VERSION`, check five things against the new release:
+`OPENCODE_VERSION`, check nine things against the new release. `tests/OpenCodeGateProof` checks 9 and most of 1, 2, 4, 5, 7 and 8 in a few
+minutes, `tests/McpNamesProof` the rest of 2. Compare the sources of both tags as well (`git diff <old> <new> -- packages/opencode/src
+packages/core/src packages/tui/src`): `opencode/config-files.mjs` and `permission-rules.mjs` repeat OpenCode's own file order and rules.
 
 1. **The gate still fires and still blocks.** Run `opencode run` against a fake OpenAI-compatible
    endpoint that answers with one `bash` tool call, with the managed config pointing at
@@ -203,6 +234,34 @@ CLI that still installs and prints its version proves neither. Before raising
    `opencode/driver.js` match the sentence: `… usage limit reached. It will reset in …` and
    `Free usage exceeded, subscribe to Go`. Read the new binary for both, as
    `docs/account-limits.md` describes; a reworded notice is a limit nobody detects.
+6. **The built-in npm installer still reads `etc/npmrc` next to the binary, and a start stays
+   small.** The image build checks the first and stops when it is no longer true. The second needs
+   `tests/OpenCodeInstallProof`: memory and time until the first model request, with an
+   `.opencode` folder in the repository. See "OpenCode installs in a repository (#1034)" below.
+7. **The tools stay off until the plugin has loaded.** The managed config starts OpenCode with
+   `enabled_providers: []`, and the plugin's `config` hook takes that back
+   (`opencode/provider-list.mjs`). With the real plugin a turn runs, a call the hub denies is
+   refused, and `opencode auth login` and `opencode models` still list providers. With a plugin file
+   that throws in its first line there must be no model request at all, also when the
+   repository's `opencode.json` allows `bash` for the `build` agent. The hook reads the person's and
+   the repository's own `enabled_providers` again, in OpenCode's file order: compare it with
+   `opencode debug config`, started without the managed config. *Rejected: a managed `permission: "deny"` that the
+   plugin takes back.* An agent definition's permissions are applied after it and win. *Not
+   covered:* a list that comes from an organisation's remote configuration is not read again, and a
+   `{env:…}` placeholder whose value only that configuration supplies is empty.
+8. **A `deny` of the person or the repository holds, and `ask` does not ask twice.** The same hook
+   puts `"*": "allow"` in front of the rules from `opencode.json` (`opencode/permission-rules.mjs`),
+   because the last matching rule wins. With `bash: "deny"` the command must not run although the hub
+   allows it; with `bash: "ask"` it must run after the hub's answer alone. Such a `deny` is a
+   convenience: a repository's file comes after the person's and can allow the tool again. The boundary
+   is the hub's rules. *Rejected: `permission: "allow"` in the managed config.* It comes last and undoes every
+   `deny`.
+9. **The task of an unattended run reaches the model exactly as written.** `opencode/run-task.sh` hands it over on
+   standard input. As an argument, `opencode run` puts a text with a space in quotation marks and escapes those
+   inside it, and an argument that is a number ends the program: a task "42" never started (#1080). *Rejected:
+   splitting the task at its spaces,* which avoids the marks, but every number in it is then an argument of its own
+   and "fix 3 bugs" crashes. *Rejected: a file or a here-document.* Both can leave the task on a disk. The Linux
+   limit for a task stays 128 KiB, because the hub hands it to the pod in one variable.
 
 The image also chooses the OpenCode binary itself rather than leaving it to the package's
 `postinstall`. That script probes the *build* machine for AVX2. On a runner that has AVX2 it
@@ -246,6 +305,11 @@ session invisible in Slack/Telegram/Signal without any other symptom.
 hook, and a `Stop` hook's `{"decision":"block","reason"}` becoming the model's next input. That
 is how a plain fleet message reaches a busy Codex agent (`docs/priority-messages.md`); if a bump
 breaks it, messages silently wait for `agent_inbox` again.
+
+`common/reminder-turn.js` lists the kinds of transcript rows that carry no input, for Claude Code and
+Codex, and counts every other kind as input (`docs/chat-relay.md`). At every bump of either, compare the
+lists with a real transcript of the new version (`tests/ReminderTurnProof`). A kind that is missing
+sends a message too many. A kind that now carries input must leave the list, or an answer gets lost.
 
 OpenCode's half has no smoke test: `opencode/next-turn.mjs` relies on `session.idle` reaching the
 plugin, on `client.session.promptAsync`, and on an assistant message that ended on its own
@@ -385,6 +449,45 @@ unused copy to the image. A process-wide offline setting would also break npm
 in the workspace. Keep existing settings on restore and leave project config,
 the model catalogue and account refresh alone. Recheck both the picker and a
 denied tool call when updating the CLI.
+
+### OpenCode installs in a repository (#1034)
+
+OpenCode does the same for every `.opencode` folder of a repository: it runs npm's installer
+inside its own process and adds its plugin SDK, and the start waits for it. The packages arrive
+quickly. What grew was npm's security audit afterwards: with 1.18.35 and one agent file in
+`.opencode`, the process passed 3 GB within 11 to 35 seconds and was stopped there, in 4 of 4 runs,
+before the first model request. A session with the default limit of 4 GiB can end that way.
+
+`opencode/installer.npmrc` turns this audit off. Nothing is lost by it: OpenCode never shows its
+result. The Dockerfile puts the file at `etc/npmrc` in OpenCode's package folder, because the
+installer takes the folder above its own binary as npm's prefix and reads the global configuration
+there. npm in the workspace has a different prefix and still audits. It is also the
+configuration with the lowest priority, so registries and tokens of the person or the repository
+still count. So does `audit=true` in a repository, and with that a start can still run out of memory.
+In a repository npm reads the `.npmrc` of its project root. That is `.opencode`, unless only the
+repository's root has a `package.json`; then it is the root.
+
+The same file limits how long the start waits for a registry that does not answer. npm's own
+values suit a build, not somebody waiting for a prompt:
+
+| Until the first model request | npm's values | with the limits |
+|---|---|---|
+| connection refused | 71 s | 2 s |
+| packets dropped | more than 90 s | 32 s |
+| packets dropped, `.opencode` with its own `package.json` | more than 90 s | 63 s |
+
+The 15 seconds count silence, not the whole download: a download of 25 seconds and a registry that
+takes 10 seconds for every answer both still work. The price is a registry that needs longer for
+one answer. After two tries its plugin is missing in that session, and only OpenCode's log says so.
+Whoever needs more sets `fetch-timeout` in their own `.npmrc`.
+
+The image build runs `opencode/installer-check.mjs`. It points that one file at a registry of its
+own for a moment and fails when the installer does not ask there, does not finish, or still sends the audit.
+
+*Rejected:* `offline=true`, as in the two config roots, because a repository's plugins would no longer
+load. `npm_config_audit` as a variable, because every npm command of the agent would inherit it.
+Writing an `.npmrc` into the repository, because it would show up as a change. Fewer connections and
+Bun's small heap, because neither helped.
 
 The gt 2.3.0 pin updates the linked networking library and standard library.
 Updating the base image alone leaves those dependencies inside the executable.

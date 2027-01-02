@@ -1,5 +1,19 @@
 # Priority messages between sessions
 
+## What the sender knows
+
+The mod can accept a plain message in milliseconds while a busy agent takes
+another turn to see it. In a local Claude Code run the sender got a response
+in 10 ms and the first model request containing the message followed nearly
+18 seconds later. A priority message can still wait for a running tool.
+
+Keep `deliveredVia` and the stored timestamp as handoff information. The two
+agent tools add `deliveryNote` for `mod` and `next_turn` so clients can keep
+the separate `note` about replaced values. The web form explains the handoff
+from the returned route and the flags it sent, including with an older hub.
+Replaying an accepted message could duplicate it. Tracing model requests
+would add work and still could not establish that the agent acted on it.
+
 ## The gap this closes
 
 The project agent fleet (`docs/superpowers/specs/2026-09-20-project-agent-fleet-design.md`)
@@ -11,7 +25,7 @@ hand a running chat-mode session a note without a terminal to type into. Codex's
 the thing we want: type while the agent works and the text queues as the next turn.
 
 A message can now be sent as **priority**: it is still stored, but the hub then pushes it
-into the running agent instead of waiting for the poll. **interrupt** additionally stops the
+into the running agent instead of waiting for the poll. **interrupt** additionally asks to stop the
 agent's current turn first and implies priority. The sender learns where the message went
 (`deliveredVia`: `inbox`, `injected`, `mod`) and the same row records it (`delivered_via`),
 so the web app can say "delivered to the agent" or "waiting in inbox" instead of guessing.
@@ -175,10 +189,18 @@ for the turn to end, as described above. Priority is the sender saying "now".
 **A message that no request read.** An append that lands while the turn's last answer streams is
 in the conversation, but the turn ends without another request, and nothing would read it until
 someone starts a turn. The mod counts the main loop's model requests with a passthrough
-`turn.step` observer and remembers the count at each append. At `turn.complete`, a message with
-no request after it starts a turn whose prompt only points at it (*The AgentHub message from … above
+`turn.step` observer and remembers the count at each append. A message with no answered request
+after it starts a turn whose prompt only points at it (*The AgentHub message from … above
 arrived while your last answer was being written*). Its row is already in the request, so the body
-is not repeated. Measured: the model read it 6.3 s after the send, with the body once.
+is not repeated.
+
+The mod decides this at the first idle poll, up to 3 s after the turn. Deciding at `turn.complete`
+was rejected (#997): an interrupt has already queued the next prompt by then, and that turn reads the
+message. The notice waited behind it, came up to 41 minutes later and pointed at an old message. Only
+a `-p` run decides at `turn.complete`, because it ends with its turn. A request counts as read once
+the model began to answer. One that the API refuses does not throw: its stream ends without a stop
+reason. Counting requests alone would lose the message there. Each message is announced once, so a
+turn that fails as well does not start the next one.
 
 **What the hub is told.** For a priority message the session agent answers the hub only once the
 mod says what it did (`POST /agenthub/mod/ack`: `appended`, `submitted` or `failed`), or after
@@ -277,8 +299,8 @@ message is handed over:
 
 The Codex hook reports `UserPromptSubmit` (busy) and `PermissionRequest` (an approval dialog is
 open) too; the OpenCode plugin reports `chat.message` as the prompt. OpenCode needs no approval
-report: its managed config sets OpenCode's own permission to `allow` and the plugin asks the hub,
-so its TUI never opens an approval dialog. It ignores Codex's helper threads — the title generation runs as a session without a rollout
+report: the plugin sets OpenCode's own permission to `allow`, except for what the person or the repository
+denies, and asks the hub itself, so its TUI never opens an approval dialog. It ignores Codex's helper threads — the title generation runs as a session without a rollout
 file, subagents carry an `agent_id` — whose prompts would otherwise mark an idle agent busy.
 
 Each message is headed as everywhere else (sender title and id), under one line saying these come
@@ -461,10 +483,42 @@ same way by the push, and to `inbox` by `agent_inbox` when it takes the row; whi
 happens first keeps the row (`MarkDeliveredAsync` only touches an undelivered row), so a
 push racing a poll never reports a delivery that did not happen.
 
+**An unattended run (#1179).** Only Claude takes a priority message or an interrupt there, through its mod. Measured with
+2.1.358: an interrupt cut off the running command, the model read the message at once, and the run went on and ended as
+`Succeeded`. The other agents refuse with `non_interactive` and work on (measured with OpenCode 1.19.6). So the web app offers
+priority, interrupt and **Send now** for a running unattended session only with Claude, and says for the others that the run sees a
+message only if it checks its messages. When a person's message is refused anyway, the answer's `note` says that
+nothing was stopped: "inbox" alone reads as if the work had been interrupted. *Rejected: hiding both for every unattended run.*
+It would take away what works with Claude. *Rejected: deciding the note by the agent.* The mod of a Claude run can
+be missing, and only the pod knows.
+
 The web app shows a priority message in the accent colour with that label, and keeps it on
 screen for five minutes after delivery: the person would otherwise never see what
 interrupted their agent, because a pushed message is delivered — and therefore hidden by the
 old "undelivered only" rule — the moment it arrives.
+
+## What reaches a terminal is text
+
+Messages from other sessions, replies from a chat and answers of Collaborators end up in
+the prompt of an agent CLI. Only the person's own keys in the terminal are keys there.
+Everything else is text: line breaks and tabs stay, other control characters are left out
+(`TypedText.cs` in the hub, `common/typed-text.js` in the runtime, with the same rules).
+Where a text is typed as plain keys, a tab becomes a space.
+
+- **Both sides clean.** The hub does so when it accepts a message and again when it hands
+  it to a pod. Rows stored before an update wait in the database, and a running session
+  keeps its runtime image. The runtime does it for an older hub. Cleaning in one place
+  only would leave one of these pairs out.
+- **Characters, not sequences.** Searching for known sequences needs a list that is never
+  complete.
+- **Names are one line.** The title of a session and the name of a person stand in a header
+  of ours. They cannot end it. A line of a message that looks like such a header is
+  indented, and so is every further line of a reply from a chat.
+- **The row and the page keep the message as it was accepted.** Names and indents change
+  on handover only.
+- **OpenCode gets a reply as one paste.** It reads plain keys one by one, which is slow for
+  long texts and not safe for every character. The other CLIs keep plain keys: an open
+  question of Claude Code takes the same way, and a number has to be a key there.
 
 ## Not done
 

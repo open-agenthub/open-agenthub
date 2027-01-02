@@ -25,10 +25,14 @@ export function availability(secret, env = process.env, exists = fs.existsSync) 
     const file = path.join(secretsDir(env), secret.name);
     return { availableAs: file, present: exists(file) };
   }
+  // Never in this pod: the hub types it (docs/design/browser-secrets.md).
+  if (secret.delivery === 'browser') return { availableAs: `browser_type with secret "${secret.name}"`, present: true };
   // Older runtimes can supply only the process environment.
   const present = env.AGENTHUB_SECRET_ENV === undefined
     ? Object.hasOwn(env, secret.name)
     : env.AGENTHUB_SECRET_ENV.split(',').includes(secret.name);
+  // Its name is reserved now: a container from before can still have it, no restart brings it.
+  if (secret.notice) return { present, note: secret.notice };
   // The hub compares the whole variable set. Presence proves only the name made it into this process.
   const pending = secret.restartRequired === true
     ? { restartRequired: true, note: 'Session variables changed after startup. Ask the owner to restart the session before using this variable. The current value may be outdated.' }
@@ -63,7 +67,8 @@ export async function requestSecret(client, input, options = {}) {
   const deadline = now() + minutes * 60_000;
 
   let answer = await client.secretRequest({
-    name: input.name, delivery: input.delivery ?? 'env', purpose: input.purpose
+    name: input.name, delivery: input.delivery ?? 'env', purpose: input.purpose,
+    ...(input.site !== undefined && { site: input.site })
   });
   while (answer?.status === 'pending') {
     if (now() >= deadline) {
@@ -92,6 +97,7 @@ export async function listSecrets(client, env = process.env, exists = fs.existsS
     secrets: secrets.map(secret => ({
       id: secret.id, name: secret.name, delivery: secret.delivery,
       ...(secret.description ? { description: secret.description } : {}),
+      ...(secret.sites ? { sites: secret.sites, fields: secret.anyField ? 'any text field' : 'password fields' } : {}),
       ...(secret.provenance ? { provenance: secret.provenance, inheritToChildren: secret.inheritToChildren } : {}),
       ...availability(secret, env, exists)
     }))

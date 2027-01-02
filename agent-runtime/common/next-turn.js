@@ -19,6 +19,7 @@
 
 const { formatFleetMessage, SUBMIT_PAUSE_MS, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
 const { detectMenu } = require('./cli-menu');
+const { PASTE_START, PASTE_END, typedText, typedMessage } = require('./typed-text');
 
 // The CLI's own spinner redraws several times a second while a turn runs (Codex 0.160.0: faster
 // than the Workspace's 150 ms menu check, #166). A second and a half without output is well past
@@ -32,14 +33,6 @@ const MAX_CHAINED_TURNS = 3;
 // occupies, and a TUI redraws them often.
 const SCREEN_REPLAY_BYTES = 256 * 1024;
 const HUB_TIMEOUT_MS = 5_000;
-// A typed message goes in as one bracketed paste (#219). Typed as plain keys, Codex 0.160.0
-// classifies the stream as a paste burst and keeps its tail buffered until a UI tick that does
-// not come; every Enter after that is appended to the burst as a newline, so a message of about
-// 1 KB or more stayed in the prompt for good. OpenCode 1.18.35 reads plain keys one at a time:
-// 4 KB took 15 s to arrive and 8 KB had not after a minute. As a paste, 8 KB was in the composer
-// of both within 300 ms.
-const PASTE_START = '\x1b[200~';
-const PASTE_END = '\x1b[201~';
 // How long Enter waits for the screen to show the paste. Measured at under 300 ms for 8 KB, so
 // this only bounds a CLI that draws it somewhere the check below does not look.
 const SHOWN_TIMEOUT_MS = 3_000;
@@ -61,10 +54,27 @@ function nextTurnText(messages) {
     messages.map(formatFleetMessage).join('\n\n');
 }
 
-/** Terminal replies the browser's xterm sends on its own (cursor position, device attributes,
- * mode reports, colours, focus) — input that is not a person typing. */
+// xterm answers replayed queries on reconnect. Accept only complete replies in
+// one input event so an incomplete sequence cannot consume a person's next key.
+const terminalReplies = [
+  /\x1b\[(?:[IO]|0n|\??\d+;\d+R|\??\d+;[0-4]\$y)/y,
+  /\x1b\[(?:\?\d+(?:;\d+)*c|>\d+;\d+;\d+c|[468];\d+;\d+t)/y,
+  /\x1b\](?:1[012]|4;\d+);rgb:[\da-f]{1,4}\/[\da-f]{1,4}\/[\da-f]{1,4}(?:\x07|\x1b\\)/iy,
+  /\x1bP(?:0\$r|1\$r(?:[01]"q|61;1"p|\d+;\d+r|0m|[1-6] q))\x1b\\/y
+];
+
 function isTerminalReply(data) {
-  return /^(?:\x1b\[\??[\d;]*[Rcn]|\x1b\[\?\d+;[0-4]\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[IO])+$/.test(data);
+  if (typeof data !== 'string' || !data.length) return false;
+  let offset = 0;
+  while (offset < data.length) {
+    const reply = terminalReplies.find(pattern => {
+      pattern.lastIndex = offset;
+      return pattern.test(data);
+    });
+    if (!reply) return false;
+    offset = reply.lastIndex;
+  }
+  return true;
 }
 
 /** The visible rows of a terminal that printed `output`, rendered by xterm like the drawer would. */
@@ -93,6 +103,7 @@ function shownTail(text) {
 function createNextTurnDelivery(options) {
   const { now, fetchImpl, callback, token, log } = options;
   const interruptKeys = options.interruptKeys || [ESCAPE];
+  const guard = options.guard || (() => true);
   const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const Terminal = options.Terminal || (() => require('@xterm/headless').Terminal);
 
@@ -133,7 +144,7 @@ function createNextTurnDelivery(options) {
       if (!response || !response.ok) throw new Error('inbox unavailable');
       const body = await response.json();
       return Array.isArray(body && body.messages)
-        ? body.messages.filter(m => m && typeof m.body === 'string' && !typedIds.has(m.id))
+        ? body.messages.filter(m => m && typeof m.body === 'string' && !typedIds.has(m.id)).map(typedMessage)
         : [];
     } catch (error) {
       if (forMod) throw error;
@@ -147,7 +158,8 @@ function createNextTurnDelivery(options) {
   async function takeAll() {
     // Cleared before the take, so a message accepted while it runs is not forgotten.
     pending = false;
-    const messages = held.concat(await takeFromHub());
+    const incoming = await takeFromHub();
+    const messages = held.concat(incoming);
     held = [];
     return messages;
   }
@@ -215,19 +227,34 @@ function createNextTurnDelivery(options) {
   /**
    * Pastes `text` into the prompt, presses Enter once the screen shows it has arrived, and
    * resolves true once the CLI reports the prompt as submitted (or, without `confirm`, once Enter
-   * is out). False means the text may still sit in the prompt box.
+   * is out). False means the text may still sit in the prompt box, null that nothing was typed.
+   * A dialog can open during the pause, so each write checks again (#1032).
    */
-  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen } = {}) {
+  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id, deferred } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
+    // Without control characters no text can end the paste early and turn its rest into keys.
+    text = typedText(text);
     if (interrupt) {
       for (const key of interruptKeys) {
+        if (!await guard('')) return null;
         term.write(key);
         await wait(INTERRUPT_PAUSE_MS);
       }
     }
     const before = beforeScreen ? beforeScreen.join('\n') : await render();
-    // A body that carried the end marker would end the paste early and turn the rest into keys.
-    term.write(PASTE_START + text.split(PASTE_START).join('').split(PASTE_END).join('') + PASTE_END);
+    if (!await guard('')) {
+      // A restart already acknowledged this message. Only a refusal before the paste
+      // is certain to have left no text in the terminal.
+      if (deferred) held.push(deferred);
+      log('next-turn: a dialog is open; nothing typed');
+      return null;
+    }
+    // Only the paste consumes this id. A message held back by a dialog must still be taken at Stop.
+    if (typeof id === 'string' && id) {
+      typedIds.add(id);
+      if (typedIds.size > 64) typedIds.delete(typedIds.values().next().value);
+    }
+    term.write(PASTE_START + text + PASTE_END);
     const tail = shownTail(text);
     await wait(SUBMIT_PAUSE_MS);
     // Counted in polls rather than against the clock, so a clock that stands still cannot keep
@@ -240,11 +267,13 @@ function createNextTurnDelivery(options) {
       if (shown) break;
       await wait(POLL_MS);
     }
+    if (!await guard(text)) return false;
     if (!confirm) {
       term.write('\r');
       return true;
     }
     for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt && !await guard(text)) return false;
       term.write('\r');
       for (let poll = 0; poll < SUBMIT_CONFIRM_MS / POLL_MS && !typedSubmitted; poll++) await wait(POLL_MS);
       if (typedSubmitted) return true;
@@ -292,13 +321,14 @@ function createNextTurnDelivery(options) {
       typing = Promise.resolve()
         .then(() => typeAndSubmit(term, nextTurnText(messages), scrollback, screenSize, { beforeScreen: screen }))
         .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
-      if (await typing) return true;
+      const submitted = await typing;
+      if (submitted) return true;
       // Not handed over: the messages wait for the next Stop, ahead of anything newer. What is
       // left in the prompt box counts as a draft, so nothing is typed onto it; clearing it would
       // take a key such as Ctrl+C, which interrupts a turn that did start and quits an OpenCode
       // whose box is already empty.
       held = messages.concat(held);
-      lastPersonInput = now();
+      if (submitted === false) lastPersonInput = now();
       state = 'idle';
       log('next-turn: typed message not submitted; ' + messages.length + ' message(s) wait for the next Stop');
       return false;
@@ -315,26 +345,22 @@ function createNextTurnDelivery(options) {
    * once it shows. Resolves false when the CLI did not take it; what is left in the prompt box
    * then counts as a draft, as on the idle path.
    */
-  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id } = {}) {
+  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id, deferred } = {}) {
     while (typing) await typing.catch(() => {});
-    if (typeof id === 'string' && id) {
-      typedIds.add(id);
-      if (typedIds.size > 64) typedIds.delete(typedIds.values().next().value);
-    }
     // During a turn the CLI queues the Enter and reports the prompt only when the turn ends —
     // Codex 0.160.0 when the running turn was done, which can be any time later. There is no
     // event to wait for then; the paste on the screen is the check.
     const confirm = interrupt || state !== 'busy';
     typedSubmitted = false;
-    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm })
+    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm, id, deferred })
       .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
     try {
       const submitted = await typing;
-      if (!submitted) {
+      if (submitted === false) {
         lastPersonInput = now();
         log('next-turn: typed priority message not submitted');
       }
-      return submitted;
+      return Boolean(submitted);
     } finally {
       typing = null;
       typedSubmitted = false;
@@ -352,13 +378,14 @@ function createNextTurnDelivery(options) {
       const screen = (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
       if ((tail && screen.includes(tail)) || PASTE_PLACEHOLDER.test(screen)) {
         typedSubmitted = false;
+        if (!await guard(text)) return false;
         term.write('\r');
         for (let poll = 0; poll < SUBMIT_CONFIRM_MS / POLL_MS && !typedSubmitted; poll++) await wait(POLL_MS);
         return typedSubmitted;
       }
     }
     typedSubmitted = false;
-    return typeAndSubmit(term, text, scrollback, screenSize);
+    return Boolean(await typeAndSubmit(term, text, scrollback, screenSize));
   }
 
   return {

@@ -27,6 +27,38 @@ public class SkillVersioningPostgresTests
     }
 
     [PostgreSqlFact]
+    public async Task ASaveOnTopOfAnOlderVersion_IsRefusedAndWritesNothing()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync();
+        var id = (await db.Skills.CreateAsync("alice", new SaveSkillRequest("deploy", null, "# v1", Files: [new("old.sh", "1")]))).Id;
+        Task<SkillRecord> SaveAsync(string text, int? baseVersion, string name = "deploy") =>
+            db.Skills.UpdateAsync("alice", id, new SaveSkillRequest(name, null, text, BaseVersion: baseVersion));
+        await db.Skills.UpdateAsync("alice", id, new SaveSkillRequest("deploy", null, "# v2", Files: [new("new.sh", "2")]));
+
+        await Assert.ThrowsAsync<SkillConflict>(() => SaveAsync("# mine", 1));
+        Assert.Equal(2, (await db.Skills.ListVersionsAsync(id)).Count);
+        // On top of the version just seen: its files stay, and the form may rename.
+        Assert.Equal(3, (await SaveAsync("# mine", 2, "release")).Version);
+        Assert.Equal("new.sh", Assert.Single(await db.Skills.GetFilesAsync(id, 3)).Path);
+        // A restore is a new version like any other.
+        await db.Skills.RestoreVersionAsync("alice", id, 1);
+        await Assert.ThrowsAsync<SkillConflict>(() => SaveAsync("# mine", 3));
+        // An older page and a script send no version.
+        Assert.Equal(5, (await SaveAsync("# script", null)).Version);
+
+        // At the same moment one wins, and the other is told like any late one.
+        var answers = await Task.WhenAll(Enumerable.Range(0, 8).Select(async i =>
+        {
+            try { return (await SaveAsync($"# {i}", 5)).Version; }
+            catch (SkillConflict) { return 0; }
+        }));
+        Assert.Equal(6, Assert.Single(answers, version => version != 0));
+        Assert.Equal(6, (await db.Skills.ListVersionsAsync(id)).Count);
+        await db.Skills.DeleteAsync("alice", id);
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => SaveAsync("# mine", 6));
+    }
+
+    [PostgreSqlFact]
     public async Task Restore_RepublishesOldContent_AsNewHeadVersion()
     {
         await using var db = await PostgresLibraryDatabase.CreateAsync();
@@ -133,12 +165,40 @@ public class SkillVersioningPostgresTests
         await db.Skills.UpdateAsync("alice", created.Id, new SaveSkillRequest("deploy", null, "# v2"));
 
         Assert.Equal("# v1", db.Artifacts.Objects[IArtifactStore.SkillVersionKey(created.Id, 1)]);
-        Assert.Equal("# v2", db.Artifacts.Objects[IArtifactStore.SkillVersionKey(created.Id, 2)]);
-        Assert.Equal("# v2", db.Artifacts.Objects[IArtifactStore.SkillKey(created.Id)]);
+        Assert.Equal("# v2", await db.Skills.GetVersionContentAsync(created.Id, 2));
+        Assert.Contains(db.Artifacts.Objects, pair => pair.Key.Contains(created.Id) && pair.Value == "# v2");
         Assert.Equal("# v1", await db.Skills.GetVersionContentAsync(created.Id, 1));
 
         await db.Skills.DeleteAsync("alice", created.Id);
         Assert.DoesNotContain(db.Artifacts.Objects.Keys, k => k.Contains(created.Id));
         Assert.Empty(await db.Skills.ListVersionsAsync(created.Id));
+    }
+
+    [PostgreSqlFact]
+    public async Task DeleteDuringCompatibilityWriteRemovesBothSetsOfObjects()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync(s3Enabled: true);
+        var created = await db.Skills.CreateAsync("alice", new SaveSkillRequest("deploy", null, "# v1"));
+        db.Artifacts.BeforePut = key => key == IArtifactStore.SkillVersionKey(created.Id, 2)
+            ? db.Skills.DeleteAsync("alice", created.Id)
+            : Task.CompletedTask;
+        await db.Skills.UpdateAsync("alice", created.Id,
+            new SaveSkillRequest("deploy", null, "# v2", Files: [new("run", "true")]));
+        Assert.Empty(await db.Skills.ListVersionsAsync(created.Id));
+        Assert.Empty(db.Artifacts.Objects);
+    }
+
+    [PostgreSqlFact]
+    public async Task CompatibilityFailureDoesNotInvalidateCommittedContent()
+    {
+        await using var db = await PostgresLibraryDatabase.CreateAsync(s3Enabled: true);
+        var created = await db.Skills.CreateAsync("alice", new SaveSkillRequest("deploy", null, "# v1"));
+        db.Artifacts.BeforePut = key => key == IArtifactStore.SkillVersionKey(created.Id, 2)
+            ? throw new IOException("Storage unavailable")
+            : Task.CompletedTask;
+        var saved = await db.Skills.UpdateAsync("alice", created.Id,
+            new SaveSkillRequest("deploy", null, "# v2", Files: [new("run", "true")]));
+        Assert.Equal("# v2", await db.Skills.GetContentAsync(saved));
+        Assert.Equal("true", Assert.Single(await db.Skills.GetFilesAsync(saved.Id, 2)).Content);
     }
 }

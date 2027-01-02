@@ -25,6 +25,26 @@ public sealed class KubernetesAgentPodIdentityResolver : IAgentPodIdentityResolv
         _namespace = podNamespace;
     }
 
+    public async Task<RunTarget?> StopTargetAsync(Persistence.SessionRecord session, CancellationToken ct)
+    {
+        if (session.Mode == Models.SessionMode.Scheduled)
+        {
+            if (await RunsAsync(session.Id, "status.phase=Running", ct) is not { } current) return null;
+            foreach (var pod in current.Pods)
+                if (IPAddress.TryParse(pod.Status?.PodIP, out var address) &&
+                    Find(current.Cron, current.Jobs, current.Pods, session.Id, address, session.CallbackToken) is { } run)
+                    return new(address, run.JobUid, run.PodUid);
+            return null;
+        }
+        var pods = await _kubernetes.CoreV1.ListNamespacedPodAsync(_namespace,
+            fieldSelector: $"metadata.name=session-{session.Id}", cancellationToken: ct);
+        if (pods.Items is not [var agent] || !IPAddress.TryParse(agent.Status?.PodIP, out var ip) ||
+            !MatchesLivePod(pods.Items, session.Id, ip)) return null;
+        var launch = agent.Spec.Containers.FirstOrDefault(c => c.Name == "agent")?.Env?
+            .FirstOrDefault(e => e.Name == "AGENTHUB_MODEL_LAUNCH")?.Value;
+        return new(ip, launch ?? "", agent.Metadata.Uid);
+    }
+
     public async Task<bool> IsLiveSessionPodAsync(string sessionId, IPAddress sourceIp,
         CancellationToken ct = default)
     {
@@ -70,7 +90,11 @@ public sealed class KubernetesAgentPodIdentityResolver : IAgentPodIdentityResolv
         if (!MatchesScheduledAgent(agent, cron.Status!.Active, sessionId, address, callbackToken)) return null;
         var ends = job.Status?.StartTime is { } started && job.Spec?.ActiveDeadlineSeconds is { } seconds
             ? started.ToUniversalTime().AddSeconds(seconds) : (DateTime?)null;
-        return new(job.Metadata.Uid, agent.Metadata.Uid, ends);
+        var annotations = job.Spec?.Template?.Metadata?.Annotations;
+        return new(job.Metadata.Uid, agent.Metadata.Uid, ends) {
+            UploadGrants = annotations is not null && annotations.TryGetValue(Services.RoutineUploadPolicy.Annotation, out var grants)
+                ? grants.Split(',', StringSplitOptions.RemoveEmptyEntries) : []
+        };
     }
 
     public static bool IsLive(V1CronJob cron, IEnumerable<V1Job> jobs, IEnumerable<V1Pod> pods, ScheduledRun run) =>

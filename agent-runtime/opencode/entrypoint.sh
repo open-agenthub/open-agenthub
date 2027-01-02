@@ -67,6 +67,7 @@ process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.
     AGENTHUB_OPENCODE_AUTH_EXPECT_CREATE="$AUTH_EXPECT_CREATE" \
       AGENTHUB_OPENCODE_AUTH_BASELINE_SHA256="$AUTH_BASELINE_SHA256" \
       node "$RUNTIME/opencode/auth-watcher.js" &
+    echo "$!" > /tmp/agenthub-auth-watcher.pid
   fi
   # Interactive subscription login runs in the session PTY via driver (not here).
   if [ ! -f "$OPENCODE_AUTH_FILE" ] && [ "${AGENTHUB_MODE:-interactive}" = "interactive" ]; then
@@ -86,6 +87,7 @@ OPENCODE_USER_CONFIG_DIR="$HOME/.config/opencode"
 mkdir -p "$OPENCODE_USER_CONFIG_DIR"
 chmod 700 "$OPENCODE_USER_CONFIG_DIR"
 export AGENTHUB_OPENCODE_INSTRUCTIONS="$OPENCODE_USER_CONFIG_DIR/agenthub-session.md"
+node "$RUNTIME/opencode/user-config.js" --mcp-report
 node "$RUNTIME/opencode/session-prompt.mjs" "$AGENTHUB_OPENCODE_INSTRUCTIONS"
 
 # User config: the session's MCP servers, the instructions file and the default model. The policy
@@ -94,6 +96,8 @@ node "$RUNTIME/opencode/session-prompt.mjs" "$AGENTHUB_OPENCODE_INSTRUCTIONS"
 export AGENTHUB_OPENCODE_CONFIG="$OPENCODE_USER_CONFIG_DIR/opencode.json"
 node "$RUNTIME/opencode/config-dependencies.js"
 node "$RUNTIME/opencode/user-config.js" "$AGENTHUB_OPENCODE_CONFIG"
+# Only a line in the log; the plugin is what leaves them out.
+node "$RUNTIME/opencode/repository-notice.mjs" "${AGENTHUB_WORKDIR:-/workspace}" || true
 if [ ! -f /etc/opencode/opencode.json ]; then
   # Without the managed config there is no policy plugin, and every tool call would run unasked.
   echo "[entrypoint] ERROR: /etc/opencode/opencode.json is missing; refusing to start without the policy plugin." >&2

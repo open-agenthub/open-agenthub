@@ -24,6 +24,28 @@ vi.mock('@novnc/novnc', () => ({
 describe('browser connection stability', () => {
   beforeEach(() => { novnc.instances.length = 0 })
 
+  it.each([true, false])('retries a closed viewer connection (clean=%s)', async clean => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const wrapper = mount(BrowserPane, {
+      props: { session: { id: 's1', browser: { phase: 'Running' } }, canWrite: true }
+    })
+    try {
+      await flushPromises()
+      novnc.instances[0].listeners.disconnect({ detail: { clean } })
+      await flushPromises()
+      expect(wrapper.text()).toContain('retry automatically')
+      await vi.advanceTimersByTimeAsync(750)
+      await flushPromises()
+      expect(novnc.instances).toHaveLength(2)
+      novnc.instances[1].listeners.connect()
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('retry automatically')
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not connect a shared browser unmounted while the client loads', async () => {
     const wrapper = mount(BrowserPane, {
       props: {

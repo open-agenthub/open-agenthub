@@ -63,7 +63,7 @@ public sealed class ProjectsController : ControllerBase
     public async Task<ActionResult<ProjectInfo>> Update(string id, [FromBody] UpdateProjectRequest request, CancellationToken ct)
     {
         if (request.Name is not null && !ProjectValidation.IsValidName(request.Name) ||
-            !ProjectValidation.IsValidColor(request.Color))
+            request.Color != "" && !ProjectValidation.IsValidColor(request.Color))
             return BadRequest("Invalid project name or color.");
 
         try

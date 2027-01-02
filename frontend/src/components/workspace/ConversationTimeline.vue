@@ -1,4 +1,5 @@
 <script setup>
+import DownloadLines from './DownloadLines.vue'
 import PendingActions from './PendingActions.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onShownAgain } from '../../lib/shown-again.js'
@@ -6,6 +7,9 @@ import { renderMarkdown } from '../../lib/markdown.js'
 import { renderMermaidBlocks } from '../../lib/mermaid.js'
 import { fullMessageTime, isoMessageTime, shortMessageTime } from '../../lib/message-time.js'
 import { groupWork } from '../../lib/work-steps.js'
+import { groupNotices } from '../../lib/notices.js'
+import ConversationNotice from './ConversationNotice.vue'
+import NoticeMark from './NoticeMark.vue'
 import WorkLog from './WorkLog.vue'
 import MessageActions from './MessageActions.vue'
 import ConversationImage from './ConversationImage.vue'
@@ -37,7 +41,8 @@ function earlier() {
   earlierTop = scroller.value?.scrollTop ?? 0
   following.value = false
 }
-const visible = computed(() => groupWork(props.items.map((item, index) => ({ ...item, index: props.startIndex + index }))))
+const visible = computed(() => groupNotices(groupWork(props.items.map((item, index) => ({ ...item, index: props.startIndex + index })))))
+const foundIndex = computed(() => findOpen.value ? currentIndex.value : null)
 function onScroll() {
   const el = scroller.value
   // Hidden, every number is 0 and reads as "at the end".
@@ -120,7 +125,8 @@ function rangesIn(element, text) {
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT, {
     // The Copy and Quote buttons and the time stamps are on every message: matching "copy" or
     // "pm" there would count the page's chrome, not the conversation.
-    acceptNode: node => node.parentElement?.closest('button, time') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+    // Text of a row inside this one is counted there: an output sits inside its command.
+    acceptNode: node => node.parentElement?.closest('button, time') || node.parentElement?.closest('[data-find-index]') !== element ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
   })
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const value = node.nodeValue
@@ -247,15 +253,22 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
         <template v-for="item in visible" :key="item.index">
           <div v-if="item.role === 'boundary'" :data-find-index="item.index" :class="{ 'find-current': findOpen && item.index === currentIndex }" class="conversation-boundary" role="separator" data-conversation-boundary>{{ item.text }}</div>
           <!-- Something the CLI did on its own, such as a model switch: a line of the record, not a turn. -->
-          <p v-else-if="item.role === 'note'" :data-find-index="item.index" :class="{ 'find-current': findOpen && item.index === currentIndex }" class="conversation-note" data-conversation-note>{{ item.text }}<time v-if="item.at" class="message-time"
-            :datetime="isoMessageTime(item.at)" :title="fullMessageTime(item.at)">{{ shortMessageTime(item.at) }}</time></p>
+          <ConversationNotice v-else-if="item.role === 'note'" :item="item" :current="foundIndex" />
+          <details v-else-if="item.role === 'tasks'" class="task-group" data-task-group :data-notice-state="item.state">
+            <summary><NoticeMark v-if="item.state === 'failed'" state="failed" />{{ item.label }}</summary>
+            <ConversationNotice v-for="task in item.items" :key="task.index" :item="task" :current="foundIndex" />
+          </details>
           <!-- What the agent did between two messages is one line (#783); each call opens inside it. -->
-          <details v-else-if="item.role === 'work'" class="work-group" data-work-group>
+          <template v-else-if="item.role === 'work'">
+          <details class="work-group" data-work-group>
             <summary>{{ item.label }}</summary>
             <WorkLog v-for="step in item.items" :key="step.index" :data-find-index="step.index" :class="{ 'find-current': findOpen && step.index === currentIndex }" :label="step.label" :state="step.role === 'result' ? 'output' : ''">
               <pre>{{ step.text }}</pre>
             </WorkLog>
           </details>
+          <!-- After the steps, not inside: a secret of the person was used, and where. -->
+          <p v-for="(typed, i) in item.typed || []" :key="`${item.index}-typed-${i}`" class="typed-secret" data-typed-secret>Typed <b>{{ typed.name }}</b> on {{ typed.site }}</p>
+          </template>
           <article v-else class="message" :class="['message-' + item.role, { 'find-current': findOpen && item.index === currentIndex }]" :data-workspace-role="item.role"
             :data-find-index="item.index">
             <span class="message-label">{{ item.label }}<time v-if="item.at" class="message-time" :datetime="isoMessageTime(item.at)"
@@ -268,6 +281,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
             <MessageActions :text="item.text" :can-quote="canQuote" @quote="$emit('quote', $event)" />
           </article>
         </template>
+        <DownloadLines />
         <p v-for="entry in decided" :key="entry.key" class="conversation-note decided" data-decided-approval
           :data-decision="entry.decision">{{ entry.text }}<time v-if="entry.at" class="message-time"
             :datetime="isoMessageTime(entry.at)" :title="fullMessageTime(entry.at)">{{ shortMessageTime(entry.at) }}</time></p>
@@ -314,9 +328,16 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .conversation-boundary::before, .conversation-boundary::after { content: ""; flex: 1; border-top: 1px solid var(--border-2); }
 .conversation-note { margin: 0; color: var(--muted-3); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
 .conversation-note.decided { text-align: left; font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-group > summary { display: flex; justify-content: center; align-items: center; min-height: 24px; padding: 2px 6px; border-radius: 6px; color: var(--muted-3); font-size: 12px; text-align: center; gap: 6px; list-style: none; cursor: pointer; }
+.task-group > summary::-webkit-details-marker { display: none; }
+.task-group > summary::after { content: '›'; font-size: 16px; line-height: 1; }
+.task-group[open] > summary::after { transform: rotate(90deg); }
+.task-group > summary:hover { color: var(--strong); }
+.task-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .message { min-width: 0; font-size: 16px; line-height: 1.5; padding: 4px 0; }
 .message-label { display: block; margin-bottom: 8px; color: var(--muted-3); font-size: 11px; font-weight: 600; }
 .message-user { align-self: flex-end; max-width: 88%; padding: 12px 17px; background: var(--soft); color: var(--text); border-radius: 18px 18px 4px 18px; }
+.typed-secret { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.6; overflow-wrap: anywhere; } .typed-secret b { color: var(--strong); font-weight: 600; }
 .work-group > summary { width: fit-content; min-height: 24px; padding: 2px 6px 2px 0; border-radius: 6px; color: var(--muted); font-size: 15px; line-height: 1.6; cursor: pointer; }
 .work-group > summary:hover { color: var(--strong); }
 .work-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -368,6 +389,7 @@ watch([() => props.items, () => props.pending, () => props.decided], async () =>
 .finding .timeline { padding-bottom: calc(var(--find-reach) + 16px); }
 @media (pointer: coarse) {
   .work-group > summary { min-height: 44px; line-height: 40px; }
+  .task-group > summary { min-height: 44px; }
   .finding { --find-reach: 72px; }
   .conversation-find input { height: var(--composer-hit); }
   .find-btn { min-width: calc(var(--composer-hit) - var(--composer-gap)); }

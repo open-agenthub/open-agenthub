@@ -49,6 +49,22 @@ public class GitWebhooksControllerTests
     }
 
     [Theory]
+    // From before the choice: said, because nothing would mean the administrator's default.
+    [InlineData(null, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ATriggerKeepsWhatItDoesWithTheRepositorysSettings(bool? stored, bool expected)
+    {
+        var (store, trigger) = Store(providerId: "gitlab");
+        store.Records[0] = trigger with { Info = trigger.Info with { RepositorySettings = stored } };
+        var sessions = new RecordingWebhookSessionService();
+        var controller = Controller(store, sessions);
+        SetGitLabRequest(controller, WebhookTestPayloads.GitLabMergeRequestOpened, Secret);
+        await controller.Deliver(trigger.Info.Id, CancellationToken.None);
+        Assert.Equal(expected, Assert.Single(sessions.Created).Request.RepositorySettings);
+    }
+
+    [Theory]
     [InlineData("wrong-secret")]
     [InlineData(null)]
     public async Task GitLab_WrongOrMissingToken_Returns401AndNoSession(string? token)

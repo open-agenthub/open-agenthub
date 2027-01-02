@@ -1,10 +1,17 @@
 #!/usr/bin/env node
 'use strict';
 
+const crypto = require('node:crypto');
+const { configuredServer, configuredTool } = require('../common/mcp-names');
+const { endedByItself, hubError, isPassingStatus, tellAgent, waitForHub } = require('../common/hub-wait');
+
 const MAX_STDIN_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024;
 const CALLBACK_TIMEOUT_MS = 3000;
+// Below the 1860 s after which Codex ends this hook (requirements.toml): a hook that is ended gives no answer.
+const STARTED = Date.now();
+const HARD_END = STARTED + 1850 * 1000;
 const DENY_REASON = 'Blocked by the session policy.';
 const APPROVAL_TIMED_OUT = 'Nobody answered the AgentHub approval in time; tool call denied. Ask the agent to try again.';
 const APPROVAL_UNAVAILABLE = 'AgentHub approval unavailable; tool call denied. Retry when approval is available.';
@@ -61,12 +68,14 @@ function callbackUrl(pathname) {
 }
 
 async function readBoundedResponse(response) {
-  if (!response.ok || !response.body) throw new Error('callback rejected');
+  if (!response.ok) throw hubError('callback rejected', isPassingStatus(response.status));
+  if (!response.body) throw new Error('callback rejected');
   const reader = response.body.getReader();
   const chunks = [];
   let total = 0;
   while (true) {
-    const { done, value } = await reader.read();
+    // A transfer that breaks off is no answer, whatever arrived of it.
+    const { done, value } = await reader.read().catch(() => { throw hubError('callback broke off', true); });
     if (done) break;
     total += value.byteLength;
     if (total > MAX_RESPONSE_BYTES) {
@@ -78,20 +87,8 @@ async function readBoundedResponse(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function requestJson(pathname, options = {}) {
-  // Policy reads and permission polls are safe to retry across a backend restart. A permission
-  // POST may already have created a request, so retrying it could leave duplicate owner cards.
-  const retryable = pathname === '/agent-policy' || (!options.method && pathname.startsWith('/permission/'));
-  const attempts = retryable ? 3 : 1;
-  for (let attempt = 0; attempt < attempts; attempt++) {
-    try {
-      return await requestJsonOnce(pathname, options);
-    } catch (error) {
-      if (attempt + 1 === attempts) throw error;
-      await new Promise(resolve => setTimeout(resolve, 1000 * (attempt + 1)));
-    }
-  }
-}
+// For as long as the hub may be away. The same POST can be repeated: its nonce lets the hub file it once.
+const requestJson = (pathname, options) => waitForHub(() => requestJsonOnce(pathname, options), { until: HARD_END });
 
 async function requestJsonOnce(pathname, options = {}) {
   const { url, token } = callbackUrl(pathname);
@@ -101,7 +98,8 @@ async function requestJsonOnce(pathname, options = {}) {
     const init = {
       method: options.method || 'GET',
       headers: { 'X-Agent-Token': token },
-      redirect: 'error',
+      // A redirect is a refusal, and one that repeating does not change.
+      redirect: 'manual',
       signal: controller.signal
     };
     if (options.body !== undefined) {
@@ -110,7 +108,8 @@ async function requestJsonOnce(pathname, options = {}) {
       init.headers['Content-Type'] = 'application/json';
       init.body = serialized;
     }
-    return await readBoundedResponse(await fetch(url, init));
+    const response = await fetch(url, init).catch(() => { throw hubError('callback unreachable', true); });
+    return await readBoundedResponse(response);
   } finally {
     clearTimeout(timeout);
   }
@@ -124,7 +123,7 @@ function parseDecision(response, allowed) {
 
 async function policyDecision(tool, input) {
   const response = await requestJson('/agent-policy', {
-    method: 'POST', body: { tool, input }
+    method: 'POST', body: { tool, input: { ...input, ...resourceServer(tool, input) } }
   });
   return parseDecision(response, ['allow', 'deny', 'ask']);
 }
@@ -132,7 +131,7 @@ async function policyDecision(tool, input) {
 // The server an MCP resource tool names, for the hub's sharing policy; nothing for other tools.
 function resourceServer(tool, input) {
   return ['read_mcp_resource', 'list_mcp_resources', 'list_mcp_resource_templates'].includes(tool)
-    && typeof input?.server === 'string' ? { server: input.server } : {};
+    && typeof input?.server === 'string' ? { server: configuredServer(input.server) } : {};
 }
 
 function approvalDescriptor(tool) {
@@ -161,7 +160,7 @@ async function emitApproved(tool, input, eventName) {
 // in every mode rather than silently permit a tool or wait for a second approval surface.
 async function handlePermissionRequest(tool, input, eventName = 'PermissionRequest') {
   const initial = await requestJson('/permission', {
-    method: 'POST', body: { tool, input: approvalDescriptor(tool), ...resourceServer(tool, input) }
+    method: 'POST', body: { tool, input: approvalDescriptor(tool), nonce: crypto.randomUUID(), ...resourceServer(tool, input) }
   });
   if (typeof initial.decision === 'string') {
     const decision = parseDecision(initial, ['allow', 'allowAlways', 'deny', 'ask']);
@@ -175,18 +174,39 @@ async function handlePermissionRequest(tool, input, eventName = 'PermissionReque
     return;
   }
 
+  // Codex kills this hook when a person interrupts the agent; the session agent then takes the request back (#1095).
+  await tellAgent({ event: 'approval-request', id: initial.id, pid: process.pid });
+  try {
+    await waitForDecision(initial.id, tool, input, eventName);
+  } finally {
+    await endedByItself(initial.id);
+  }
+}
+
+async function waitForDecision(id, tool, input, eventName) {
   const interactive = (process.env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive';
   const seconds = interactive
     ? boundedInteger(process.env.AGENTHUB_CODEX_INTERACTIVE_APPROVAL_SECONDS, 1800, 1, 1800)
     : 240;
-  const deadline = Date.now() + seconds * 1000;
+  // A long wait for the hub shortens this one; the rest is for the policy check after the answer.
+  const deadline = Math.min(Date.now() + seconds * 1000, STARTED + 1800 * 1000);
   // Keep the legacy poll override for short proofs, but use elapsed time normally so slow
   // replies and retries do not turn the interactive window into an unbounded wait.
   const polls = boundedInteger(process.env.AGENTHUB_APPROVAL_POLLS, Number.MAX_SAFE_INTEGER, 1, interactive ? 900 : 120);
   const interval = boundedInteger(process.env.AGENTHUB_APPROVAL_INTERVAL_MS, 2000, 10, 2000);
+  let unanswered = false;
   for (let attempt = 0; attempt < polls && Date.now() < deadline; attempt++) {
     await new Promise(resolve => setTimeout(resolve, Math.min(interval, deadline - Date.now())));
-    const response = await requestJson(`/permission/${encodeURIComponent(initial.id)}`);
+    let response;
+    try {
+      response = await requestJsonOnce(`/permission/${encodeURIComponent(id)}`);
+      unanswered = false;
+    } catch (error) {
+      // The request is filed, so the person can still answer it once the hub is back.
+      if (!error.passing) throw error;
+      unanswered = true;
+      continue;
+    }
     const decision = parseDecision(response, ['allow', 'allowAlways', 'deny', 'pending', 'expired']);
     if (decision === 'expired') {
       emitDecision(eventName, 'deny', APPROVAL_TIMED_OUT);
@@ -197,8 +217,12 @@ async function handlePermissionRequest(tool, input, eventName = 'PermissionReque
     else await emitApproved(tool, input, eventName);
     return;
   }
+  // Nobody can use an answer from now on. One that came in this moment still counts.
+  const last = await requestJsonOnce(`/permission/${encodeURIComponent(id)}/expire`, { method: 'POST', body: {} }).catch(() => null);
+  if (last?.decision === 'allow' || last?.decision === 'allowAlways') return emitApproved(tool, input, eventName);
+  if (last?.decision === 'deny') return emitDecision(eventName, 'deny');
   // A healthy approval service returning pending is different from an unavailable service.
-  emitDecision(eventName, 'deny', APPROVAL_TIMED_OUT);
+  emitDecision(eventName, 'deny', unanswered ? APPROVAL_UNAVAILABLE : APPROVAL_TIMED_OUT);
 }
 
 async function main() {
@@ -211,7 +235,9 @@ async function main() {
   }
 
   const eventName = payload?.hook_event_name;
-  const tool = payload?.tool_name;
+  // The hub's rules name a server as it is configured. Codex writes "-" as "_" here.
+  const tool = typeof payload?.tool_name === 'string'
+    ? configuredTool(payload.tool_name, process.env, 'codex') : undefined;
   const input = payload?.tool_input;
   const decisionEvent = eventName === 'PermissionRequest' ? eventName : 'PreToolUse';
   if (!['PreToolUse', 'PermissionRequest'].includes(eventName)

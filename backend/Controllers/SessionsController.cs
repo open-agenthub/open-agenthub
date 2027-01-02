@@ -1,8 +1,11 @@
 using System.Security.Claims;
+using AgentHub.Api.Chat.Signal;
 using AgentHub.Api.Agents;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Browser;
 using AgentHub.Api.Models;
+using AgentHub.Api.Files;
+using AgentHub.Api.Storage;
 using AgentHub.Api.Permissions;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -16,6 +19,7 @@ namespace AgentHub.Api.Controllers;
 [Route("api/sessions")]
 public sealed class SessionsController : ControllerBase
 {
+    private readonly SignalNotices? _signal;
     private readonly ISessionService _svc;
     private readonly ISessionAccessService? _access;
     private readonly IBrowserService? _browsers;
@@ -31,8 +35,9 @@ public sealed class SessionsController : ControllerBase
         IEnumerable<IPermissionPromptEditor> promptEditors, ISessionMessageStore? messages = null,
         ISessionMessageDelivery? delivery = null, ILiveTranscriptReader? liveTranscripts = null,
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null,
-        IBrowserService? browsers = null, ISharedSessionHistory? sharedHistory = null)
+        IBrowserService? browsers = null, ISharedSessionHistory? sharedHistory = null, SignalNotices? signal = null)
     {
+        _signal = signal;
         _sharedHistory = sharedHistory ?? new SharedSessionHistory(svc, liveTranscripts);
         _svc = svc; _permissions = permissions; _promptEditors = promptEditors; _messages = messages; _delivery = delivery;
         _liveTranscripts = liveTranscripts;
@@ -65,9 +70,16 @@ public sealed class SessionsController : ControllerBase
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    [HttpGet]
+    // The page takes the hub's time from this answer (docs/session-expiry.md), so nothing may keep it.
+    [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IReadOnlyList<SessionInfo>> List(CancellationToken ct)
-        => await _svc.ListSessionsAsync(Owner, ct);
+    {
+        var sessions = await _svc.ListSessionsAsync(Owner, ct);
+        if (_signal is null) return sessions;
+        var notices = await _signal.ReadAsync(Owner, sessions.Select(s => s.Id).ToArray(), ct);
+        return notices.Count == 0 ? sessions : sessions.Select(s => notices.TryGetValue(s.Id, out var notice)
+            ? s with { SignalNotice = notice } : s).ToArray();
+    }
 
     [HttpGet("schedule/preview")]
     public IActionResult PreviewSchedule([FromQuery] string schedule, [FromQuery] string timeZone)
@@ -81,25 +93,80 @@ public sealed class SessionsController : ControllerBase
         catch (ArgumentException error) { return BadRequest(error.Message); }
     }
 
+    [HttpGet("{id}/control-history")]
+    public async Task<IActionResult> ControlHistory(string id, [FromServices] AgentControlStore store, CancellationToken ct)
+        => Ok(await store.HistoryAsync(Owner, id, ct));
+
     [HttpGet("{id}")]
     public async Task<ActionResult<SessionInfo>> Get(string id, CancellationToken ct)
     {
-        if (await _svc.GetSessionAsync(Owner, id, ct) is { } owned) return Ok(owned);
+        if (await _svc.GetSessionAsync(Owner, id, ct) is { } owned)
+        {
+            if (_signal is not null && (await _signal.ReadAsync(Owner, [id], ct)).TryGetValue(id, out var notice))
+                return Ok(owned with { SignalNotice = notice });
+            return Ok(owned);
+        }
         var shared = _access is null ? null : await _access.ResolveUserAsync(Owner, id, ct);
         if (shared is null) return NotFound();
         var browser = _browsers is null ? BrowserSummary.Stopped : await _browsers.GetSummaryAsync(id, ct);
-        return Ok(SharedSessionSanitizer.Sanitize(shared, browser) with { ReportedModel = shared.Session.ReportedModel });
+        var schedule = (await _svc.CheckSchedulesAsync([id], ct)).GetValueOrDefault(id);
+        var view = SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session).WithSchedule(schedule)
+            with { ReportedModel = shared.Session.ReportedModel };
+        if (shared.Level == SessionAccessLevel.Collaborator && _signal is not null)
+            view = view with { SignalNotice = (await _signal.ReadAsync(Owner, [id], ct)).GetValueOrDefault(id) };
+        return Ok(await view.WithApprovalAsync(_permissions, ct));
+    }
+
+    // A hub without this route must refuse the start rather than ignore an unknown field.
+    [HttpPost("with-files")]
+    public Task<ActionResult<SessionInfo>> CreateWithFiles([FromBody] CreateWithFiles body,
+        [FromServices] SessionFileOptions limits, [FromServices] IArtifactStore storage, CancellationToken ct,
+        [FromHeader(Name = CreationKeyHeader)] string? creationKey = null)
+    {
+        if (creationKey is null || body.Session.Mode == SessionMode.Scheduled)
+            return Task.FromResult<ActionResult<SessionInfo>>(BadRequest("Starting with files requires a single task and a start key."));
+        var error = StartFiles.Validate(body.Files, limits, storage.IsConfigured ? SessionFileStorageKind.S3 : SessionFileStorageKind.Pod);
+        if (error is not null) return Task.FromResult<ActionResult<SessionInfo>>(BadRequest(error));
+        return Create(body.Session with { InitialFiles = body.Files }, ct, creationKey);
     }
 
     [HttpPost]
-    public async Task<ActionResult<SessionInfo>> Create([FromBody] CreateSessionRequest req, CancellationToken ct)
+    public async Task<ActionResult<SessionInfo>> Create([FromBody] CreateSessionRequest req, CancellationToken ct,
+        [FromHeader(Name = CreationKeyHeader)] string? creationKey = null)
     {
-        try { return Ok(await _svc.CreateSessionAsync(Owner, req, ct)); }
+        if (creationKey is not null && !Guid.TryParseExact(creationKey, "D", out _)) return BadRequest($"{CreationKeyHeader} must be a UUID.");
+        try
+        {
+            req = req with { OwnerSetsUploads = true };
+            return Ok(creationKey is null ? await _svc.CreateSessionAsync(Owner, req, ct)
+                : await _svc.CreateSessionOnceAsync(Owner, req, Guid.ParseExact(creationKey, "D"), ct));
+        }
+        catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
         catch (AgentNotAllowedException e) { return ForbiddenAgent(e); }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
         catch (SessionLimitExceededException e) { return StatusCode(StatusCodes.Status429TooManyRequests, e.Message); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
+    }
+
+    /// <summary>Names a request to create a session, so that it can be repeated (docs/session-creation.md).</summary>
+    public const string CreationKeyHeader = "Idempotency-Key";
+
+    /// <summary>For a page that got no answer to its request: the session it created. 404 when there is none (yet),
+    /// 410 when it has been deleted, 503 while a routine's schedule is not confirmed.</summary>
+    [HttpGet("created/{key:guid}"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<ActionResult<SessionInfo>> Created(Guid key, CancellationToken ct)
+    {
+        try { return await _svc.FindCreatedAsync(Owner, key, ct) is { } session ? Ok(session) : NotFound(); }
+        catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
+    }
+
+    /// <summary>After that 503, for a page that has only its key left: completes the routine.</summary>
+    [HttpPost("created/{key:guid}")]
+    public async Task<ActionResult<SessionInfo>> Complete(Guid key, CancellationToken ct)
+    {
+        try { return await _svc.CompleteCreatedAsync(Owner, key, ct) is { } session ? Ok(session) : NotFound(); }
+        catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
     }
 
     [HttpPatch("{id}")]
@@ -112,12 +179,15 @@ public sealed class SessionsController : ControllerBase
             // switch was flipped would keep the agent waiting until they expire, so clear
             // them out here — whoever turned it on has already said yes to all of them.
             if (req.AutoApprove == true) await AllowPendingAsync(id, ct);
+            // Switching it off takes back what was allowed but not used yet.
+            else if (req.AutoApprove == false) await _permissions.VoidRepeatsAsync(id, ct);
             return Ok(info);
         }
         catch (KeyNotFoundException) { return NotFound(); }
         catch (AgentNotAllowedException e) { return ForbiddenAgent(e); }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e) { return BadRequest(e.Message); }
+        catch (UploadSitesChangedException e) { return Conflict(new { code = "upload_sites_changed", error = e.Message, sites = e.Sites }); }
         catch (TaskChangedException e) { return Conflict(new { code = "task_changed", error = e.Message }); }
         catch (SessionSecretCopiesPendingException e) { return CopiesPending(e); }
         catch (InvalidOperationException e) { return Conflict(e.Message); }
@@ -129,7 +199,7 @@ public sealed class SessionsController : ControllerBase
     {
         foreach (var pending in await _permissions.GetPendingRequestsAsync(id, ct))
         {
-            if (await _permissions.ResolveAsync(pending.Id, "allow", id, ct) is not { } resolved) continue;
+            if (await _permissions.ResolveAsync(pending.Id, "allow", id, ct, by: Owner) is not { } resolved) continue;
             if (resolved.Platform is { } platform)
                 foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                     await e.MarkDecidedAsync(resolved, resolved.Decision!, ct);
@@ -244,6 +314,19 @@ public sealed class SessionsController : ControllerBase
 
     private ObjectResult CopiesPending(SessionSecretCopiesPendingException e) =>
         StatusCode(StatusCodes.Status503ServiceUnavailable, new { code = "secret_copies_pending", error = e.Message, sessions = e.Sessions });
+
+    /// <summary>For a routine whose schedule is missing in the cluster (docs/missing-schedules.md). The owner only.</summary>
+    [HttpPost("{id}/schedule")]
+    public async Task<ActionResult<SessionInfo>> CreateScheduleAgain(string id, CancellationToken ct)
+    {
+        try { return Ok(await _svc.CreateScheduleAgainAsync(Owner, id, ct)); }
+        catch (SessionCreationRefusedException e) { return StatusCode(e.Status, new { code = e.Code, error = e.Message }); }
+        catch (KeyNotFoundException) { return NotFound(); }
+        catch (AgentNotAllowedException e) { return ForbiddenAgent(e); }
+        catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
+        catch (ArgumentException e) { return BadRequest(new { error = e.Message }); }
+        catch (InvalidOperationException e) { return Conflict(new { error = e.Message }); }
+    }
 
     [HttpPost("{id}/resume")]
     public async Task<ActionResult<SessionInfo>> Resume(string id, CancellationToken ct)
@@ -422,7 +505,7 @@ public sealed class SessionsController : ControllerBase
         };
         await _messages.AddAsync(message, ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, null, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(AgentMessageDispatch.AnswerToPerson(message, delivery));
     }
 
     /// <summary>
@@ -453,7 +536,7 @@ public sealed class SessionsController : ControllerBase
             : (await _svc.GetSessionAsync(Owner, stored.FromSessionId, ct))?.Title);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, fromTitle, ct);
         if (delivery.Reason == "delivery_changed") return Conflict(new { code = delivery.Reason });
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(AgentMessageDispatch.AnswerToPerson(message, delivery));
     }
 
     public record PermissionDecisionBody(string Decision);
@@ -477,7 +560,7 @@ public sealed class SessionsController : ControllerBase
         if (await _svc.GetSessionAsync(Owner, id, ct) is null) return NotFound();
         if (body.Decision is not ("allow" or "allowAlways" or "deny")) return BadRequest("invalid decision");
 
-        var resolved = await _permissions.ResolveAsync(reqId, body.Decision, id, ct);
+        var resolved = await _permissions.ResolveAsync(reqId, body.Decision, id, ct, by: Owner);
         if (resolved is null)
         {
             var existing = await _permissions.GetAsync(reqId, id, ct);

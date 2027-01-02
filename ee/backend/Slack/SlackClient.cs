@@ -5,6 +5,7 @@
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
 using AgentHub.Api.Chat;
+using AgentHub.Api.Chat.Telegram;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -51,9 +52,8 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     /// <summary>Posts a message (optionally into a thread) and returns its ts, or null on failure.</summary>
-    public async Task<string?> PostMessageAsync(string channel, string text, string? threadTs, CancellationToken ct)
+    public async Task<string?> PostMessageAsync(string channel, string text, string? threadTs, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        var c = Client(_opts.BotToken);
         var body = new Dictionary<string, object?>
         {
             ["channel"] = channel,
@@ -65,7 +65,7 @@ public sealed class SlackClient : ISlackUserEmails
 
         try
         {
-            using var resp = await c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct);
+            using var resp = await WriteAsync("chat.postMessage", body, current, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean())
@@ -99,9 +99,8 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     /// <summary>Posts a message with Block Kit blocks (e.g. buttons); returns its ts.</summary>
-    public async Task<string?> PostBlocksAsync(string channel, string fallbackText, object blocks, string? threadTs, CancellationToken ct)
+    public async Task<string?> PostBlocksAsync(string channel, string fallbackText, object blocks, string? threadTs, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        var c = Client(_opts.BotToken);
         var body = new Dictionary<string, object?>
         {
             ["channel"] = channel, ["text"] = fallbackText, ["blocks"] = blocks, ["unfurl_links"] = false
@@ -109,7 +108,7 @@ public sealed class SlackClient : ISlackUserEmails
         if (threadTs is not null) body["thread_ts"] = threadTs;
         try
         {
-            using var resp = await c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct);
+            using var resp = await WriteAsync("chat.postMessage", body, current, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return root.GetProperty("ts").GetString();
@@ -120,13 +119,12 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     /// <summary>Replaces a message's text/blocks (chat.update); returns whether Slack accepted the edit.</summary>
-    public async Task<bool> UpdateMessageAsync(string channel, string ts, string text, object? blocks, CancellationToken ct)
+    public async Task<bool> UpdateMessageAsync(string channel, string ts, string text, object? blocks, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        var c = Client(_opts.BotToken);
         var body = new Dictionary<string, object?> { ["channel"] = channel, ["ts"] = ts, ["text"] = text, ["blocks"] = blocks ?? Array.Empty<object>() };
         try
         {
-            using var resp = await c.PostAsJsonAsync("https://slack.com/api/chat.update", body, ct);
+            using var resp = await WriteAsync("chat.update", body, current, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return true;
@@ -182,15 +180,114 @@ public sealed class SlackClient : ISlackUserEmails
                 return null;
             }
             var userId = ldoc.RootElement.GetProperty("user").GetProperty("id").GetString();
-
-            using var or = await c.PostAsJsonAsync("https://slack.com/api/conversations.open",
-                new { users = userId }, ct);
-            using var odoc = JsonDocument.Parse(await or.Content.ReadAsStringAsync(ct));
-            if (odoc.RootElement.TryGetProperty("ok", out var ook) && ook.GetBoolean())
-                return odoc.RootElement.GetProperty("channel").GetProperty("id").GetString();
-            return null;
+            return userId is null ? null : await OpenImAsync(userId, ct);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Slack DM resolution by e-mail failed"); return null; }
+    }
+
+    // Slack counts lookups for the whole workspace, and an event of a session with many people makes one for each. It
+    // counts messages for each conversation.
+    private async Task<HttpResponseMessage> AskAsync(Func<HttpClient, Task<HttpResponseMessage>> ask, bool wait, CancellationToken ct)
+    {
+        while (true)
+        {
+            var resp = await ask(Client(_opts.BotToken));
+            if (!wait || resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests) return resp;
+            var after = After(resp);
+            resp.Dispose();
+            await Task.Delay(after, ct);
+        }
+    }
+
+    private static TimeSpan After(HttpResponseMessage resp) =>
+        resp.Headers.RetryAfter?.Delta is { } after && after > TimeSpan.FromSeconds(1) ? after : TimeSpan.FromSeconds(1);
+
+    // A copy for somebody else brings current: the pause can span a change of the person's access.
+    private async Task<HttpResponseMessage> WriteAsync(string method, object body, Func<Task<bool>>? current, CancellationToken ct)
+    {
+        var waited = TimeSpan.Zero;
+        for (var attempt = 0; ; attempt++)
+        {
+            var resp = await Client(_opts.BotToken).PostAsJsonAsync("https://slack.com/api/" + method, body, ct);
+            if (resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests ||
+                TelegramClient.Pause(After(resp), attempt, waited, current is not null) is not { } pause) return resp;
+            // Before the wait: it can be cancelled, and the check can fail.
+            resp.Dispose();
+            await Task.Delay(pause, ct);
+            waited += pause;
+            if (current is not null && !await current())
+                return new(System.Net.HttpStatusCode.TooManyRequests) { Content = new StringContent("""{"ok":false,"error":"no_longer_wanted"}""") };
+        }
+    }
+
+    /// <summary>The bot's direct conversation with a person, or null. With <paramref name="wait"/> a refusal for too
+    /// many calls is repeated when Slack says so, until <paramref name="ct"/> ends.</summary>
+    public async Task<string?> OpenImAsync(string userId, CancellationToken ct, bool wait = false)
+    {
+        try
+        {
+            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/conversations.open", new { users = userId }, ct), wait, ct);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            return doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()
+                ? doc.RootElement.GetProperty("channel").GetProperty("id").GetString() : null;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Slack conversations.open error"); return null; }
+    }
+
+    private string? _team;
+
+    // The workspace the bot is installed in. It belongs to the token, so one answer is enough.
+    private async Task<string?> OwnTeamAsync(bool wait, CancellationToken ct)
+    {
+        if (_team is { } known) return known;
+        using var resp = await AskAsync(c => c.PostAsync("https://slack.com/api/auth.test", null, ct), wait, ct);
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+        var root = doc.RootElement;
+        if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean() && root.TryGetProperty("team_id", out var id) && id.GetString() is { Length: > 0 } team)
+            return _team = team;
+        _log.LogWarning("Slack auth.test did not name the workspace: {Err}", root.TryGetProperty("error", out var e) ? e.GetString() : "no team_id");
+        return null;
+    }
+
+    /// <summary>
+    /// The active person with exactly this address. Slack may answer with somebody it does not vouch for: a bot, a
+    /// deactivated account, an address not confirmed there, or a member of a foreign workspace.
+    /// <paramref name="wait"/> as for <see cref="OpenImAsync"/>.
+    /// </summary>
+    public async Task<SlackPerson> FindPersonAsync(string email, bool wait, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await AskAsync(c => c.GetAsync($"https://slack.com/api/users.lookupByEmail?email={Uri.EscapeDataString(email)}", ct), wait, ct);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
+            {
+                var error = root.TryGetProperty("error", out var e) ? e.GetString() : "unknown";
+                if (error == "users_not_found") return new(null);
+                _log.LogWarning("Slack lookupByEmail failed: {Err}", error);
+                return new(null, Failed: true);
+            }
+            var user = root.GetProperty("user");
+            bool Is(string name, bool value) => user.TryGetProperty(name, out var flag) &&
+                flag.ValueKind == (value ? JsonValueKind.True : JsonValueKind.False);
+            var same = user.TryGetProperty("profile", out var profile) && profile.TryGetProperty("email", out var found) &&
+                string.Equals(found.GetString(), email, StringComparison.OrdinalIgnoreCase);
+            if (!same || Is("deleted", true) || Is("is_bot", true) || Is("is_email_confirmed", false)) return new(null);
+            // Without is_stranger somebody can still be from another workspace, through a shared channel. So the
+            // membership has to be stated, and missing fields count as "no".
+            if (await OwnTeamAsync(wait, ct) is not { } team) return new(null, Failed: true);
+            var member = user.TryGetProperty("team_id", out var of) && of.GetString() == team ||
+                user.TryGetProperty("enterprise_user", out var org) && org.ValueKind == JsonValueKind.Object &&
+                org.TryGetProperty("teams", out var teams) && teams.ValueKind == JsonValueKind.Array &&
+                teams.EnumerateArray().Any(t => t.ValueKind == JsonValueKind.String && t.GetString() == team);
+            return member && !Is("is_stranger", true) ? new(user.GetProperty("id").GetString()) : new(null, Outside: true);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Slack lookupByEmail error");
+            return new(null, Failed: true);
+        }
     }
 
     /// <summary>The workspace-verified email of a Slack user (users.info), or null.</summary>
@@ -229,3 +326,7 @@ public sealed class SlackClient : ISlackUserEmails
         return null;
     }
 }
+
+/// <summary>Id is null when Slack has no such person, did not answer (Failed), or does not state that they belong to
+/// the bot's workspace (Outside).</summary>
+public sealed record SlackPerson(string? Id, bool Failed = false, bool Outside = false);

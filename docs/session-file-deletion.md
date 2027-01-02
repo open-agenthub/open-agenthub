@@ -71,3 +71,67 @@ session's live updates included. A host that embeds the page can also refuse it,
 `confirm()` returns false and the button silently does nothing. The row shows what will happen
 (presentation dismissed, preview taken along, project sessions losing sight of it) and asks for
 a second click. Escape or Keep closes it.
+
+## When the agent deletes its own files (#1186)
+
+The authenticated session callback accepts 1–50 explicit ids. The registry checks
+the session and owner and requires both creator and source to equal `agent`.
+A login name alone or a filename cannot establish origin. Existing rows without
+both markers are ineligible. A browser download, chat attachment, another
+session's file and a generated preview cannot be targeted. Fetching a project
+file makes a local copy. Explicitly uploading that copy creates a separate file.
+
+Each id has its own transaction and result. Ready and Failed rows qualify.
+Reserved and Uploading files are still in flight and expire through the sweep
+after the reservation period (15 minutes by default). Failed rows otherwise
+keep a slot until cancellation or session cleanup. A document undergoing preview
+conversion can be retried after conversion. A finished preview goes with its
+document. Showing either prevents agent deletion until the presentation ends.
+
+A presentation holds a shared lock on the selected file through the upsert.
+Deletion locks the document and its preview before a fresh statement checks
+the presentation and marks the files deleted. Checking only at the controller
+would let another replica present a file in between. The old hub does not take
+the shared lock, so the two-way ordering guarantee requires all hubs updated.
+
+The stored object is removed immediately after commit, on a best-effort basis.
+A storage failure can leave bytes behind. The file is already inaccessible
+through Files and there is no undo. Deletion does not recall copies already sent.
+
+Two nullable columns on the source row record the batch and time. Old projections
+and inserts keep their original column list. Deletion rows have no time-based
+purge. The history lasts as long as those rows and is available only through the
+session's file read permissions. Removing the session ends access. Account purge
+removes the rows. The event stream is only a wake-up signal, so it cannot serve
+as the history. A second table would need separate access and cleanup rules.
+
+The conversation shows each receipt for 24 hours so it does not follow every new turn. Files keeps the full history. Only the first ten shortened
+names are displayed as text, with control and formatting characters removed.
+The remaining ids let old attachment cards indicate deletion. The conversation
+itself and previously delivered chat messages are not rewritten.
+
+## Selecting several files
+
+Files requests the slot count with the listing. The registry uses the same
+state filter as reservation, so pending and failed uploads count even though
+only Ready files have visible metadata. Counting visible rows would understate
+usage. A second request could disagree with the list. Older clients still get
+an array and newer clients omit quota information when a hub returns an array.
+
+At 80 percent the count includes the configured maximum. Search still shows
+matches. The owner or a collaborator can select several completed files,
+review their names including any hidden by search and confirm once. Each
+request uses the existing permission and preview checks. A bulk endpoint
+would duplicate those checks. Sequential requests keep load bounded and
+allow retrying only failed files.
+
+Failed uploads occupy slots without appearing in the ready list. The existing
+reservation sweep now expires failed rows 24 hours after creation and uses
+the same storage cleanup as for abandoned uploads. This leaves time for an
+agent to list and remove its own failed attempts sooner without keeping
+unusable files indefinitely. The registry records creation time, not the
+instant the upload failed.
+
+Select all shown and Clear shown affect only deletable matches of the current
+search. Clearing everything would silently change choices from earlier searches.
+The confirmation lists every selected file, even one outside the current filter.

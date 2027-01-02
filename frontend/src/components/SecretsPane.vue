@@ -5,10 +5,11 @@ import { useProgressWarnings } from '../lib/progress-warning.js'
 // delivery and description, and a stored value is never sent back to fill a field.
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { api } from '../api.js'
-import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref, deliveryError, requestConflict } from '../lib/secrets.js'
+import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, deliveryOf, parseSites, secretValueBytes, provenanceLabel, secretPlace, secretUsage, sessionHref, deliveryError, requestConflict } from '../lib/secrets.js'
 import SecretRestartNote from './SecretRestartNote.vue'
 import ProjectSettingsDialog from './ProjectSettingsDialog.vue'
 import SecretValueField from './SecretValueField.vue'
+import BrowserSiteFields from './BrowserSiteFields.vue'
 
 const progress = useProgressWarnings()
 const props = defineProps({
@@ -89,7 +90,9 @@ const sameName = (a, b) => a.id !== b.id && a.name === b.name && a.delivery === 
 const namesakes = computed(() => !draft.value ? [] : secrets.value.filter(s =>
   sameName(s, { id: draft.value.existing, name: draft.value.name.trim(), delivery: draft.value.delivery })))
 const hasNamesake = secret => secrets.value.some(other => sameName(other, secret))
-const canSave = computed(() => !!draft.value && !busy.value && draft.value.name.trim().length > 0
+// An answer to a request without the website asked for would only make the agent ask again.
+const sitesReady = computed(() => draft.value?.delivery !== 'browser' || parseSites(draft.value.sites).length > 0)
+const canSave = computed(() => !!draft.value && sitesReady.value && !busy.value && draft.value.name.trim().length > 0
   && (editing.value || draft.value.value.length > 0) && secretValueBytes(draft.value.value) <= MAX_SECRET_BYTES)
 
 async function load() {
@@ -104,7 +107,10 @@ function open(base = {}, { asked = null, value = '' } = {}) {
   error.value = ''
   draft.value = {
     name: base.name || '',
-    delivery: base.delivery === 'file' ? 'file' : 'env',
+    delivery: deliveryOf(base.delivery),
+    // What the owner saves is what they see here: the website asked for is in the list, not added later.
+    sites: [...new Set([...(base.sites || []), ...(asked?.site ? [asked.site] : [])])].join('\n'),
+    anyField: Boolean(base.anyField),
     description: base.description || '',
     value,
     existing: base.id || null,
@@ -128,14 +134,14 @@ async function loadRequests() {
 // ones are offered by name, and what was typed survives the choice either way.
 const openFor = base => open(base, { asked: base })
 const storedForAsked = computed(() => !draft.value?.asked ? [] : secrets.value.filter(s =>
-  s.name === String(draft.value.asked.name || '') && s.delivery === (draft.value.asked.delivery === 'file' ? 'file' : 'env')))
+  s.name === String(draft.value.asked.name || '') && s.delivery === deliveryOf(draft.value.asked.delivery)))
 // A stored one keeps its description: that is where a secret somebody else entered says so.
 const choose = base => open(base, { asked: draft.value.asked, value: draft.value.value })
 
 function answer(request) {
   granted.value = null
   answering.value = request
-  openFor({ name: request.name, delivery: request.delivery, description: request.purpose })
+  openFor({ name: request.name, delivery: request.delivery, description: request.purpose, site: request.site })
 }
 
 async function refuse(request) {
@@ -189,7 +195,8 @@ async function save() {
       delivery: draft.value.delivery,
       // Omitted on an edit with the field left empty: the stored value is kept.
       value: draft.value.value.length ? draft.value.value : null,
-      description: draft.value.description.trim() || null
+      description: draft.value.description.trim() || null,
+      ...(draft.value.delivery === 'browser' && { sites: parseSites(draft.value.sites), anyField: draft.value.anyField })
     }
     let saved
     if (answering.value) {
@@ -271,7 +278,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
   <div class="secrets-pane" data-secrets-pane>
     <h3>Secrets</h3>
     <p class="note">Named values a session receives without them passing through the conversation: as an
-      environment variable, or as a file in <code>~/.secrets</code>. A project selects which of them its
+      environment variable, as a file in <code>~/.secrets</code>, or typed into the browser. A project selects which of them its
       sessions get, and a session can narrow that. Values are write-only, and masked in uploaded
       scrollback, transcripts and chat messages.</p>
 
@@ -281,7 +288,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
         <li v-for="request in requests" :key="request.id" class="row" :data-secret-request-row="request.id">
           <code class="name">{{ request.name }}</code>
           <span class="pill">{{ deliveryLabel(request.delivery) }}</span>
-          <span class="desc">{{ request.sessionTitle || request.sessionId }}<template v-if="request.purpose"> — {{ request.purpose }}</template></span>
+          <span class="desc">{{ request.sessionTitle || request.sessionId }}<template v-if="request.site"> · <code class="site">{{ request.site }}</code></template><template v-if="request.purpose"> — {{ request.purpose }}</template></span>
           <span class="actions">
             <button type="button" class="primary" data-secret-request-answer @click="answer(request)">Add it</button>
             <button type="button" data-secret-request-refuse @click="refuse(request)">Refuse</button>
@@ -296,6 +303,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
     <div v-if="granted" class="granted" data-secret-granted>
       <b>{{ granted.name }}</b> is now available to “{{ granted.sessionTitle || granted.sessionId }}”
       <template v-if="granted.delivery === 'file'">as <code>~/.secrets/{{ granted.name }}</code> (within about a minute).</template>
+      <template v-else-if="granted.delivery === 'browser'">by its name; AgentHub types it into the browser.</template>
       <template v-else-if="granted.restarted">as <code>${{ granted.name }}</code> — the session is restarting.</template>
       <template v-else-if="granted.restartRequired">as <code>${{ granted.name }}</code> from its next start.
         <button type="button" class="restart" :class="{ armed: restartArmed }" :disabled="restartBusy" data-secret-restart
@@ -313,6 +321,8 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           <small v-if="hasNamesake(secret)" class="id" :data-secret-id="secret.id">{{ secret.id }}</small>
           <span class="pill">{{ deliveryLabel(secret.delivery) }}</span>
           <span v-if="secret.description" class="desc">{{ secret.description }}</span>
+          <span v-if="secret.sites?.length" class="desc" data-secret-row-sites>on <template v-for="(site, i) in secret.sites" :key="site"><template v-if="i">, </template><code class="site">{{ site }}</code></template>{{ secret.anyField ? ', also in text fields' : '' }}</span>
+          <span v-if="secret.notice" class="desc notice" data-secret-notice>{{ secret.notice }}</span>
           <span class="actions">
             <button type="button" data-secret-edit @click="open(secret)">Change</button>
             <button v-if="confirming === secret.id" type="button" class="ghost" data-secret-keep @click="confirming = ''">Keep</button>
@@ -337,7 +347,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           </div>
         </li>
       </ul>
-      <ProjectSettingsDialog v-if="projectDialog" :project="projectDialog" @close="projectDialog = null" @saved="projectSaved" />
+      <ProjectSettingsDialog v-if="projectDialog" :project="projectDialog" @close="projectDialog = null" @updated="load(); afterChange()" @saved="projectSaved" />
       <p v-if="loadError" class="err" data-secret-load-error>{{ loadError }}</p>
       <div v-if="pendingDelete" class="err" role="alert" data-secret-delete-pending>
         “{{ pendingDelete.name }}” is removed from your secrets, but {{ pendingDelete.message }}
@@ -357,7 +367,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           <div class="field">
             <label for="secret-name">Name</label>
             <input id="secret-name" v-model="draft.name" data-secret-name autocomplete="off" spellcheck="false"
-              :placeholder="draft.delivery === 'file' ? 'service-account.json' : 'DEPLOY_TOKEN'" />
+              :placeholder="{ file: 'service-account.json', browser: 'shop-login' }[draft.delivery] || 'DEPLOY_TOKEN'" />
           </div>
           <div class="field">
             <label for="secret-delivery">Delivered as</label>
@@ -370,6 +380,8 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           <label for="secret-value">Value <span v-if="editing" class="dim">— leave empty to keep the stored value</span></label>
           <SecretValueField id="secret-value" ref="valueField" v-model="draft.value" :delivery="draft.delivery" data-secret-value />
         </div>
+        <BrowserSiteFields v-if="draft.delivery === 'browser'" id="secret" v-model:sites="draft.sites" v-model:any-field="draft.anyField"
+          :asked="draft.asked?.site" :allowed="storedForAsked.flatMap(s => s.sites || [])" />
         <div class="field">
           <label for="secret-description">What it is for <span class="dim">— optional, shown to you and in the session dialog</span></label>
           <input id="secret-description" v-model="draft.description" data-secret-description autocomplete="off" />
@@ -395,6 +407,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
 
 <style scoped>
 .secrets-pane { max-width: 760px; }
+.secrets-pane .add { min-height: var(--composer-hit); }
 .note { margin: 0 0 16px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .note code, small code { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .card { padding: 16px 18px; }
@@ -404,6 +417,8 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
 .name { font-family: var(--mono); font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
 .pill { padding: 1px 6px; border: 1px solid var(--border-2); border-radius: 4px; color: var(--muted-3); font-size: 11px; font-weight: 700; }
 .desc { color: var(--muted-2); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.notice { color: var(--warn); }
+.site { font-family: var(--mono); font-size: 12px; font-variant-ligatures: none; }
 .id { color: var(--faint); font-family: var(--mono); font-size: 11px; }
 .reach { flex-basis: 100%; color: var(--muted-3); font-size: 12px; line-height: 1.6; }
 .reach .group + .group { margin-left: 12px; }
@@ -437,6 +452,6 @@ small { display: block; margin: 0 0 10px; color: var(--muted-3); font-size: 11px
 @media (hover: none), (pointer: coarse), (max-width: 760px) { .restart { min-height: 44px; } }
 @media (max-width: 760px) {
   .grid { grid-template-columns: 1fr; }
-  .buttons button { min-height: 44px; }
+  .buttons button, .actions button, .answering button, .field > input, .field > select { min-height: 44px; }
 }
 </style>

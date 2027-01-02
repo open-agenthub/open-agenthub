@@ -21,7 +21,10 @@ public record WireMessage(string Method, JsonElement Body);
 
 public class SessionLookup : DispatchProxy
 {
-    public string? Title = "Build <b>& fix</b>_*";
+    // Not for a chat: every path below must show the prepared title.
+    public const string Raw = "example-value-0123456789";
+    public static string Prepared(string text) => text.Replace(Raw, "[secret:TOKEN]");
+    public string? Title = "Build <b>& fix</b>_* " + Raw;
     public bool Running;
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
@@ -33,6 +36,7 @@ public class SessionLookup : DispatchProxy
             nameof(ISessionService.ListSessionsAsync) => Task.FromResult<IReadOnlyList<SessionInfo>>([info]),
             nameof(ISessionService.CreateSessionAsync) => Task.FromResult(info),
             nameof(ISessionService.TouchActivityAsync) => Task.CompletedTask,
+            nameof(ISessionService.OwnerMaskAsync) => Task.FromResult<Func<string, string>>(Prepared),
             _ => throw new NotSupportedException(method.Name)
         };
     }
@@ -87,7 +91,7 @@ public sealed class LocalPod : IAgentPodIdentityResolver
 public static class TelegramSessionScenario
 {
     public static readonly string[] Paths = ["question", "finished", "failed", "session-expired", "permission",
-        "expired", "decided", "callback", "callback-expired", "sessions", "use-hash", "use-bang-hash", "use-empty", "use-bang-empty", "use", "status", "new", "delivery-error", "indicator", "fallback", "forum", "new-fallback", "use-unknown", "use-ambiguous", "use-other", "long-title"];
+        "expired", "decided", "callback", "callback-expired", "sessions", "use-hash", "use-bang-hash", "use-empty", "use-bang-empty", "use", "status", "new", "delivery-error", "indicator", "account-exhausted", "fallback", "forum", "new-fallback", "use-unknown", "use-ambiguous", "use-other", "long-title"];
 
     public static async Task<List<WireMessage>> RunAsync(string path, string connectionString, bool verify = true)
     {
@@ -110,6 +114,13 @@ public static class TelegramSessionScenario
                         var frame = await socket.ReceiveAsync(buffer, stop.Token);
                         if (frame.MessageType == WebSocketMessageType.Close)
                         { await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", stop.Token); break; }
+                        using var json = JsonDocument.Parse(buffer.AsMemory(0, frame.Count));
+                        if (json.RootElement.GetProperty("type").GetString() == "subscribe")
+                        {
+                            var idle = """{"type":"agenthub","subtype":"activity","state":"idle","source":"hooks"}"""u8.ToArray();
+                            await socket.SendAsync(idle, WebSocketMessageType.Text, true, stop.Token);
+                            continue;
+                        }
                     }
                     socket.Dispose();
                     continue;
@@ -147,6 +158,7 @@ public static class TelegramSessionScenario
                 await bindings.UpsertAsync(new("telegram", "bbbb1234", "owner", "5", null, null, false));
                 await bindings.SetActiveAsync("telegram", "5", "bbbb1234");
             }
+            await new PostgresSessionStore(cfg).InitializeAsync(); // Its table is there in a hub, and filing a request reads it.
             var permissions = new PermissionStore(cfg); await permissions.InitializeAsync();
             var opts = new TelegramOptions { Enabled = true, BotToken = "stand-in" };
             using var factory = new LocalBotFactory(new Uri($"http://127.0.0.1:{port}/"));
@@ -163,10 +175,10 @@ public static class TelegramSessionScenario
                 await bindings.UpsertAsync(new("telegram", "ab121234", "previous-owner", "5", null, null, false));
             }
             var indicator = new WorkingIndicator(TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
-            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance);
+            var notifier = new TelegramNotifier(opts, tg, bindings, users, conversations, indicator, NullLogger<TelegramNotifier>.Instance, new ChatTitles(() => sessions));
             var store = DispatchProxy.Create<ISessionStore, StoredTitle>();
             ((StoredTitle)store).Lookup = lookup;
-            var editor = new TelegramPermissionNotifier(opts, tg, bindings, users, permissions, store);
+            var editor = new TelegramPermissionNotifier(opts, tg, bindings, users, permissions, store, new ChatTitles(() => sessions));
             var update = new TelegramUpdateService(opts, tg, bindings, new ChatLinkCodeStore(cfg), users,
                 permissions, sessions, conversations, new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance),
                 indicator, new AgentPodRequests(new HttpClient(), new LocalPod()), cfg, NullLogger<TelegramUpdateService>.Instance);
@@ -186,6 +198,16 @@ public static class TelegramSessionScenario
                 case "question": case "finished": case "failed": case "session-expired":
                     await notifier.NotifyAsync(new SessionRecord { Id = "ab121234", Owner = "owner", Title = lookup.Title!, CallbackToken = "unused" }, path,
                         path == "question" ? new string('z', 8100) : "complete"); break;
+                case "account-exhausted":
+                    // A switch that worked says nothing, and a session without a conversation gets none for this.
+                    var told = new SessionRecord { Id = "ab121234", Owner = "owner", Title = lookup.Title!, CallbackToken = "unused" };
+                    var silent = new SessionRecord { Id = "cc121234", Owner = "owner", Title = lookup.Title!, CallbackToken = "unused" };
+                    if (!await notifier.HasConversationAsync(told, default) || await notifier.HasConversationAsync(silent, default)) throw new Exception("Wrong conversation");
+                    await notifier.NotifyAsync(silent, path, "limit");
+                    await notifier.NotifyAsync(told, "account-switched", "moved");
+                    await notifier.NotifyAsync(told, path, "limit");
+                    if (wire.Count != 1 || !wire[0].Body.GetProperty("text").GetString()!.EndsWith("\n⚠️ limit")) throw new Exception("Expected one message");
+                    break;
                 case "permission": case "fallback": case "long-title":
                     await PermissionRelay.TryPostAsync([editor], req, default); break;
                 case "expired": await editor.MarkExpiredAsync(req); break;
@@ -218,17 +240,18 @@ public static class TelegramSessionScenario
                     (await bindings.GetActiveAsync("telegram", "5"))?.SessionId != "bbbb1234")
                     throw new Exception("Empty tag changed the active session");
                 if (wire.Count == 0) throw new Exception("No Bot API calls for " + path);
+                if (wire.Any(w => w.Body.GetRawText().Contains(SessionLookup.Raw))) throw new Exception("Unprepared title for " + path);
                 foreach (var item in wire.Where(w => w.Body.TryGetProperty("text", out _)))
                 {
                     var text = item.Body.GetProperty("text").GetString()!;
                     var expected = path switch
                     {
                         "fallback" => "#ab12",
-                        "long-title" => ChatFormatting.SessionLabel("ab121234", lookup.Title),
+                        "long-title" => ChatFormatting.SessionLabel("ab121234", ChatTitle.Prepared(lookup.Title)),
                         "use-empty" or "use-bang-empty" => "Usage: /use #ab12 or /use ab12.",
                         "use-unknown" or "use-other" => "No session matches that tag.",
                         "use-ambiguous" => "Ambiguous — be more specific.",
-                        _ => lookup.Title!
+                        _ => SessionLookup.Prepared(lookup.Title!)
                     };
                     if (!text.Contains(expected)) throw new Exception(path + " missing origin: " + text);
                     if (text.Length > 4096 || item.Body.TryGetProperty("parse_mode", out _)) throw new Exception("Unsafe wire formatting");

@@ -37,6 +37,19 @@ describe('WebhooksPane', () => {
     ])
   })
 
+  it('leaves the repository\'s agent settings out unless asked, and asks again for the next trigger', async () => {
+    mocks.api.createWebhookTrigger.mockResolvedValue({ trigger, secret: 's' })
+    const wrapper = mount(WebhooksPane)
+    await flushPromises()
+    for (const on of [false, true, false]) {
+      expect(wrapper.get('[data-repository-settings]').element.checked).toBe(false)
+      if (on) await wrapper.get('[data-repository-settings]').setValue(true)
+      await wrapper.get('input').setValue('review-bot')
+      await wrapper.get('[data-webhook-create]').trigger('click'); await flushPromises()
+      expect(mocks.api.createWebhookTrigger.mock.calls.at(-1)[0].repositorySettings).toBe(on)
+    }
+  })
+
   it('lists existing triggers with their delivery URL', async () => {
     mocks.api.listWebhookTriggers.mockResolvedValue([trigger])
     const wrapper = mount(WebhooksPane)

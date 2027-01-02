@@ -5,6 +5,12 @@ the numbers come from and how the hub decides whether a number is money. The dat
 owner-scoped: every query filters on the caller's owner, and the owner of a row comes from the
 sessions registry, never from the payload that delivered the numbers.
 
+A report carries totals or deltas without a reliable time for each charge. While the session still exists,
+late API costs count toward the current owner’s budget for the reporting month. Splitting them would require
+timestamps the reports do not supply. Reports lock the session before writing session usage and
+then monthly totals, matching the order in which handover moves them. For a deleted session,
+the retained usage row supplies the accounting owner.
+
 ## Who pays is decided by what the pod got, not by the reported cost
 
 Claude Code exports `claude_code.cost.usage` over OpenTelemetry. The hub used to treat that figure
@@ -89,7 +95,7 @@ with input 1000 (600 of it cached) and output 50 (20 of it reasoning):
 | Codex 0.160.0 | `$CODEX_HOME/sessions/**/rollout-*.jsonl`: one `token_usage_record` per response (`response_id`), `event_msg` `task_started` per turn | `input_tokens` **includes** cached, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens` incl. `reasoning_output_tokens` | yes | none | yes |
 | OpenCode 1.18.35 | `~/.opencode/opencode.db` (SQLite), `message.data` of assistant messages | `tokens.input` (uncached), `tokens.output` **excl.** `tokens.reasoning`, `tokens.cache.read/write` | user messages of top-level sessions | `cost` from its model price table | yes |
 | OpenClaw 2026.7.1-2 | `~/.openclaw/agents/*/sessions/<id>.jsonl`, `message.usage` of assistant entries | `input` (uncached), `output` incl. `reasoningTokens`, `cacheRead`, `cacheWrite` | user messages | `usage.cost.total` from its price table | yes |
-| Cursor (unpinned) | — | — | — | — | no |
+| Cursor | — | — | — | — | no |
 
 All three file readers produced the same totals from that run: 400 uncached input, 600 cache
 reads, 50 output (20 of it reasoning), 1 turn. The CLIs disagree on what "input" and "output"

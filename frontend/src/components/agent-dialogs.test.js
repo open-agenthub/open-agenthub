@@ -76,7 +76,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-policy="allowedCommands"]').setValue('git status')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Codex', authMode: 'ApiKey',
       policy: { allowedTools: ['Read', 'Edit'], allowedMcpTools: [], allowedCommands: ['git status'] }
     }))
@@ -93,7 +93,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-endpoint-model] [data-model-input]').setValue('qwen3-coder-30b')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Codex', authMode: 'CustomEndpoint',
       modelEndpointUrl: 'https://llm.example.com/v1', modelName: 'qwen3-coder-30b'
     }))
@@ -139,7 +139,7 @@ describe('agent-aware session dialogs', () => {
     expect(wrapper.find('[data-policy="allowedCommands"]').exists()).toBe(false)
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Cursor', authMode: 'ApiKey',
       policy: expect.objectContaining({ allowedCommands: [] })
     }))
@@ -174,7 +174,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-autonomous]').setValue(true)
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'OpenClaw', authMode: 'ApiKey', openClawApiKeySource: 'OpenAI'
     }))
   })
@@ -218,6 +218,122 @@ describe('agent-aware session dialogs', () => {
     }))
   })
 
+  it('sends the choice about the repository\'s agent settings only when it changed', async () => {
+    mocks.api.rememberRepositorySettings = vi.fn().mockResolvedValue()
+    const repos = [{ url: 'https://example.com/a.git' }]
+    for (const [stored, shown] of [[undefined, true], [false, false]]) {
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos, repositorySettings: stored }, projects: [] }, ...mountOptions })
+      const box = edit.get('[data-repository-settings]')
+      expect(box.element.checked).toBe(shown)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1]).not.toHaveProperty('repositorySettings')
+      await box.setValue(!shown)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(!shown)
+      expect(mocks.api.rememberRepositorySettings).toHaveBeenLastCalledWith([repos[0].url], !shown)
+      edit.unmount()
+    }
+  })
+
+  it('leaves the repository\'s agent settings out when an unlisted repository is added, and never switches them on', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, listed = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue'], template: '<div />' }
+    for (const [stored, added, choices, touch, expected] of [[true, other, {}, null, false], [true, listed, {}, null, true], [true, listed, { 'example.com/e': false }, null, false],
+      [false, listed, {}, null, false], [true, other, {}, true, true]]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue(choices), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [own], repositorySettings: stored }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      const box = edit.get('[data-repository-settings]')
+      if (touch !== null) await box.setValue(touch)
+      expect(box.element.checked, JSON.stringify([stored, added, choices, touch])).toBe(expected)
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      const sent = mocks.api.updateSession.mock.calls.at(-1)[1]
+      expect(sent.repositorySettings).toBe(expected === stored ? undefined : expected)
+      expect(mocks.api.rememberRepositorySettings).not.toHaveBeenCalled()
+      // Taking it away again gives the session's own value back.
+      if (touch === null) { edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own]); await flushPromises(); expect(box.element.checked).toBe(stored) }
+      edit.unmount()
+    }
+  })
+
+  it('says what the box shows for the first repository of a session, and remembers only a tick', async () => {
+    const first = { url: 'https://example.com/a.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const [mode, choices, tick, expected] of [['OffUnlessChosen', {}, true, true], ['OffUnlessChosen', { 'example.com/a': true }, null, true], ['OffUnlessChosen', {}, null, false], ['AsToday', {}, null, true], ['AsToday', {}, false, false]]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue(choices), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true, repositorySettings: mode })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [], repositorySettings: null }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [first]); await flushPromises()
+      if (tick !== null) await edit.get('[data-repository-settings]').setValue(tick)
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(expected)
+      mocks.api.updateSession.mockClear()
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(expected)
+      expect(mocks.api.rememberRepositorySettings.mock.calls).toEqual(tick === null ? [] : [[[first.url], expected]])
+      edit.unmount()
+    }
+    mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true })
+  })
+
+  it('takes back what it knew for an added repository when it cannot ask again', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, added = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const answer of [() => Promise.reject(new Error('offline')), () => new Promise(() => {}), () => Promise.resolve({ autoApprove: true, repositorySettings: 'OffUnlessChosen' })]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue({}), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true, repositorySettings: 'AsToday' })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [own] }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(true)
+      mocks.api.sessionDefaults.mockImplementation(answer)
+      mocks.api.updateSession.mockClear()
+      vi.useFakeTimers()
+      try { await edit.get('[data-submit]').trigger('click'); await vi.advanceTimersByTimeAsync(3100) } finally { vi.useRealTimers() }
+      await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(false)
+      edit.unmount()
+    }
+    mocks.api.sessionDefaults.mockReset().mockResolvedValue({ autoApprove: true })
+  })
+
+  it('follows the administrator for a repository that is added, and leaves the others alone', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, added = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const [repos, mode, expected] of [[[own, added], 'OffUnlessChosen', false], [[own, added], 'AsToday', undefined], [[own], 'OffUnlessChosen', undefined]]) {
+      Object.assign(mocks.api, { repositorySettings: vi.fn().mockResolvedValue({}), rememberRepositorySettings: vi.fn().mockResolvedValue() })
+      mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true, repositorySettings: mode })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, repos: [own] }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      edit.findComponent(RepoPicker).vm.$emit('update:modelValue', repos); await flushPromises()
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(expected !== false)
+      mocks.api.updateSession.mockClear()
+      await edit.get('[data-submit]').trigger('click'); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings).toBe(expected)
+      edit.unmount()
+    }
+    mocks.api.sessionDefaults.mockResolvedValue({ autoApprove: true })
+  })
+
+  it('never turns the repository box on after Save was clicked, and restarts nothing that was not offered', async () => {
+    const own = { url: 'https://example.com/a.git', providerId: 'p' }, other = { url: 'https://elsewhere.example.com/c/d.git' }, known = { url: 'https://example.com/e.git', providerId: 'p' }
+    const RepoPicker = { props: ['modelValue'], emits: ['update:modelValue', 'listed'], template: '<div />' }
+    for (const [added, choices, listed, shown, expected] of [[other, { 'elsewhere.example.com/c/d': true }, null, false, false], [other, {}, 'elsewhere.example.com/c/d', false, false],
+      [known, { 'example.com/e': false }, null, true, false]]) {
+      let answer
+      Object.assign(mocks.api, { repositorySettings: vi.fn(() => new Promise(resolve => { answer = resolve })), rememberRepositorySettings: vi.fn().mockResolvedValue(), applySessionResources: vi.fn() })
+      const edit = mount(EditSessionDialog, { props: { session: { ...baseSession, phase: 'Running', repos: [own], repositorySettings: true }, projects: [] }, ...mountOptions, global: { ...mountOptions.global, stubs: { ...mountOptions.global?.stubs, RepoPicker } } })
+      const picker = edit.findComponent(RepoPicker)
+      picker.vm.$emit('update:modelValue', [own, added]); await flushPromises()
+      expect(edit.get('[data-repository-settings]').element.checked).toBe(shown)
+      await edit.find('[data-resources-restart] input').exists() && await edit.get('[data-resources-restart] input').setValue(false)
+      mocks.api.updateSession.mockClear()
+      await edit.get('[data-submit]').trigger('click')
+      if (listed) picker.vm.$emit('listed', listed)
+      answer(choices); await flushPromises()
+      expect(mocks.api.updateSession.mock.calls.at(-1)[1].repositorySettings, JSON.stringify(choices) + listed).toBe(expected)
+      expect(mocks.api.applySessionResources).not.toHaveBeenCalled()
+      edit.unmount()
+    }
+  })
+
   it('hides shell command prefixes when editing or duplicating a Cursor session', async () => {
     const cursorSession = {
       ...baseSession,
@@ -246,7 +362,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-policy="allowedCommands"]').setValue('git status')
     await wrapper.get('[data-submit]').trigger('click')
 
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       agent: 'Claude',
       policy: expect.objectContaining({
         allowedMcpTools: ['mcp__docs__search', 'mcp__git__*'],
@@ -439,7 +555,7 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-system-prompt]').setValue('  You review, you do not commit.  ')
     expect(wrapper.get('[data-system-prompt-count]').text()).toMatch(/^177 \/ 20[,.  ]?000 with the rules/)
     await wrapper.get('[data-submit]').trigger('click')
-    expect(mocks.api.createSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mocks.api.createSession.mock.lastCall[0]).toEqual(expect.objectContaining({
       systemPrompt: expect.stringMatching(/^You review, you do not commit\.\n\nBefore you /)
     }))
   })
@@ -507,6 +623,45 @@ describe('agent-aware session dialogs', () => {
     await wrapper.get('[data-submit]').trigger('click')
     // The backend rejects the field for scheduled sessions; sending it would turn a rename into a 400.
     expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('systemPrompt')
+  })
+
+  it('leaves untouched upload sites alone and warns before switching them off', async () => {
+    const session = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Report',
+      scheduledBrowser: true, routineUploadSites: ['https://example.com'] }
+    const wrapper = mount(EditSessionDialog, { props: { session, projects: [] }, ...mountOptions })
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[0][1]).not.toHaveProperty('routineUploadSites')
+    await wrapper.get('[data-routine-upload-sites]').setValue('')
+    await wrapper.get('[data-submit]').trigger('click')
+    expect(mocks.api.updateSession.mock.calls[1][1].routineUploadSites).toEqual([])
+    await wrapper.get('[data-routine-browser-switch]').setValue(false)
+    expect(wrapper.text()).toContain('clears all allowed upload websites')
+    expect(wrapper.find('[data-routine-upload-sites]').exists()).toBe(false)
+  })
+
+  it.each(['keep', 'take', 'off'])('keeps the edited websites through a conflict and lets the owner choose %s', async choice => {
+    const session = { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', prompt: 'Report',
+      scheduledBrowser: true, routineUploadSites: ['https://example.com'] }
+    const wrapper = mount(EditSessionDialog, { props: { session, projects: [] }, ...mountOptions })
+    const edited = ['https://example.com', 'https://other.example.com']
+    const saved = ['https://reports.example.com']
+    await wrapper.get('[data-routine-upload-sites]').setValue(edited.join('\n'))
+    await wrapper.setProps({ session: { ...session, routineUploadSites: saved } })
+    mocks.api.updateSession.mockRejectedValueOnce({ status: 409, code: 'upload_sites_changed', body: { sites: saved } })
+    await wrapper.get('[data-submit]').trigger('click')
+    await flushPromises()
+    expect(mocks.api.updateSession.mock.calls[0][1].expectedRoutineUploadSites).toEqual(session.routineUploadSites)
+    expect(wrapper.get('[data-sites-conflict]').text()).toContain(saved[0])
+    expect(wrapper.get('[data-routine-upload-sites]').element.value).toBe(edited.join('\n'))
+    expect(wrapper.get('[data-submit]').element.disabled).toBe(true)
+    if (choice === 'off') await wrapper.get('[data-routine-browser-switch]').setValue(false)
+    else await wrapper.get('[data-sites-' + choice + ']').trigger('click')
+    expect(wrapper.find('[data-sites-conflict]').exists()).toBe(false)
+    await wrapper.get('[data-submit]').trigger('click')
+    const patch = mocks.api.updateSession.mock.calls[1][1]
+    if (choice === 'keep') expect(patch).toMatchObject({ expectedRoutineUploadSites: saved, routineUploadSites: edited })
+    else expect(patch).not.toHaveProperty('routineUploadSites')
+    if (choice === 'off') expect(patch.scheduledBrowser).toBe(false)
   })
 
   it('switches the browser of a routine and sends that only when changed', async () => {

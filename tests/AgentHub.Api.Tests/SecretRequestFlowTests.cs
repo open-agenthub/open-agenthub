@@ -131,6 +131,24 @@ public class SecretRequestFlowTests
     }
 
     [Fact]
+    public async Task ASecretWhoseNameIsReservedNow_AnswersNoRequest()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("sec1", "NODE_SAMPLE", "env", null, DateTime.UtcNow, Notice: "Rename it."));
+        world.Sessions.Held.Add("sec1");
+
+        // The agent still sees it, without the promise that a restart brings it.
+        var listed = Assert.Single(Body(await world.Agent().Secrets("s1", CancellationToken.None)).GetProperty("secrets").EnumerateArray());
+        Assert.Equal("Rename it.", listed.GetProperty("notice").GetString());
+        Assert.False(listed.GetProperty("restartRequired").GetBoolean());
+
+        // As a file the name is allowed, so the owner is asked.
+        var answer = Body(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody("node_sample", "file", null), CancellationToken.None));
+        Assert.Equal("pending", answer.GetProperty("status").GetString());
+        Assert.Single(world.Notifier.Events);
+    }
+
+    [Fact]
     public async Task AskingAgain_WaitsOnTheOpenRequest_AndTheNumberOfOpenOnesIsBounded()
     {
         var world = new World();
@@ -366,6 +384,73 @@ public class SecretRequestFlowTests
         }
     }
 
+    private const string Website = "https://signin.example";
+    private static async Task<JsonElement> AskForAsync(World world, string? site, string name = "shop-login") =>
+        Body(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody(name, "browser", null, site), default));
+
+    [Fact]
+    public async Task ARequestForTheBrowser_NamesTheExactWebsite()
+    {
+        var world = new World();
+        foreach (var site in new[] { null, "", "http://signin.example", "*.example", "https://bank.example@other.example" })
+            Assert.IsType<BadRequestObjectResult>(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody("shop-login", "browser", null, site), default));
+        Assert.Empty(world.Notifier.Events);
+
+        // A look-alike is shown as what it is, in the chat and in the web app.
+        var id = (await AskForAsync(world, "https://ex\u0430mple.com/login?x=1")).GetProperty("id").GetString()!;
+        Assert.Contains("shop-login (to sign in to https://xn--exmple-4nf.com)", Assert.Single(world.Notifier.Events).Message);
+        Assert.Equal("https://xn--exmple-4nf.com", Assert.Single(await world.OwnerApi().List("s1", default)).Site);
+        Assert.Equal(id, (await AskForAsync(world, "https://xn--exmple-4nf.com")).GetProperty("id").GetString());
+        // Another website is another question.
+        Assert.NotEqual(id, (await AskForAsync(world, Website)).GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task ASecretTheSessionHas_AnswersOnlyForItsOwnWebsites()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("env", "shop-login", "file", null, DateTime.UtcNow));
+        world.Sessions.Stored.Add(new("web", "shop-login", "browser", null, DateTime.UtcNow, [Website]));
+        world.Sessions.Held.AddRange(["env", "web"]);
+
+        Assert.Equal("browser", (await AskForAsync(world, Website)).GetProperty("delivery").GetString());
+        var id = (await AskForAsync(world, "https://other.example")).GetProperty("id").GetString()!;
+
+        // The stored secret as it is does not allow the site, and it is not added silently.
+        Assert.IsType<BadRequestObjectResult>((await world.OwnerApi().Provide(id, new ProvideSecretRequestBody("web"), default)).Result);
+        Assert.Empty(world.Sessions.Calls);
+        var widened = new UpsertSessionSecretRequest("shop-login", "browser", null, null, "web", [Website, "https://other.example"]);
+        Assert.IsType<OkObjectResult>((await world.OwnerApi().Provide(id, new ProvideSecretRequestBody("web", widened), default)).Result);
+        Assert.Equal([Website, "https://other.example"], world.Sessions.Stored.Single(s => s.Id == "web").Sites);
+    }
+
+    [Fact]
+    public async Task ACollaborator_ConfirmsOnlyTheAskedWebsite_ForTheValueTheyEnter()
+    {
+        var world = new World();
+        world.Sessions.Stored.Add(new("web", "other", "browser", null, DateTime.UtcNow, [Website]));
+        var id = (await AskForAsync(world, "https://other.example")).GetProperty("id").GetString()!;
+        UpsertSessionSecretRequest Entered(string? secretId = null) =>
+            new("renamed", "env", "synthetic value 1", null, secretId, ["https://elsewhere.example"], true);
+
+        Assert.Equal(403, Assert.IsType<ObjectResult>((await world.OwnerApi("bob").Provide(id, new(null, Entered("web")), default)).Result).StatusCode);
+        Assert.IsType<OkObjectResult>((await world.OwnerApi("bob").Provide(id, new(null, Entered()), default)).Result);
+
+        var stored = Assert.Single(world.Sessions.Stored, s => s.Id != "web");
+        Assert.Equal(("shop-login", "browser", false), (stored.Name, stored.Delivery, stored.AnyField));
+        Assert.Equal(["https://other.example"], stored.Sites);
+        Assert.Equal([Website], world.Sessions.Stored.Single(s => s.Id == "web").Sites);
+    }
+
+    // The person may prefer a variable or a file after all.
+    [Fact]
+    public async Task TheOwner_CanAnswerARequestForTheBrowser_WithAnotherDelivery()
+    {
+        var world = new World();
+        var id = (await AskForAsync(world, Website)).GetProperty("id").GetString()!;
+        Assert.IsType<OkObjectResult>((await world.OwnerApi().Provide(id, Typed("synthetic value 1"), default)).Result);
+    }
+
     [Fact]
     public async Task ACollaborator_CannotUseOrReplaceASecretTheOwnerStored()
     {
@@ -595,6 +680,39 @@ public class SecretRequestFlowTests
         Assert.Throws<ArgumentException>(() => SessionSecretStore.Upsert(data, new("EXTRA", "env", "test", null), DateTime.UtcNow));
     }
 
+    [Fact]
+    public async Task ThePurposeIsPreparedOnce_BeforeItIsStoredSentOrCut()
+    {
+        const string value = "example-value-0123456789";
+        var world = new World { Sessions = { Value = value } };
+        var id = await AskAsync(world, purpose: new string('p', 190) + value + " tail");
+        var stored = (await world.Requests.GetAsync(id))!;
+        Assert.Contains("p[secret:T", stored.Purpose);
+        Assert.Contains("p[secret:T", Assert.Single(world.Notifier.Events).Message);
+        Assert.DoesNotContain("example-value", stored.Purpose + world.Notifier.Events[0].Message);
+
+        world.Sessions.CopiesUnreadable = true;
+        var refused = Assert.IsType<ObjectResult>(await world.Agent().CreateSecretRequest("s1", new SecretRequestBody("OTHER", "env", "why"), CancellationToken.None));
+        Assert.Equal(503, refused.StatusCode);
+        Assert.Single(await world.Requests.ListBySessionAsync("s1"));
+        Assert.Single(world.Notifier.Events);
+        // Nothing to prepare.
+        await AskAsync(world, "THIRD", purpose: null);
+    }
+
+    [PostgreSqlFact]
+    public async Task APurposeOfAnOlderVersion_IsLeftOut()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        var store = new PostgresSecretRequestStore(db.Configuration);
+        await store.InitializeAsync();
+        await store.CreateAsync(new SecretRequest { Id = "new", SessionId = "s1", Owner = Owner, Name = "A", Delivery = "env", Purpose = "why" });
+        await db.ExecuteAsync("INSERT INTO secret_requests (id, session_id, owner, name, delivery, purpose, status, created_at) VALUES ('old', 's1', 'alice', 'B', 'env', 'raw', 'pending', now())");
+        Assert.Equal("why", (await store.GetAsync("new"))!.Purpose);
+        Assert.Null((await store.GetAsync("old"))!.Purpose);
+        Assert.DoesNotContain(await store.ListPendingAsync(Owner, "s1"), r => r.Purpose == "raw");
+    }
+
     [PostgreSqlFact]
     public async Task ALinkAloneGivesNoNamedHistoryOrRefusal()
     {
@@ -703,6 +821,16 @@ public class SecretRequestFlowTests
         public List<string> Deleted { get; } = [];
         public List<string> Owners { get; } = [];
         public Func<CancellationToken, Task>? OnGrant { get; set; }
+        /// <summary>A value the session holds, and whether its copies can be read.</summary>
+        public string? Value { get; set; }
+        public bool CopiesUnreadable { get; set; }
+        public int Looks { get; private set; }
+        public Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) =>
+            CopiesUnreadable ? Task.FromException<Func<string, string>>(new HttpRequestException("no cluster"))
+            : Task.FromResult<Func<string, string>>(text => Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));
+        public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+            Looks++ < 0 || CopiesUnreadable ? Task.FromException<string>(new HttpRequestException("no cluster"))
+            : Task.FromResult(Value is null ? text : text.Replace(Value, "[secret:TOKEN]"));
 
         public Dictionary<string, byte[]>? SecretData { get; set; }
         public Task<SessionSecretInfo> UpsertSessionSecretAsync(string owner, UpsertSessionSecretRequest request, CancellationToken ct = default)
@@ -710,7 +838,8 @@ public class SecretRequestFlowTests
             if (SecretData is not null) SessionSecretStore.Upsert(SecretData, request, DateTime.UtcNow);
             Calls.Add(request.Id is null ? "store" : $"update {request.Id}");
             Owners.Add(owner);
-            var info = new SessionSecretInfo(request.Id ?? request.NewId ?? $"new{Stored.Count}", request.Name!, request.Delivery ?? "env", request.Description, DateTime.UtcNow);
+            var info = new SessionSecretInfo(request.Id ?? request.NewId ?? $"new{Stored.Count}", request.Name!, request.Delivery ?? "env", request.Description, DateTime.UtcNow,
+                request.Sites, request.AnyField == true);
             Stored.RemoveAll(s => s.Id == info.Id);
             Stored.Add(info);
             return Task.FromResult(info);

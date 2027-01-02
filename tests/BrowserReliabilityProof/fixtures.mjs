@@ -1,6 +1,7 @@
 // Fixture pages and a stand-in for the backend's /internal/sessions/{id}/browser route, shared
 // by the proof scripts. The stand-in answers browser_start with whatever CDP endpoint the
 // script points it at, so a script can move the "pod" to a new address mid-run.
+import { viewerToken } from '../../browser-runtime/supervisor.mjs';
 import http from 'node:http';
 
 const pages = {
@@ -30,8 +31,19 @@ const pages = {
 export function startFixtures(port = 0) {
   let cdpEndpoint = '';
   const calls = [];
+  let pageCalls = 0;
   const server = http.createServer(async (request, response) => {
     const url = new URL(request.url, 'http://x');
+    if (process.env.PROOF_PORT && ['/internal/sessions/s1/browser/page', '/internal/sessions/s1/browser/dialog'].includes(url.pathname)) {
+      if (process.env.PROOF_ALTERNATE && url.pathname.endsWith('/page') && ++pageCalls % 2 === 0)
+        return response.writeHead(404).end();
+      const result = await fetch('http://127.0.0.1:' + process.env.PROOF_PORT + url.pathname.slice(url.pathname.lastIndexOf('/')), {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Browser-Viewer': viewerToken('fixture'), 'X-Browser-Lease': 'proof' },
+        body: request, duplex: 'half'
+      });
+      response.writeHead(result.status);
+      return response.end(await result.text());
+    }
     if (url.pathname === '/internal/sessions/s1/browser') {
       calls.push(request.method);
       if (request.method === 'DELETE') { response.writeHead(204); return response.end(); }

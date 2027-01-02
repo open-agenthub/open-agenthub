@@ -21,6 +21,43 @@ vi.mock('../api.js', () => ({
 }))
 
 describe('FilesPane', () => {
+  it('says when each file was saved, exactly for a screen reader and above the open file', () => {
+    const files = [{ id: 'b', name: 'report.pdf', size: 12, state: 'Ready', savedAt: '2026-12-31T10:20:30Z' },
+      { id: 'a', name: 'report.pdf', size: 12, state: 'Ready', savedAt: '2026-12-31T10:20:05Z' }, { id: 'old', name: 'from an older hub', size: 1, state: 'Ready' }]
+    const wrapper = mount(FilesPane, { props: { sessionId: 's1', files, selectedId: 'b' }, global: { stubs: { FilePreview: true } } })
+    const exact = iso => new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })
+    const time = wrapper.get('[data-file="b"] time')
+    expect(time.attributes('datetime')).toBe(files[0].savedAt)
+    expect(time.attributes('title')).toBe(`Saved ${exact(files[0].savedAt)}`)
+    // Read once, and not together with the two visible forms.
+    expect(time.findAll('span').filter(part => !part.attributes('aria-hidden')).map(part => part.text())).toEqual([`Saved ${exact(files[0].savedAt)}`])
+    expect(wrapper.get('[data-file="a"] time').text()).not.toBe(time.text())
+    expect(wrapper.get('[data-files-saved]').text()).toBe(`Saved ${exact(files[0].savedAt)}`)
+    expect(wrapper.find('[data-file="old"] time').exists()).toBe(false)
+  })
+
+  it('leads to the skills of the session in one line, but not from a share link', async () => {
+    mocks.api.browseSkills = vi.fn().mockResolvedValue({ items: [], session: { id: 's1', title: 't', usable: 12, saved: 1 } })
+    const openSkills = vi.fn()
+    const pane = props => mount(FilesPane, { props: { sessionId: 's1', files: [], ...props }, global: { provide: { openSkills }, stubs: { FilePreview: true } } })
+    const wrapper = pane()
+    await flushPromises()
+    expect(wrapper.get('[data-session-skills]').text()).toContain('12 skills, 1 saved here')
+    await wrapper.get('[data-session-skills]').trigger('click')
+    expect(openSkills).toHaveBeenCalledWith('s1')
+
+    mocks.api.browseSkills.mockClear()
+    const shared = pane({ sharedToken: 'token' })
+    await flushPromises()
+    expect(mocks.api.browseSkills).not.toHaveBeenCalled()
+    expect(shared.find('[data-session-skills]').exists()).toBe(false)
+
+    mocks.api.browseSkills.mockRejectedValue(new Error('older hub'))
+    const old = pane()
+    await flushPromises()
+    expect(old.find('[data-session-skills]').exists()).toBe(false)
+  })
+
   it('selects files and offers the shared dismiss', async () => {
     const wrapper = mount(FilesPane, { props: {
       sessionId: 's1',
@@ -399,5 +436,80 @@ describe('FilesPane', () => {
       await flushPromises()
       expect(wrapper.emitted('deleted')).toEqual([['img']])
     })
+  })
+})
+
+describe('Selecting files for deletion', () => {
+  function pane(props = {}) {
+    const files = ['a', 'b', 'c'].map(id => ({ id, name: id + '.txt', state: 'Ready', size: 12 }))
+    files[0].previewFileId = 'c'
+    return mount(FilesPane, { props: { sessionId: 's1', files, canWrite: true, ...props },
+      global: { stubs: { FilePreview: true } } })
+  }
+
+  it('shows the configured limit from 80 percent without adding write rights', async () => {
+    const w = pane({ canWrite: false, usage: { count: 7, limit: 10 } })
+    expect(w.get('[data-files-count]').text()).toBe('3 files')
+    await w.setProps({ usage: { count: 8, limit: 10 } })
+    expect(w.get('[data-files-count]').text()).toBe('8 of 10 files')
+    expect(w.find('[data-select-files]').exists()).toBe(false)
+    await w.setProps({ canWrite: true, sharedToken: 'link' })
+    expect(w.find('[data-select-files]').exists()).toBe(false)
+    w.unmount()
+  })
+
+  it('toggles only deletable search matches and preserves hidden selections', async () => {
+    const w = pane()
+    await w.get('[data-select-files]').trigger('click')
+    const toggle = w.get('[data-select-shown]')
+    await toggle.trigger('click')
+    expect(w.get('[data-delete-selected]').text()).toContain('(2)')
+    expect(w.get('[data-file=c]').attributes('aria-pressed')).toBe('false')
+    await w.get('[data-files-search]').setValue('b.')
+    expect(toggle.text()).toBe('Clear shown')
+    await toggle.trigger('click')
+    expect(w.get('[data-delete-selected]').text()).toContain('(1)')
+    await w.get('[data-files-search]').setValue('c.')
+    expect(toggle.element.disabled).toBe(true)
+    await w.get('[data-delete-selected]').trigger('click')
+    expect(w.get('.batch-review').text()).toContain('a.txt')
+    expect(w.get('.batch-review').text()).not.toContain('b.txt')
+    w.unmount()
+  })
+
+  async function review(w) {
+    await w.get('[data-select-files]').trigger('click')
+    expect(w.get('[data-file=c]').element.disabled).toBe(true)
+    for (const id of ['a', 'b']) await w.get('[data-file=' + id + ']').trigger('click')
+    await w.get('[data-files-search]').setValue('b')
+    await w.get('[data-delete-selected]').trigger('click')
+    expect(w.get('.batch-review').text()).toContain('a.txt')
+  }
+
+  it('requires confirmation even for filtered files and keeps only failed files selected', async () => {
+    const remove = mocks.api.deleteSessionFile.mockReset().mockRejectedValueOnce({ status: 404 }).mockRejectedValueOnce({ status: 503 })
+    const w = pane()
+    await review(w)
+    expect(remove).not.toHaveBeenCalled()
+    await w.get('[data-confirm-selected]').trigger('click')
+    await flushPromises()
+    expect(w.emitted('deleted')).toEqual([[['a']]])
+    expect(w.get('[data-delete-selected]').text()).toContain('(1)')
+    expect(w.get('[data-file=b]').attributes('aria-pressed')).toBe('true')
+    w.unmount()
+  })
+
+  it('stops issuing requests when the session changes', async () => {
+    let finish
+    const remove = mocks.api.deleteSessionFile.mockReset().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const w = pane()
+    await review(w)
+    await w.get('[data-confirm-selected]').trigger('click')
+    await w.setProps({ sessionId: 's2' })
+    finish()
+    await flushPromises()
+    expect(remove).toHaveBeenCalledTimes(1)
+    expect(w.emitted('deleted')).toBeUndefined()
+    w.unmount()
   })
 })

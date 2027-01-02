@@ -59,7 +59,29 @@ Both paths end at one endpoint, `POST /internal/sessions/{id}/account-exhausted
 session's callback token like every other pod callback. The hub marks the session's account —
 `credential_id` when pinned, else `resolved_credential_id` — exhausted until `resetsAt`, or for
 `AgentHub:AccountExhaustedDefaultSeconds` (an hour) when the report carries no reset time, and
-raises the notifier event `account-exhausted` so Slack, Telegram and n8n see it.
+then moves the session if it can. If the session stays on the account, the webhook gets
+`account-exhausted`, for every report.
+
+### What a chat says
+
+Telegram, Slack and Signal post what needs a person: a limit at which the session stays on its
+account, a Claude sign-in or setup token that is refused, a setup token that ends within seven days
+(`AccountEvents`).
+
+- **One message per event**, not per session. Every session on an account reports the same limit,
+  and again after a restart. The account remembers that its limit was told (`limitTold`) until the
+  limit has ended.
+- **Only in a conversation that exists.** The session that reported it comes first, then the others
+  on the account. Without any, nothing is posted, and it is not made up for later; the web app shows
+  the state.
+- **Only to the owner of the account.** A person who was given access to a session gets nothing, and
+  Slack's common fallback channel is left out because others read it. A Slack channel that the owner
+  chose for their messages is used.
+- **Not for a switch that worked**: nobody has to do anything. The webhook gets `account-switched`.
+
+Posting in the conversation of every session was rejected: ten sessions on one plan would give ten
+messages about one limit. Sending it like a question was rejected too: that opens conversations and
+takes over the chat's plain replies.
 
 ### Claude: the mod reports what the CLI knows
 
@@ -108,9 +130,9 @@ holds them; `…` marks text that varies (a plan name, a time):
 |---|---|---|---|
 | Codex | `@openai/codex@0.160.0` (the pinned version; strings read from the `win32-x64` binary in that package) | `You've hit your usage limit.` / `You've hit your usage limit for …`; `Usage limit reached` (TUI headline) and `You've reached your usage limit.`; `exec --json` error codes `usage_limit_reached`, `rate_limit_reached`, `workspace_owner_usage_limit_reached`, `workspace_member_usage_limit_reached`, `quota_exceeded` | `Try again at …` in the TUI text; `resets_at` / `reset_at` / `reset_after_seconds` in the JSON error body |
 | OpenClaw | `openclaw@2026.7.1-2` (the pinned version; strings in `dist/*.js`) | `Your Codex usage limit is reached.`, `… Codex usage limit is reached`, `… check your account for subscription or usage limits, then try again.`, `API rate limit reached. Please try again later.`, `The model provider returned HTTP 429 before replying.` | none printed; default |
-| OpenCode | `opencode-ai@1.18.35` (the pinned version; strings read from the `linux-x64` binary, and the Go and free-tier notices reproduced with the real CLI against a mock model answering 429 `GoUsageLimitError` / `FreeUsageLimitError`) | `… usage limit reached. It will reset in …. To continue using this model now, enable usage from your available balance` (OpenCode Go); `Free usage exceeded, subscribe to Go` (Zen free tier); `Quota exceeded. Check your plan and billing details.` (OpenAI `insufficient_quota`; read, not reproduced) | `It will reset in 2 hours 15 minutes` — a duration, read relative to now |
-| Claude (fallback only, when no mod heartbeat is alive) | `@anthropic-ai/claude-code@2.1.285` (the locally installed binary; the runtime pins 2.1.287, whose string table was not read) | `You've hit your limit`, `You've hit your usage limit`, `Usage limit reached`, `You're out of extra usage`; `-p` result lines with `subtype: "error_during_execution"` whose text matches those | `resets at …` / `resets in …` / `resets …` as the CLI formats them |
-| Cursor | **unverified** — the CLI is unpinned (`docs/agent-runtime-updates.md`); the `2026.10.01` package served by `cursor.com/install` was unpacked and its JavaScript contains no usage-limit sentence of its own, only `budget_exceeded` for a run's dollar budget, so the limit text seen in a terminal comes from the API response the CLI prints verbatim | conservative: `usage limit`, `hit your … limit`, `budget_exceeded` | none |
+| OpenCode | `opencode-ai@1.18.35` (strings read from the `linux-x64` binary, and the Go and free-tier notices reproduced with the real CLI against a mock model answering 429 `GoUsageLimitError` / `FreeUsageLimitError`) | `… usage limit reached. It will reset in …. To continue using this model now, enable usage from your available balance` (OpenCode Go); `Free usage exceeded, subscribe to Go` (Zen free tier); `Quota exceeded. Check your plan and billing details.` (OpenAI `insufficient_quota`; read, not reproduced) | `It will reset in 2 hours 15 minutes` — a duration, read relative to now |
+| Claude (fallback only, when no mod heartbeat is alive) | `@anthropic-ai/claude-code@2.1.285` (the locally installed binary; the runtime pins 2.1.287, whose string table was not read) | `You've hit your limit`, `You've hit your usage limit`, `Usage limit reached`, `You're out of extra usage`; reproduced with 2.1.358 against a local stand-in: `You've hit your 5-hour limit`, `… weekly limit`, `… Opus limit`; `-p` result lines with `subtype: "error_during_execution"` whose text matches those | `resets at …` / `resets in …` / `resets …` as the CLI formats them |
+| Cursor | **unverified** — the `2026.10.01` package was unpacked and its JavaScript contains no usage-limit sentence of its own, only `budget_exceeded` for a run's dollar budget, so the limit text seen in a terminal comes from the API response the CLI prints verbatim | conservative: `usage limit`, `hit your … limit`, `budget_exceeded` | none |
 
 None of the Claude strings is in a test as a Claude *expectation*: the Claude runtime reports
 through the mod, and the fallback exists for a CLI started without one (a custom image, a

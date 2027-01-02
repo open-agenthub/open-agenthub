@@ -1,22 +1,23 @@
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace AgentHub.Api.Chat.Signal;
 
 /// <summary>Thin client for the signal-cli-rest-api service (bbernhard, json-rpc mode).
 /// Outbound sends go over REST; the receive WebSocket is owned by the background service —
 /// this client only derives the URI. SECURITY: recipient phone numbers are PII — never log
-/// them; error bodies are redacted before logging.</summary>
-public sealed partial class SignalClient
+/// them. Send errors use only known reason codes.</summary>
+public sealed class SignalClient
 {
-    /// <summary>Anything that looks like an E.164 number inside an error body.</summary>
-    [GeneratedRegex(@"\+\d{6,15}")]
-    private static partial Regex PhoneNumbers();
-
     /// <summary>Signal handles long messages fine; this just guards against absurd payloads.</summary>
     private const int MaxMessageLength = 60000;
+
+    private const string HttpClientName = "signal";
+
+    /// <summary>The client's own HTTP client. The sender's number is part of a request path. <see cref="Services.OutgoingRequestLog"/>,
+    /// the log of every client, leaves the path out.</summary>
+    public static void AddHttpClient(IServiceCollection services) => services.AddHttpClient(HttpClientName);
 
     private readonly IHttpClientFactory _http;
     private readonly SignalOptions _opts;
@@ -27,79 +28,91 @@ public sealed partial class SignalClient
 
     /// <summary>Sends a plain-text message and returns Signal's sent timestamp (the message's
     /// identifier, e.g. for later quotes/reactions/deletes) as an invariant string, or null on failure.</summary>
-    public async Task<string?> SendAsync(string recipient, string text, CancellationToken ct)
+    public async Task<string?> SendAsync(string recipient, string text, CancellationToken ct) =>
+        (await DeliverAsync(recipient, text, ct)).Timestamp;
+
+    public readonly record struct Delivery(string? Timestamp, string? Failure = null);
+
+    /// <summary>Only a definite network failure of this private recipient permits a second attempt.
+    /// The caller must still have permission to send at that point.</summary>
+    public async Task<Delivery> DeliverAsync(string recipient, string text, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        if (text.Length > MaxMessageLength)
-        {
-            _log.LogWarning("Signal send text of {Length} chars exceeds the {Max} limit — truncating", text.Length, MaxMessageLength);
-            text = text[..MaxMessageLength];
-        }
-
-        var body = new Dictionary<string, object?>
-        {
-            ["message"] = text,
-            ["number"] = _opts.Number,
-            ["recipients"] = new[] { recipient },
-            ["text_mode"] = "normal"
-        };
-
+        if (text.Length > MaxMessageLength) text = text[..MaxMessageLength];
+        var body = new { message = text, number = _opts.Number, recipients = new[] { recipient }, text_mode = "normal" };
         try
         {
-            var c = _http.CreateClient();
-            using var resp = await c.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}/v2/send", body, ct);
-            var content = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode)
+            using var client = _http.CreateClient(HttpClientName);
+            for (var attempt = 0; ; attempt++)
             {
-                // Error details help operators, but redact phone numbers (PII) and keep it short.
-                var snippet = PhoneNumbers().Replace(content.Length > 200 ? content[..200] : content, "+***");
-                _log.LogWarning("Signal send failed: {Status} {Body}", (int)resp.StatusCode, snippet);
-                return null;
+                using var resp = await client.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}/v2/send", body, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    _log.LogWarning("Signal send returned HTTP {Status}", (int)resp.StatusCode);
+                    return default;
+                }
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                var delivery = ReadDelivery(doc.RootElement, recipient);
+                if (delivery.Timestamp is not null) return delivery;
+                _log.LogWarning("Signal send did not confirm delivery: {Reason}", delivery.Failure ?? "unconfirmed");
+                if (delivery.Failure != "NETWORK_FAILURE" || attempt != 0 || current is null) return delivery;
+                await Task.Delay(350, ct);
+                if (!await current()) return delivery;
             }
-
-            using var doc = JsonDocument.Parse(content);
-            return doc.RootElement.TryGetProperty("timestamp", out var ts) && ts.TryGetInt64(out var timestamp)
-                ? timestamp.ToString(CultureInfo.InvariantCulture) : null;
         }
         catch (Exception ex)
         {
-            _log.LogWarning(ex, "Signal send error");
-            return null;
+            // Even a timeout can follow a successful send. Repeating it could deliver twice.
+            _log.LogWarning("Signal send not confirmed ({Error})", ex.GetType().Name);
+            return default;
         }
     }
 
-    /// <summary>Remote-deletes one of OUR OWN sent messages (identified by its sent timestamp).
-    /// signal-cli-rest-api ≥0.70 exposes this via POST /v2/send with remote_delete_timestamp, but the
-    /// endpoint shape varies by version — operators can verify theirs at {ApiUrl}/v1/docs (swagger).
-    /// Returns false when unsupported or failing; the caller treats false as "leave the message".
-    /// VERSION DRIFT: success is judged purely on a 2xx status — older versions may answer 2xx while
-    /// ignoring the unknown remote_delete_timestamp field (a regular send does not happen because no
-    /// message/text is present, so the worst case is that the delete silently does not occur).</summary>
+    private static Delivery ReadDelivery(JsonElement answer, string recipient)
+    {
+        // Up to 0.100 the answer was an object. Newer services keep the timestamp even on failure.
+        if (answer.ValueKind == JsonValueKind.Array && answer.GetArrayLength() == 1) answer = answer[0];
+        if (answer.ValueKind != JsonValueKind.Object) return default;
+        if (answer.TryGetProperty("errors", out var errors) && errors.ValueKind != JsonValueKind.Null)
+        {
+            if (errors.ValueKind != JsonValueKind.Object || !errors.TryGetProperty("recipients", out var failures)
+                || failures.ValueKind != JsonValueKind.Array) return default;
+            if (failures.GetArrayLength() != 0)
+            {
+                if (failures.GetArrayLength() != 1 || failures[0].ValueKind != JsonValueKind.Object) return default;
+                var entry = failures[0];
+                if (!entry.TryGetProperty("reason", out var reason) || reason.ValueKind != JsonValueKind.String) return default;
+                var code = reason.GetString();
+                if (code == "NETWORK_FAILURE" && (!recipient.StartsWith('+') ||
+                    !entry.TryGetProperty("number", out var number) || !number.ValueEquals(recipient))) return new(null, "other");
+                return new(null, code is "NETWORK_FAILURE" or "UNREGISTERED_FAILURE" or "IDENTITY_FAILURE"
+                    or "INVALID_PRE_KEY_FAILURE" or "RATE_LIMIT_FAILURE" ? code : "other");
+            }
+        }
+        if (!answer.TryGetProperty("timestamp", out var ts)) return default;
+        var text = ts.ValueKind switch { JsonValueKind.String => ts.GetString(), JsonValueKind.Number => ts.GetRawText(), _ => null };
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var timestamp)
+            ? new(timestamp.ToString(CultureInfo.InvariantCulture)) : default;
+    }
+
+    /// <summary>Remote-deletes one of OUR OWN sent messages (identified by its sent timestamp). The route exists from
+    /// signal-cli-rest-api 0.95. An older one answers 404, and the message stays. Not through /v2/send: no version
+    /// knows a field for it there, so the request asks for a message without text.</summary>
     public async Task<bool> TryDeleteAsync(string recipient, string timestampToDelete, CancellationToken ct)
     {
         if (!long.TryParse(timestampToDelete, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ts))
             return false;
 
-        var body = new Dictionary<string, object?>
-        {
-            ["number"] = _opts.Number,
-            ["recipients"] = new[] { recipient },
-            ["remote_delete_timestamp"] = ts
-        };
-        return await TryPostAsync("/v2/send", body, ct);
-    }
-
-    /// <summary>POSTs and maps success to true. 400/404 (endpoint shape not supported by this
-    /// signal-cli-rest-api version) logs one debug line; everything else including exceptions → false.</summary>
-    private async Task<bool> TryPostAsync(string path, object body, CancellationToken ct)
-    {
         try
         {
-            var c = _http.CreateClient();
-            using var resp = await c.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}{path}", body, ct);
-            if (resp.IsSuccessStatusCode) return true;
-            if (resp.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.NotFound)
-                _log.LogDebug("Signal {Path} not supported by this signal-cli-rest-api version ({Status})", path, (int)resp.StatusCode);
-            return false;
+            using var request = new HttpRequestMessage(HttpMethod.Delete,
+                $"{_opts.ApiUrl.TrimEnd('/')}/v1/remote-delete/{Uri.EscapeDataString(_opts.Number)}")
+            {
+                Content = JsonContent.Create(new { recipient, timestamp = ts })
+            };
+            using var resp = await _http.CreateClient(HttpClientName).SendAsync(request, ct);
+            if (!resp.IsSuccessStatusCode)
+                _log.LogDebug("Signal did not delete a message ({Status}); the service needs 0.95 or newer for it", (int)resp.StatusCode);
+            return resp.IsSuccessStatusCode;
         }
         catch (Exception)
         {

@@ -44,14 +44,32 @@ public sealed class TelegramClient
 
     private string Url(string method) => $"https://api.telegram.org/bot{_opts.BotToken}/{method}";
 
-    /// <summary>POSTs a Bot API method. Returns (doc, null) when ok=true, (null, description) on an API
-    /// error and (null, null) on transport/parse errors (both logged). Retries ONCE when the API answers
-    /// 429 with parameters.retry_after (capped at 30s) — enough for multi-chunk sends and indicator
-    /// edits without a token bucket.</summary>
-    private async Task<(JsonDocument? Doc, string? Error)> PostAsync(string method, object body, CancellationToken ct)
+    /// <summary>How long to wait before a refused message is sent again, or null to give up. Others write to the same
+    /// conversation in the pause, so one repetition can be refused as well: another session of the person, or a copy for
+    /// them. Their own messages come first. They are repeated as soon as the chat allows, but an agent's hook waits for
+    /// them, so not for long: a message asked to wait longer than 30 seconds is tried once after 30, because giving up at
+    /// once would lose it for certain. A copy (<paramref name="copy"/>) waits in a queue of its own: longer than asked, and
+    /// until the time of its delivery is over. It never comes too early, which could make the chat ask for more.</summary>
+    public static TimeSpan? Pause(TimeSpan asked, int attempt, TimeSpan waited, bool copy)
     {
+        if (copy) return asked + TimeSpan.FromSeconds(2);
+        var pause = asked > MaxPause ? MaxPause : asked;
+        return attempt == 0 || (attempt < 3 && waited + pause <= MaxPause) ? pause : null;
+    }
+
+    private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(30);
+
+    /// <summary>POSTs a Bot API method. Returns (doc, null) when ok=true, (null, description) on an API
+    /// error and (null, null) on transport/parse errors (both logged). Repeats when the API answers 429 with
+    /// parameters.retry_after, as long as <see cref="Pause"/> says so: enough for multi-chunk sends and indicator
+    /// edits without a token bucket. <paramref name="current"/> is asked before each attempt and marks a copy.</summary>
+    private async Task<(JsonDocument? Doc, string? Error)> PostAsync(string method, object body, CancellationToken ct, Func<Task<bool>>? current = null)
+    {
+        var waited = TimeSpan.Zero;
         for (var attempt = 0; ; attempt++)
         {
+            // A rate-limit pause can span a change to the recipient's settings.
+            if (current is not null && !await current()) return (null, null);
             try
             {
                 var c = _http.CreateClient(TelegramOptions.HttpClientName);
@@ -60,13 +78,13 @@ public sealed class TelegramClient
                 if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return (doc, null);
 
                 var description = doc.RootElement.TryGetProperty("description", out var d) ? d.GetString() : null;
-                if (attempt == 0 &&
-                    doc.RootElement.TryGetProperty("parameters", out var p) &&
-                    p.TryGetProperty("retry_after", out var ra) && ra.TryGetInt64(out var retryAfter))
+                if (doc.RootElement.TryGetProperty("parameters", out var p) &&
+                    p.TryGetProperty("retry_after", out var ra) && ra.TryGetInt64(out var retryAfter) &&
+                    Pause(TimeSpan.FromSeconds(Math.Clamp(retryAfter, 0, 3600)), attempt, waited, current is not null) is { } delay)
                 {
                     doc.Dispose();
-                    var delay = TimeSpan.FromSeconds(Math.Clamp(retryAfter, 0, 30));
-                    _log.LogDebug("Telegram {Method} rate-limited, retrying once in {Delay}s", method, delay.TotalSeconds);
+                    waited += delay;
+                    _log.LogDebug("Telegram {Method} rate-limited, retrying in {Delay}s", method, delay.TotalSeconds);
                     await Task.Delay(delay, ct);
                     continue;
                 }
@@ -85,7 +103,7 @@ public sealed class TelegramClient
 
     /// <summary>Sends a plain-text message (no parse_mode — avoids Markdown escaping bugs; emojis carry
     /// the formatting) and returns its message_id, or null on failure.</summary>
-    public async Task<string?> SendMessageAsync(string chatId, string text, string? threadId, object? replyMarkup, CancellationToken ct)
+    public async Task<string?> SendMessageAsync(string chatId, string text, string? threadId, object? replyMarkup, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (text.Length > MaxMessageLength)
         {
@@ -103,7 +121,7 @@ public sealed class TelegramClient
         if (threadId is not null) body["message_thread_id"] = AsId(threadId);
         if (replyMarkup is not null) body["reply_markup"] = replyMarkup;
 
-        using var doc = (await PostAsync("sendMessage", body, ct)).Doc;
+        using var doc = (await PostAsync("sendMessage", body, ct, current)).Doc;
         if (doc is null) return null;
         return doc.RootElement.TryGetProperty("result", out var result) && result.TryGetProperty("message_id", out var mid)
             ? mid.GetInt64().ToString(CultureInfo.InvariantCulture) : null;
@@ -112,7 +130,7 @@ public sealed class TelegramClient
     /// <summary>Replaces a message's text/markup. Returns false ONLY when the message is definitively
     /// gone/uneditable (the WorkingIndicator uses that to stop its loop); transient failures (429,
     /// network, unknown errors) and "not modified" no-ops return true.</summary>
-    public async Task<bool> EditMessageTextAsync(string chatId, string messageId, string text, object? replyMarkup, CancellationToken ct)
+    public async Task<bool> EditMessageTextAsync(string chatId, string messageId, string text, object? replyMarkup, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         var body = new Dictionary<string, object?>
         {
@@ -122,7 +140,7 @@ public sealed class TelegramClient
         };
         if (replyMarkup is not null) body["reply_markup"] = replyMarkup;
 
-        var (doc, error) = await PostAsync("editMessageText", body, ct);
+        var (doc, error) = await PostAsync("editMessageText", body, ct, current);
         if (doc is not null) { doc.Dispose(); return true; }
         if (error is null) return true; // transport/parse error — transient, keep going
 

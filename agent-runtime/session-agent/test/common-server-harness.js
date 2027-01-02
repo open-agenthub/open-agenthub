@@ -69,6 +69,16 @@ function tick() {
   return new Promise(resolve => setImmediate(resolve));
 }
 
+// Turns the event loop until `done` holds. The limit is real time: a busy machine needs more turns (#1039).
+async function until(done, what, step = () => {}) {
+  const deadline = Date.now() + 10_000;
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error('Gave up after 10 seconds: ' + what);
+    await step();
+    await tick();
+  }
+}
+
 function createHarness(environment = {}, driverOverrides = {}, harnessOptions = {}) {
   const terminals = [];
   const spawns = [];
@@ -185,7 +195,7 @@ function createHarness(environment = {}, driverOverrides = {}, harnessOptions = 
         },
         statSync(file) {
           if (harnessOptions.files && file in harnessOptions.files) {
-            return { size: Buffer.byteLength(harnessOptions.files[file]), mtimeMs: harnessOptions.mtimeMs || 1 };
+            return { uid: process.getuid?.(), size: Buffer.byteLength(harnessOptions.files[file]), mtimeMs: harnessOptions.mtimeMs || 1 };
           }
           throw Object.assign(new Error('ENOENT: ' + file), { code: 'ENOENT' });
         },
@@ -225,7 +235,7 @@ function createHarness(environment = {}, driverOverrides = {}, harnessOptions = 
       setInterval(callback, ms) { intervals.push({ callback, ms }); return intervals.length; },
       clearInterval() {},
       // The session agent's own dependency, resolved from its node_modules in the image.
-      HeadlessTerminal: require('@xterm/headless').Terminal,
+      HeadlessTerminal: harnessOptions.HeadlessTerminal || require('@xterm/headless').Terminal,
       attachmentMaterializer: materializer,
       pullSkills: harnessOptions.pullSkills,
       // Recorded, never the real installer: that one runs git against the HOME it is given.
@@ -272,4 +282,4 @@ function createChatHarness(environment = {}, driverOverrides = {}, harnessOption
   }, harnessOptions);
 }
 
-module.exports = { FakeTerminal, FakeChildProcess, FakeSocket, tick, createHarness, requestHttp, createChatHarness, commonDir };
+module.exports = { FakeTerminal, FakeChildProcess, FakeSocket, tick, until, createHarness, requestHttp, createChatHarness, commonDir };

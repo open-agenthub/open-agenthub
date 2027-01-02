@@ -1,17 +1,23 @@
 'use strict';
+const mcpEntries = require('./mcp-entries');
+const projectSettings = require('./project-settings');
 const crypto = require('node:crypto');
 const { createWorkspaceDiff } = require('./workspace-diff');
 const { listSlashCommands } = require('./slash-commands');
 const { createModelCatalog, MODEL_ID } = require('./model-catalog');
 const { detectMenu } = require('./cli-menu');
+const { openDialog } = require('./input-guard');
 const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
 const { slimRecord } = require('./transcript-records');
 
 const { loadDriver, validateDriver } = require('./driver-contract');
+const { assertTaskIsText } = require('./prompt-argument');
+const { startLine } = require('./start-line');
 const { LocalFileStore, LocalFileError } = require('../files/local-store');
 const { AttachmentMaterializer } = require('../files/materialize');
 const credentials = require('./credential-install');
 const { injectTerminalInput, formatFleetMessage, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
+const { typedMessage, typedReply } = require('./typed-text');
 const { createNextTurnDelivery, renderScreen, isTerminalReply, IDLE_QUIET_MS } = require('./next-turn');
 const { createStallWatch, stallSettings, CHECK_MS: STALL_CHECK_MS } = require('./stall-watch');
 const { createWorkReport, REPORT_MS: WORK_REPORT_MS, SEND_TIMEOUT_MS: WORK_SEND_TIMEOUT_MS } = require('./work-report');
@@ -22,8 +28,11 @@ const { createContextClear } = require('./context-clear');
 const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
 const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
+const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
-const { normalizeQuestions, maskQuestions } = require('./agent-questions');
+const { isPassingStatus } = require('./hub-wait');
+const { createRequestWatch, startOf } = require('./request-watch');
+const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
 
@@ -45,8 +54,9 @@ function historyMaxBytes(value) {
 // How long a model switch waits for the safe point it was found at to be taken (#478).
 const MODEL_SWITCH_START_MS = 5_000;
 // The question an open dialog shows in the sidebar's tooltip (#361): one line, not the whole
-// question tool input, which the session list would carry on every poll.
-const DIALOG_TITLE_MAX = 200;
+// question tool input, which the session list would carry on every poll. The hub shortens it
+// further, to 200 characters.
+const DIALOG_TITLE_MAX = 4000;
 // How long a stopped agent gets to exit on its own before the restart forces it; long enough
 // for a CLI to flush its session file, short enough that a wedged one does not stall the swap.
 const RESTART_KILL_GRACE_MS = 8_000;
@@ -77,6 +87,8 @@ const MAX_MOD_ACK_BYTES = 16 * 1024;
 const MAX_TURN_REPORT_BYTES = 256 * 1024;
 // Approvals waiting at once: parallel subagents each hold one, and every frame carries them all.
 const MAX_PENDING_APPROVALS = 8;
+// A waiting hook looks at least once a minute and says so each time the hub is still away.
+const APPROVAL_WATCH_MS = 150_000;
 // How long a restarted TUI gets to draw its prompt box before a message held back during the
 // restart is typed into it. Text written earlier lands in a terminal nothing reads yet.
 const RESTART_INPUT_DELAY_MS = 3_000;
@@ -136,7 +148,7 @@ function scrubExitText(text) {
  * have read in the terminal: masked like the scrollback, control sequences removed, bounded.
  */
 function exitReason(name, code, signal, output, mask = text => text) {
-  const lines = scrubExitText(mask(stripAnsi(String(output || '').slice(-EXIT_TAIL_CHARS))))
+  const lines = scrubExitText(mask(stripAnsi(String(output || ''))).slice(-EXIT_TAIL_CHARS))
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '\n')
     .split('\n').map(line => line.trim()).filter(Boolean)
     // A line shaped like NAME=value is an environment dump, never the reason a CLI gives.
@@ -189,7 +201,7 @@ function createCommonServer(options = {}) {
   const attachmentMaterializer = supplied.attachmentMaterializer ||
     new AttachmentMaterializer({ env, fetch: fetchImpl, store: fileStore });
   const workspaceDiff = supplied.workspaceDiff || createWorkspaceDiff(env.AGENTHUB_WORKSPACE_ROOT || '/workspace');
-  const secretMask = supplied.secretMask || createSecretMask({ env, fs });
+  const secretMask = supplied.secretMask || createSecretMask({ env, fs, own: driver.secretValues });
   const installGitIdentity = supplied.installGitIdentity ||
     (payload => gitIdentity.install(payload, { setupCliAuth: require('node:path').join(__dirname, 'setup-cli-auth.sh') }));
 
@@ -210,6 +222,8 @@ function createCommonServer(options = {}) {
   // commands and tools launched by the provider inherit this environment. Code
   // running as the agent user is therefore inside the credential trust boundary.
   const agentEnv = childEnv === undefined ? env : { ...env, ...childEnv };
+  // A credential that can be exchanged while this server runs is added at each start.
+  const startEnv = () => typeof driver.startEnv === 'function' ? driver.startEnv(agentEnv) : agentEnv;
 
   const port = parseInt(env.AGENTHUB_PORT || '7681', 10);
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
@@ -234,6 +248,18 @@ function createCommonServer(options = {}) {
         body: JSON.stringify({ model }), redirect: 'error', signal: AbortSignal.timeout(5000)
       }).then(response => response.ok || [401, 404].includes(response.status))
     }) : null;
+  // Which MCP servers this start had to leave out, for the person to see (#1012). Sent once.
+  const sendStartReport = (route, body) => mcpEntries.sendReport(body, report =>
+    fetchImpl(callback + route, {
+      method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
+        ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
+      body: JSON.stringify(report), redirect: 'error', signal: AbortSignal.timeout(5000)
+    }).then(response => response.ok || [401, 404].includes(response.status)));
+  const leftOut = mcpEntries.readReport(env);
+  if (leftOut.length && callback && token) void sendStartReport('/mcp-report', { servers: leftOut });
+  // Without this answer the person is told that the image may not know the choice.
+  const settingsReport = projectSettings.startReport(env);
+  if (settingsReport && callback && token) void sendStartReport('/repository-settings-report', settingsReport);
   const workdir = env.AGENTHUB_WORKDIR || (hasRepo ? '/workspace/repo' : '/workspace');
   const cwd = fs.existsSync(workdir) ? workdir : '/workspace';
   // The account's models, asked from the CLI with the agent's own environment (#461,
@@ -252,6 +278,7 @@ function createCommonServer(options = {}) {
   let scrollbackDirectory = null;
   const clients = new Set();
   const providerShells = new Set();
+  let stopId, finishStop;
   let exited = false;
   let term;
   let chat;
@@ -371,6 +398,11 @@ function createCommonServer(options = {}) {
   // A replica may disappear after the pod accepted a push but before recording it.
   // Keep only recent IDs and acknowledgements, never the body or a retryable refusal.
   const pushReceipts = new Map();
+  const accountWatch = callback && token && typeof driver.createAccountWatch === 'function'
+    ? driver.createAccountWatch({ env, files: fs.promises, send: sendStartReport, now, extensionAlive: () => modAlive(),
+      interactive: mode === 'interactive' && env.AGENTHUB_UI_MODE !== 'chat' }) : null;
+  // The mod is not there and will not come: what it would have done falls to the terminal.
+  const withoutMod = () => accountWatch?.extensionMissing() === true;
   // The CLI's own usage-limit notice, read off its output (docs/account-limits.md). Armed once
   // per agent start; the hub hears the first hit and nothing more until the next start.
   const limitDetector = createLimitDetector({
@@ -389,8 +421,8 @@ function createCommonServer(options = {}) {
   // (driver.turnHooks) and that has no mod to hand them to (docs/priority-messages.md, #173).
   const nextTurn = driver.turnHooks === true && mode === 'interactive'
     ? createNextTurnDelivery({
-      now, fetchImpl, callback, token, takeMessages: driver.fleetNextTurn !== false,
-      interruptKeys: driver.interruptKeys,
+      now, fetchImpl, callback, token, get takeMessages() { return driver.fleetNextTurn !== false || withoutMod(); },
+      interruptKeys: driver.interruptKeys, guard: noDialog,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)),
       Terminal: supplied.HeadlessTerminal && (() => supplied.HeadlessTerminal),
       log: line => console.log('[agent] ' + line)
@@ -457,9 +489,9 @@ function createCommonServer(options = {}) {
         // not outlive the conversation that asked it.
         reportQuestionDialog(null);
         const previous = locateTranscript();
-        await injectTerminalInput(clearTarget, driver.contextClearCommand, {
+        if (!await injectTerminalInput(clearTarget, driver.contextClearCommand, { guard: noDialog,
           wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
-        });
+        })) throw new Error('context_clear_unavailable');
         return previous;
       },
       waitForClear: async previous => {
@@ -551,6 +583,12 @@ function createCommonServer(options = {}) {
 
   // Activity is opt-in so older terminal viewers keep receiving only PTY bytes. Control frames
   // are never remembered: replaying an old working state would leave a finished turn spinning.
+  const requestWatch = createRequestWatch({ now, setIntervalImpl, clearIntervalImpl, withdraw: async id => {
+    const response = await fetchImpl(`${callback}/permission/${id}/expire?interrupted=true`, { method: 'POST', redirect: 'error',
+      headers: { ...hubHeaders, 'Content-Type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(5000) });
+    // A refusal stays one; only a hub that is away is asked again.
+    return !isPassingStatus(response.status);
+  } });
   const activityClients = new Set();
   // Older hubs subscribe without a role. Only a positive grant includes command details.
   const detailClients = new WeakSet();
@@ -570,6 +608,11 @@ function createCommonServer(options = {}) {
   // of tool calls or keystrokes. Keep watching until the turn ends: the dialog can
   // appear late or come back after the person closes the transcript view.
   let watchingApproval = false, missingScreens = 0;
+  // The hooks that wait beside an open question for a hub that was away (#1089): the turn each belongs to,
+  // and until when its "still trying" counts. One that was killed cannot take it back, and it looks once a minute.
+  const approvalWatches = new Map();
+  let approvalWatch = 0, approvalTurn = 0;
+  const hubAway = () => [...approvalWatches.values()].some(entry => entry.turn === approvalTurn && entry.waitingUntil > now());
   function checkApprovalScreen() {
     if (!watchingApproval || !terminalScreen) return;
     if (driver.terminalApprovals(detectMenu(terminalRows()))) {
@@ -637,7 +680,8 @@ function createCommonServer(options = {}) {
   let hubQuestionCalls = Promise.resolve();
   function hubCall(pathName, body) {
     hubQuestionCalls = hubQuestionCalls.then(() => fetchImpl(callback + pathName, { method: 'POST',
-      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { ...hubHeaders, ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000) })).catch(() => {});
     return hubQuestionCalls;
   }
@@ -662,8 +706,10 @@ function createCommonServer(options = {}) {
     hubQuestionOpen = true;
     const text = questions.map(entry => [(entry.header ? entry.header + ': ' : '') + entry.question,
       ...entry.options.map((option, index) => `${index + 1}. ${option.label}${option.description ? ' — ' + option.description : ''}`)].join('\n')).join('\n\n');
-    const message = secretMask.mask(text || 'The agent is asking a question.').slice(0, 12000).replace(/[\uD800-\uDBFF]$/, '');
-    void hubCall('/notify', { event: 'question', message });
+    const message = secretMask.mask(text || 'The agent is asking a question.');
+    // One Enter cannot finish a multi-select or advance through a whole questionnaire.
+    const singleReply = questions.length === 1 && !questions[0].multiSelect;
+    void hubCall('/notify', { event: 'question', message: reminderTurn.whole(message), singleReply, questionNumber });
   }
   function closeHubQuestion() {
     reportQuestionDialog(null);
@@ -724,6 +770,46 @@ function createCommonServer(options = {}) {
     for (let i = 0; i < terminalScreen.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
     return rows;
   }
+  // Counts the question dialogs, so that an answer meant for one never goes into the next.
+  let questionNumber = 0;
+  /**
+   * Whether text may be written now: at a prompt, or, with `question`, into that open question. Whoever gets
+   * true must write before awaiting anything else. Apart from a question, which its hook reports before it is
+   * drawn, the screen decides: the CLIs show their approvals, sign-in and pickers there and in no hook.
+   */
+  async function mayType(typed, question = null) {
+    // Everything the CLI has drawn so far.
+    if (terminalScreen) await new Promise(resolve => terminalScreen.write('', resolve));
+    const asking = activityWaitingFor === 'answer';
+    if (question === null) return !activityWaitingFor && !(terminalScreen && openDialog(terminalRows(), typed));
+    return asking && question === questionNumber
+      && !(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows())));
+  }
+  function noDialog(typed) { return mayType(typed); }
+  // The last text each connection wrote through the guard, for the Enter that follows it.
+  const guardedText = new WeakMap();
+  // `guard: true` in an input message is text for the prompt, a number the answer to that question. Only who
+  // sends it gets an answer: an older page would draw the frame into its terminal.
+  async function guardedInput(socket, message) {
+    const target = term;
+    const question = Number.isSafeInteger(message.guard) ? message.guard : null;
+    let accepted = question !== null || message.guard === true;
+    for (let waited = 0; accepted && nextTurn?.isTyping(); waited += 100) {
+      if (waited >= 10_000) accepted = false;
+      else await new Promise(resolve => setTimeoutImpl(resolve, 100));
+    }
+    accepted = accepted && await mayType(guardedText.get(socket) || '', question)
+      && (message.launch == null || message.launch === env.AGENTHUB_MODEL_LAUNCH)
+      && term === target && !exited && !runtimeDraining && restartReason === null && !nextTurn?.isTyping();
+    if (accepted) {
+      // Only the hub names the launch: a reply from a chat, which is a text and not a person's keys.
+      const data = message.launch === undefined || message.data === '\r' ? message.data
+        : typedReply(message.data, question === null && driver.pastesReplies === true);
+      guardedText.set(socket, data === '\r' ? '' : data);
+      personInput(data);
+    }
+    safeSend(socket, agenthubEvent('input', { accepted }));
+  }
   function stallBusy() {
     if (exited || !term || chatMode || restartReason !== null || runtimeDraining) return false;
     // An unattended run is one turn from start to exit; an interactive one is busy between its
@@ -764,7 +850,21 @@ function createCommonServer(options = {}) {
   // What the hub is told for the self-deletion (work-report.js). An unattended run is one turn until
   // it exits. Without turn hooks, any output since the last report counts, not only that of the last moment.
   let modelOutput;
+  let fileTurnStarted = false;
+  let firstFileReport = false;
+  let loginWrapper = false;
+  function filePromptDelivered() {
+    if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
+    // Terminal drivers hand the prompt over with the start. A pipe must finish its write first.
+    fileTurnStarted = firstFileReport = true;
+    workReport?.check();
+  }
   function workSample() {
+    if (env.AGENTHUB_WAIT_FOR_FILES === '1' && !fileTurnStarted && !loginWrapper) return { state: 'idle' };
+    if (firstFileReport) {
+      firstFileReport = false;
+      return { state: 'working', mark: 'first-file-turn' };
+    }
     // Some drivers have no transcript projection. Follow output already seen by the work reporter.
     if (driver.modelEvidence === 'activity' && activityLastOutput !== modelOutput) {
       modelOutput = activityLastOutput;
@@ -773,15 +873,17 @@ function createCommonServer(options = {}) {
     const state = mode !== 'interactive' ? (exited ? 'idle' : 'working') : activityState(WORK_REPORT_MS);
     // A CLI's spinner is output as well and would hide a turn that hangs. So output is progress
     // only where nothing better is known.
+    if (loginWrapper && state === 'working') fileTurnStarted = true;
     const better = nextTurn || typeof driver.findTranscript === 'function';
     return { state, mark: turnEvents + '|' + stallProgress + '|' + transcriptMark() + '|' + (better ? '' : activityLastOutput) };
   }
   let turnEvents = 0;
+  let completedHookTurn = false;
   let stallProgress = '';
   const workReport = callback && token ? createWorkReport({ now, sample: workSample, send: state =>
     fetchImpl(callback + '/agent-state', { method: 'POST', headers: { ...hubHeaders, 'Content-Type': 'application/json',
         ...(env.AGENTHUB_MODEL_LAUNCH ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
-      body: JSON.stringify({ state, memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
+      body: JSON.stringify({ state, ...(fileTurnStarted ? { firstTurn: true } : {}), memory: require('./memory').memorySample() }), signal: AbortSignal.timeout(WORK_SEND_TIMEOUT_MS) })
       .then(response => response.ok ? 'taken' : [401, 404].includes(response.status) ? 'refused' : 'lost') }) : null;
   function activityFrame(details = false) {
     const source = nextTurn ? 'hooks' : 'output';
@@ -800,7 +902,8 @@ function createCommonServer(options = {}) {
     // was already reading keys (#306). See agentReady for when that is.
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
-    return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+    return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+      ...(reason === 'approval' && hubAway() ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
   }
@@ -1306,7 +1409,9 @@ function createCommonServer(options = {}) {
     (function wait() {
       let alive = true;
       try { processLike.kill(pid, 0); } catch { alive = false; }
-      if (!alive || now() >= deadline) return done();
+      // A watcher inherited across exec can remain a zombie until the server exits.
+      // Signal zero still succeeds even though the last upload is over.
+      if (!alive || startOf(pid, fs) === null || now() >= deadline) return done();
       setTimeoutImpl(wait, WATCHER_POLL_MS);
     })();
   }
@@ -1393,7 +1498,11 @@ function createCommonServer(options = {}) {
   // The body is rebuilt here from a fixed list of numeric fields, whatever the driver returned:
   // the files it reads hold the whole conversation, and none of it may reach the hub this way.
   let lastUsageReport = '';
-  function postUsage(done, required = false) {
+  function postUsage(done, required = false, looked = false) {
+    // A run that the provider refused at once is over before the first look.
+    // Bounded, because the report repeats while the hub does not answer.
+    if (accountWatch && !looked) return void Promise.race([accountWatch.check(transcriptFile),
+      new Promise(resolve => setTimeoutImpl(resolve, 3_000))]).finally(() => postUsage(done, required, true));
     void models?.check(transcriptFile);
     if (!callback || !token || typeof driver.readUsage !== 'function') return done();
     let totals = null;
@@ -1418,6 +1527,9 @@ function createCommonServer(options = {}) {
   // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
   // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
   let ending = false;
+  let hubFailed = false;
+  // The answer of an unattended run whose transcript ends with the skill reminder's turn (#1090).
+  let runSummary = null;
   let runningReport = Promise.resolve();
   function postStatus(status, done, reason, deadline = now() + 60_000) {
     if (!callback) return done && done();
@@ -1435,14 +1547,21 @@ function createCommonServer(options = {}) {
     const run = Boolean(env.AGENTHUB_RUN_UID);
     return fetchImpl(callback + '/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...hubHeaders },
+      headers: { 'Content-Type': 'application/json', ...hubHeaders,
+        ...(stopId && !run ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
       // The stored transcript can still belong to yesterday's scheduled run.
-      body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
-        ? { hasTranscript: false } : {}) }),
+      body: JSON.stringify({ status, reason, ...(status === 'Succeeded' && stopId ? { stopId } : {}), ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
+        ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
       ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
-    }).catch(() => null).then(response => {
-      const lost = !response || [502, 503, 504].includes(response.status);
+    }).catch(() => null).then(async response => {
+      let lost = !response || [502, 503, 504].includes(response.status);
+      // A run whose browser was blocked failed for the hub, whatever the agent's exit code says. The hub answers 200
+      // only then, so one that broke off is asked for again, and counts as failed if no whole answer follows.
+      if (run && done && response?.status === 200) {
+        try { hubFailed = (await response.json())?.status === 'Failed'; } catch { lost = hubFailed = true; }
+      }
       if (run && lost && now() + 5000 < deadline) setTimeoutImpl(() => postStatus(status, done, reason, deadline), 5000);
+      else if (hubFailed) done?.(true);
       else done?.();
     });
   }
@@ -1458,12 +1577,14 @@ function createCommonServer(options = {}) {
    */
   function reportLimit(report) {
     if (!callback || !token) return Promise.resolve();
+    if (report.detail) secretMask.refresh();
     const body = {
       source: report.source,
       kind: report.kind || null,
       percentUsed: typeof report.percentUsed === 'number' ? report.percentUsed : null,
       resetsAt: report.resetsAt || null,
-      detail: report.detail || null
+      // The hub shortens it.
+      detail: report.detail ? reminderTurn.whole(secretMask.mask(report.detail)) : null
     };
     console.log('[agent] Usage limit reported to the hub (' + report.source +
       (report.kind ? ', ' + report.kind : '') + (report.resetsAt ? ', resets ' + report.resetsAt : '') + ')');
@@ -1509,7 +1630,7 @@ function createCommonServer(options = {}) {
    * the archive would. `subtype` names the agenthub event the chat UI gets for the restart line.
    */
   function restartAgent(reason, subtype) {
-    if (exited || !term) return false;
+    if (stopId || exited || !term) return false;
     // A provider that names its conversation itself does so only once it has written the file,
     // and that name is what its resume command takes; looking now means the restarted agent
     // resumes this conversation and not whichever one is newest on disk.
@@ -1552,7 +1673,7 @@ function createCommonServer(options = {}) {
     // the code as authoritative would publish a killed target as successful.
     if (signal && !exitCode) exitCode = Number.isInteger(signal) ? 128 + signal : 1;
     const elapsedMs = now() - launchedAt;
-    if (!signal && !nativeResumeRequired && !providerTargetRequest && attemptedResume && !retriedFresh &&
+    if (!stopId && !signal && !nativeResumeRequired && !providerTargetRequest && attemptedResume && !retriedFresh &&
         driver.isMissingResume(attemptOutput, exitCode, elapsedMs)) {
       retriedFresh = true;
       remember(retryMessage());
@@ -1561,6 +1682,14 @@ function createCommonServer(options = {}) {
     }
 
     exited = true;
+    if (finishStop) {
+      const finish = finishStop;
+      finishStop = null;
+      // A cleanup failure must not prevent the final snapshot and status report.
+      return finish().catch(() => {
+        console.warn('[agent] Could not finish process cleanup. Saving the run.');
+      }).then(() => handleAgentExit(0));
+    }
     const message = endMessage(exitCode, signal);
     remember(message);
     for (const socket of clients) {
@@ -1570,8 +1699,11 @@ function createCommonServer(options = {}) {
     beforeExit(() => {
       if (shuttingDown) return;
       let failureReason;
-      const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', () =>
-        setTimeoutImpl(() => processLike.exit(exitCode || 0), mode === 'interactive' ? 1500 : 200), failureReason);
+      // Read once: a repeated report says the same, and the note goes away with the first.
+      if (exitCode === 0 && mode !== 'interactive') runSummary = reminderTurn.runSummary(env, fs);
+      reminderTurn.forget(env, fs);
+      const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', failed =>
+        setTimeoutImpl(() => processLike.exit(exitCode || (failed ? 1 : 0)), mode === 'interactive' ? 1500 : 200), failureReason);
       if (exitCode === 0) return report();
       // Whoever can read the session list must see nothing a scrollback reader could not. The
       // sign-in filter is flushed first, so a code drawn just before the exit is already known;
@@ -1585,9 +1717,11 @@ function createCommonServer(options = {}) {
           .filter(line => !line.includes(removed)).join('\n');
         secretMask.refresh();
         const reason = exitReason(driver.name, exitCode, signal, shown, text => secretMask.mask(text));
-        failureReason = stallInterruption || reason;
+        failureReason = stallInterruption || (nativeResumeRequired && attemptedResume &&
+          driver.isMissingResume(attemptOutput, exitCode)
+          ? 'The agent could not open its saved conversation. Check the saved state before resuming.' : reason);
         fs.writeFileSync(env.TERMINATION_MESSAGE_PATH || '/dev/termination-log',
-          stallInterruption ? stallInterruption + ' ' + reason : reason);
+          stallInterruption ? stallInterruption + ' ' + reason : failureReason);
       }).catch(() => { /* not in a pod */ }).finally(report);
     });
   }
@@ -1612,7 +1746,7 @@ function createCommonServer(options = {}) {
 
   function startPiped(command) {
     const child = spawnProcess(command.cmd, command.args, {
-      cwd, env: agentEnv, stdio: ['pipe', 'pipe', 'pipe']
+      cwd, env: startEnv(), stdio: ['pipe', 'pipe', 'pipe']
     });
     // Writable streams can emit `error` in addition to invoking the write callback.
     // The callback assigns failure to its chat turn; this listener keeps the runtime alive.
@@ -1687,11 +1821,15 @@ function createCommonServer(options = {}) {
     if (!attemptedResume && !promptSent && env.AGENTHUB_PROMPT) {
       promptSent = true;
       outstandingRuntimeTurns += 1;
-      void chat.sendUser(env.AGENTHUB_PROMPT).catch(() => {});
+      void chat.sendUser(env.AGENTHUB_PROMPT).then(filePromptDelivered).catch(() => {
+        if (env.AGENTHUB_WAIT_FOR_FILES === '1') chat.kill();
+      });
     }
   }
 
+  let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
   function startAgent(allowResume) {
+    if (waitingForFiles) return;
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -1709,20 +1847,27 @@ function createCommonServer(options = {}) {
     activityApproval = null;
     pendingApprovals = [];
     closeHubQuestion();
+    assertTaskIsText(driver, env, allowResume);
     const command = driver.buildCommand(env, allowResume);
     attemptedResume = driver.isResumeCommand(command);
+    if (command.notice) {
+      const line = '\r\n[agent] ' + command.notice + '\r\n';
+      remember(line);
+      broadcast(line);
+    }
     attemptOutput = '';
     limitDetector.reset();
     forwardedLimits.clear();
     launchedAt = now();
     models?.reset(launchedAt);
+    accountWatch?.started();
     if (!firstLaunchedAt) firstLaunchedAt = launchedAt;
     chatMode = command.pipe === true;
     // A piped CLI reads its stream from the start; there is no screen to wait for.
     agentReady = chatMode || typeof driver.inputReadyScreen !== 'function';
     console.log('[agent] driver=' + driver.name + ' mode=' + mode + ' resume=' + attemptedResume +
       (chatMode ? ' ui=chat' : '') +
-      ' cwd=' + cwd + ' cmd=' + command.cmd + ' ' + command.args.join(' '));
+      ' cwd=' + cwd + ' cmd=' + startLine(command));
 
     if (chatMode) {
       startPiped(command);
@@ -1731,10 +1876,16 @@ function createCommonServer(options = {}) {
 
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
-      cwd, env: agentEnv
+      // The program's environment can be a copy from before the wait for files, which added them to the task.
+      cwd, env: command.taskOnStdin ? { ...startEnv(), AGENTHUB_PROMPT: env.AGENTHUB_PROMPT || '' } : startEnv()
     });
 
-    if (stallWatch || (driver.terminalApprovals && nextTurn)) {
+    // A login wrapper can wait for a person before it runs the command.
+    // A script asks the person to sign in first, unless the driver says that it starts the CLI at once.
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash' && !command.taskOnStdin && !command.startsCli;
+    if (!loginWrapper) filePromptDelivered();
+    // Without it there is no telling whether an Enter would answer a dialog.
+    if (stallWatch || mode === 'interactive') {
       try { terminalScreen?.dispose(); } catch {}
       const size = lastSize || { cols: 120, rows: 32 };
       terminalScreen = new (headlessTerminal())({ cols: size.cols, rows: size.rows, allowProposedApi: true, scrollback: 0 });
@@ -1743,6 +1894,7 @@ function createCommonServer(options = {}) {
     }
     // A restored scrollback can already contain an empty prompt before this process draws
     // anything. A fresh CLI with a launch task can also draw one before submitting that task.
+    completedHookTurn = false;
     nextTurn?.agentStarted(driver.startupIdleScreen && (attemptedResume || !env.AGENTHUB_PROMPT)
       ? { screen: driver.startupIdleScreen, output: () => attemptOutput } : null);
     if (contextClear) contextClear.resume();
@@ -1761,6 +1913,12 @@ function createCommonServer(options = {}) {
     term.onExit(({ exitCode, signal }) => handleAgentExit(exitCode, signal));
     // Subscribers otherwise learn of the new process on the next 500 ms tick.
     publishActivity();
+  }
+
+  function attachmentPath(file) {
+    return typeof driver.terminalAttachmentPath === 'function'
+      ? driver.terminalAttachmentPath(file, { env, home, fs })
+      : file.localPath;
   }
 
   function attachmentDelivery() {
@@ -1834,6 +1992,38 @@ function createCommonServer(options = {}) {
       .catch(() => safeSend(socket, agenthubEvent('error', { code: 'attachment_delivery_failed', clientTurnId: message.clientTurnId })))
       .finally(() => { pendingChatDeliveries -= 1; });
   }
+  let guardedInputs = Promise.resolve();
+  function personInput(data) {
+    signInPrivacy.personInput(data);
+    // The driver's interruption key cancels the whole turn inside a permission or question
+    // dialog too, as it does while the turn works, and no hook follows (verified with the
+    // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
+    // until the next one.
+    if (nextTurn?.state === 'busy' && driver.isTurnInterrupt?.(data)) {
+      closeTerminalWaits();
+      activityIdleOverride = true;
+      activityWaitingFor = null;
+      activityQuestions = [];
+      activityApproval = null;
+      pendingApprovals = [];
+      closeHubQuestion();
+      publishActivity();
+    }
+    // Drivers without a screen detector still signal selection through their input.
+    if (!driver.terminalApprovals && activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(data)) {
+      activityWaitingFor = null;
+      publishActivity();
+    }
+    trackPromptDraft(data);
+    if (nextTurn) {
+      nextTurn.personInput(data);
+      if (nextTurn.isTyping()) {
+        inputHeldForTyping.push(data);
+        return;
+      }
+    }
+    term.write(data);
+  }
   function handleAgent(socket) {
     clients.add(socket);
     // Replay is a history read too; waiting for persistence leaves a 30-second disclosure window.
@@ -1856,6 +2046,15 @@ function createCommonServer(options = {}) {
         return;
       }
       if (exited) return;
+      if (waitingForFiles) {
+        if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
+          lastSize = { cols: message.cols, rows: message.rows };
+          signInPrivacy.resize(message.cols, message.rows);
+          return;
+        }
+        safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
+        return;
+      }
       if (runtimeDraining) {
         // Native startup still needs terminal negotiation and geometry. They carry no prompt
         // text; blocking them can leave a correctly reserved target unable to draw its input.
@@ -1888,35 +2087,8 @@ function createCommonServer(options = {}) {
         return;
       }
       if (message.type === 'input' && typeof message.data === 'string') {
-        signInPrivacy.personInput(message.data);
-        // The driver's interruption key cancels the whole turn inside a permission or question
-        // dialog too, as it does while the turn works, and no hook follows (verified with the
-        // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
-        // until the next one.
-        if (nextTurn?.state === 'busy' && driver.isTurnInterrupt?.(message.data)) {
-          closeTerminalWaits();
-          activityIdleOverride = true;
-          activityWaitingFor = null;
-          activityQuestions = [];
-          activityApproval = null;
-          pendingApprovals = [];
-          closeHubQuestion();
-          publishActivity();
-        }
-        // Drivers without a screen detector still signal selection through their input.
-        if (!driver.terminalApprovals && activityWaitingFor === 'approval' && /[\r\n]|^[yYnN]$/.test(message.data)) {
-          activityWaitingFor = null;
-          publishActivity();
-        }
-        trackPromptDraft(message.data);
-        if (nextTurn) {
-          nextTurn.personInput(message.data);
-          if (nextTurn.isTyping()) {
-            inputHeldForTyping.push(message.data);
-            return;
-          }
-        }
-        term.write(message.data);
+        if (message.guard !== undefined) guardedInputs = guardedInputs.then(() => guardedInput(socket, message)).catch(() => {});
+        else personInput(message.data);
       } else if (message.type === 'interrupt') {
         // Stop can race a completed turn or a second tap. At an idle prompt Ctrl+C can
         // discard a draft or quit. Without hooks a quiet CLI may still be working (#686).
@@ -2006,11 +2178,16 @@ function createCommonServer(options = {}) {
       fileError(response, 400, 'invalid_credential');
       return;
     }
+    if (live && driver.takesLiveReload?.(env, body) === false) {
+      fileError(response, 409, 'live_reload_unsupported');
+      return;
+    }
 
     const target = credentials.credentialTarget(env, driver);
     credentials.writeBaselineHash(credentials.baselineFile(env), credentials.sha256(body), fs);
     if (typeof driver.installCredential === 'function') driver.installCredential(env, body, target, fs);
     else credentials.writeCredentialFile(target, body, fs);
+    secretMask.refresh();
     if (live) {
       // The same login with new tokens: the CLI notices the file changed and uses it on its
       // next request, so a restart would only cost the user a running turn.
@@ -2090,17 +2267,27 @@ function createCommonServer(options = {}) {
         if (chat) queueChatMessage(null, { text: formatFleetMessage(message) });
       } else if (mode === 'interactive' && term) {
         const target = term;
-        setTimeoutImpl(() => {
+        setTimeoutImpl(async function deliver() {
           if (term !== target || exited) return;
           if (nextTurn) {
             void nextTurn.typeMessage(target, formatFleetMessage(message), () => scrollback,
-              lastSize || { cols: 120, rows: 32 }, { id: message.id })
+              lastSize || { cols: 120, rows: 32 }, { id: message.id, deferred: message })
               .catch(error => console.log('[agent] Deferred message not typed: ' + (error && error.message || error)))
               .finally(() => releaseHeldKeys(target));
             return;
           }
-          void injectTerminalInput(target, formatFleetMessage(message), {
+          // Without a Stop hook there is no other handoff. Retry only before the first write.
+          await injectTerminalInput(target, formatFleetMessage(message), {
             interrupt: false,
+            guard: async typed => {
+              const allowed = await noDialog(typed);
+              if (term !== target || exited) return false;
+              if (!typed && (!allowed || promptDraft)) {
+                setTimeoutImpl(deliver, RESTART_INPUT_DELAY_MS);
+                return false;
+              }
+              return allowed;
+            },
             wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
           });
         }, RESTART_INPUT_DELAY_MS);
@@ -2245,6 +2432,7 @@ function createCommonServer(options = {}) {
       return;
     }
     const unavailable = reason => sendJson(response, 200, { delivered: 'unavailable', reason });
+    if (waitingForFiles) return unavailable('waiting_for_files');
     if (exited) return unavailable('agent_exited');
 
     // A resumed CLI can be listening before it has drawn a prompt. Reuse the
@@ -2266,8 +2454,8 @@ function createCommonServer(options = {}) {
             return unavailable('not_submitted');
         } finally { releaseHeldKeys(target); }
       } else {
-        await injectTerminalInput(target, message.body, { interrupt: false,
-          wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)) });
+        if (!await injectTerminalInput(target, message.body, { interrupt: false, guard: noDialog,
+          wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms)) })) return unavailable('not_submitted');
       }
       return sendJson(response, 200, { delivered: 'pty' });
     }
@@ -2283,7 +2471,7 @@ function createCommonServer(options = {}) {
       sendJson(response, 200, result);
     }
 
-    if (modNextTurn && !message.priority && nextTurn) {
+    if (modNextTurn && !message.priority && nextTurn && !withoutMod()) {
       modPending = true;
       return modAlive() ? acknowledge({ delivered: 'next-turn' }) : unavailable('not_priority');
     }
@@ -2297,7 +2485,7 @@ function createCommonServer(options = {}) {
       return;
     }
     if (!message.priority) {
-      if (!nextTurn || driver.fleetNextTurn === false || chatMode) return unavailable('not_priority');
+      if (!nextTurn || (driver.fleetNextTurn === false && !withoutMod()) || chatMode) return unavailable('not_priority');
       // Not typed now: the agent may be mid-turn or in a menu. The hub leaves the row in the
       // inbox, and the turn's end (or an idle prompt) takes it from there.
       nextTurn.accept();
@@ -2329,6 +2517,8 @@ function createCommonServer(options = {}) {
       acknowledge({ delivered: 'pty', deferred: true });
       return;
     }
+    // Tell the queue why it should wait. The write still checks again after any pause.
+    if (!await noDialog('')) return unavailable('dialog_open');
     if (nextTurn) {
       // Typed as plain keys, a message of 1 KB or more stayed in one TUI's prompt for good and
       // took another 15 s and more to arrive (#222, docs/priority-messages.md). Not taken, it
@@ -2345,11 +2535,11 @@ function createCommonServer(options = {}) {
       acknowledge({ delivered: 'pty' });
       return;
     }
-    await injectTerminalInput(term, formatFleetMessage(message), {
-      interrupt: message.interrupt,
+    if (!await injectTerminalInput(term, formatFleetMessage(message), {
+      interrupt: message.interrupt, guard: noDialog,
       interruptKeys: driver.interruptKeys,
       wait: ms => new Promise(resolve => setTimeoutImpl(resolve, ms))
-    });
+    })) return unavailable('not_submitted');
     acknowledge({ delivered: 'pty' });
   }
 
@@ -2399,20 +2589,37 @@ function createCommonServer(options = {}) {
       console.log('[agent] Permission retry ' + (body.waiting ? 'started' : 'ended') + ' after ' + body.seconds + 's' + exit);
       return sendJson(response, 200, {});
     }
+    if (event === 'approval-request') {
+      if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) return fileError(response, 400, 'invalid_event');
+      if (body.done === true) requestWatch.done(body.id);
+      else if (Number.isSafeInteger(body.pid) && body.pid > 1) requestWatch.add(body.id, body.pid);
+      return sendJson(response, 200, {});
+    }
     // Autonomous runs have approval hooks too, but no interactive turn queue.
     if (!nextTurn) return fileError(response, 404, 'not_found');
     // Not a turn event: the call behind an approval request that waits at the hub, while its
     // PreToolUse hook polls and the turn keeps working.
     if (event === 'approval') {
-      const approval = normalizeApproval(body.approval);
+      secretMask.refresh();
+      const approval = normalizeApproval(body.approval, text => secretMask.mask(text));
       if (!approval?.id) return fileError(response, 400, 'invalid_event');
       pendingApprovals = [...pendingApprovals.filter(entry => entry.id !== approval.id), approval].slice(-MAX_PENDING_APPROVALS);
       publishActivity();
       return sendJson(response, 200, {});
     }
+    if (event === 'approval-watch') {
+      const watch = body.watch ?? ++approvalWatch;
+      if (body.watch === undefined) approvalWatches.set(watch, { turn: approvalTurn, waitingUntil: 0 });
+      const entry = approvalWatches.get(watch);
+      if (!entry) return sendJson(response, 200, { watch, current: false });
+      if (typeof body.waiting === 'boolean') { entry.waitingUntil = body.waiting ? now() + APPROVAL_WATCH_MS : 0; publishActivity(); }
+      return sendJson(response, 200, { watch, current: entry.turn === approvalTurn, screen: Boolean(driver.terminalApprovals && terminalScreen),
+        open: Boolean(terminalScreen && driver.terminalApprovals?.(detectMenu(terminalRows()))) });
+    }
     if (!['prompt', 'permission', 'question', 'answered', 'stop', 'idle'].includes(event)) return fileError(response, 400, 'invalid_event');
     stallWatch?.progress();
     turnEvents++;
+    completedHookTurn = false;
     if (event === 'prompt' || event === 'stop') signInPrivacy.turn(event);
     // A Stop during an update or restart is answered with nothing: the agent is about to go.
     // An interrupted/failed plugin turn is idle to viewers but is not a safe point for fleet
@@ -2428,6 +2635,8 @@ function createCommonServer(options = {}) {
         await hubCall('/turn-started');
       }
     }
+    // No question outlives its turn.
+    if (['prompt', 'stop', 'idle'].includes(event)) { approvalTurn += 1; approvalWatches.clear(); }
     if (event === 'permission' && driver.terminalApprovals) {
       watchingApproval = true;
       missingScreens = 0;
@@ -2437,14 +2646,19 @@ function createCommonServer(options = {}) {
     if (['prompt', 'stop', 'idle', 'question'].includes(event)) closeTerminalWaits();
     activityIdleOverride = event === 'idle';
     activityWaitingFor = event === 'permission' ? (driver.terminalApprovals && !terminalWaits.size ? null : 'approval') : event === 'question' ? 'answer' : null;
-    activityQuestions = event === 'question' ? normalizeQuestions(body.questions) : [];
-    activityApproval = event === 'permission' ? normalizeApproval(body.approval) : null;
+    const asked = event === 'question' ? wholeQuestions(body.questions) : [];
+    if (asked.length) secretMask.refresh();
+    activityQuestions = normalizeQuestions(maskQuestions(asked, text => secretMask.mask(text)));
+    if (event === 'permission') secretMask.refresh();
+    activityApproval = event === 'permission' ? normalizeApproval(body.approval, text => secretMask.mask(text)) : null;
     if (['prompt', 'stop', 'idle'].includes(event)) pendingApprovals = [];
-    if (event === 'question') openHubQuestion(activityQuestions);
+    if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
+    if (event === 'stop' && body.continuing && !text) await nextTurn.turnEvent('prompt');
     publishActivity();
     sendJson(response, 200, text ? { text } : {});
+    if (event === 'stop' && !body.continuing && !text && nextTurn.state === 'idle') completedHookTurn = true;
     if (event === 'stop' && !text) setTimeoutImpl(deliverNextTurnIfIdle, IDLE_QUIET_MS + 100);
   }
 
@@ -2513,7 +2727,7 @@ function createCommonServer(options = {}) {
     };
     const wait = ms => new Promise(resolve => setTimeoutImpl(resolve, ms));
     const tools = {
-      type: async text => { assertTarget(); await injectTerminalInput(target, text, { wait }); },
+      type: async text => { assertTarget(); if (!await injectTerminalInput(target, text, { wait, guard: noDialog })) throw new ModelSwitchError('menu_open'); },
       keys: async data => { assertTarget(); target.write(data); },
       before: () => renderLines(base, size, Terminal),
       lines: () => renderLines(base + added, size, Terminal),
@@ -2612,7 +2826,7 @@ function createCommonServer(options = {}) {
     try { parsed = JSON.parse(raw.toString('utf8')); } catch { return null; }
     if (!parsed || typeof parsed !== 'object' || typeof parsed.body !== 'string' || !parsed.body.trim()) return null;
     const text = field => typeof parsed[field] === 'string' && parsed[field] ? parsed[field] : null;
-    return {
+    const message = typedMessage({
       id: text('id') || '',
       from: text('from'),
       fromTitle: text('fromTitle'),
@@ -2620,7 +2834,8 @@ function createCommonServer(options = {}) {
       ...(parsed.chatReply === true ? { chatReply: true } : {}),
       priority: parsed.priority === true,
       interrupt: parsed.interrupt === true
-    };
+    });
+    return message.body.trim() ? message : null;
   }
 
   /**
@@ -2805,6 +3020,12 @@ function createCommonServer(options = {}) {
       stopped: providerNativeStopped, markerSeen: Boolean(providerTargetRequest && prompt && raw.includes(JSON.stringify(prompt).slice(1, -1))) };
   }
 
+  function terminalAvailable() {
+    return !(runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
+            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
+            !nextTurn);
+  }
+
   async function handleProviderSwitchRequest(request, response) {
     if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
     if (mode !== 'interactive' || chatMode || driver.supportsProviderSwitch !== true)
@@ -2855,9 +3076,7 @@ function createCommonServer(options = {}) {
       if ((providerTargetRequest && !providerTargetReleased) || (providerSourceRequest && providerSourceRequest !== body.requestId))
         return fileError(response, 409, 'switch_already_pending');
       if (!providerSourceRequest) {
-        if (runtimeDraining || modelSwitching || providerShells.size || !agentReady || exited || restartReason !== null || persisting || activityWaitingFor ||
-            hubQuestionOpen || contextClear?.pending || takingForMod || modQueue.length || deferredMessages.length ||
-            !nextTurn || !await nextTurn.canQuiesce(term, () => scrollback, lastSize)) {
+        if (!terminalAvailable() || !await nextTurn.canQuiesce(term, () => scrollback, lastSize) || !terminalAvailable()) {
           // Record guard state, never draft text or native screen contents, for held operations.
           console.log('[agent] Provider source safe point held: ' + JSON.stringify({
             draining: runtimeDraining, modelSwitching, shells: providerShells.size, ready: agentReady,
@@ -2909,7 +3128,7 @@ function createCommonServer(options = {}) {
     if (requestPath === '/agenthub/attachments') return handleAttachmentRequest(request, response);
     if (requestPath === '/agenthub/provider-switch') return handleProviderSwitchRequest(request, response)
       .catch(() => { if (!response.headersSent) fileError(response, 503, 'provider_switch_unavailable'); });
-    if (requestPath === '/agenthub/runtime-drain') {
+    if (requestPath === '/agenthub/runtime-drain') return (async () => {
       if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
       if (request.method === 'DELETE') {
         if (providerSourceRequest || (providerTargetRequest && !providerTargetReleased)) return fileError(response, 409, 'provider_switch_pending');
@@ -2917,10 +3136,15 @@ function createCommonServer(options = {}) {
         return sendJson(response, 200, { draining: false });
       }
       if (request.method !== 'POST') return fileError(response, 405, 'method_not_allowed');
-      // Only structured chat results prove turn completion; silence in a terminal proves nothing.
+      // A quiet terminal or a startup prompt alone cannot prove a turn finished. Use the same
+      // draft, open-dialog and pending-input checks as a provider change after a Stop hook.
       const confirmed = request.headers['x-agent-confirmed-pause'] === '1';
+      const terminalIdle = !confirmed && !chatMode && request.headers['x-agent-idle-pause'] === '1' &&
+        completedHookTurn && terminalAvailable() && await nextTurn.canQuiesce(term, () => scrollback, lastSize) &&
+        // A fleet message can arrive while the terminal checks its prompt. No await before reservation.
+        terminalAvailable() && completedHookTurn && !pendingApprovals.length && !promptDraft;
       if (exited || restartReason !== null || runtimeDraining || modelSwitching || providerSourceRequest ||
-          (!confirmed && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
+          (!confirmed && !terminalIdle && (!chatMode || !chat || outstandingRuntimeTurns || pendingChatDeliveries ||
             takingForMod || modQueue.length || deferredMessages.length || persisting)))
         return fileError(response, 409, 'runtime_busy_or_unsupported');
       runtimeDraining = true;
@@ -2935,12 +3159,31 @@ function createCommonServer(options = {}) {
         if (!runtimeDraining) return fileError(response, 409, 'runtime_drain_cancelled');
         sendJson(response, 200, { draining: true });
       }, true);
-    }
+    })().catch(() => { if (!response.headersSent) fileError(response, 409, 'runtime_busy_or_unsupported'); });
     if (runtimeDraining && requestPath.startsWith('/agenthub/credentials'))
       return fileError(response, 409, 'runtime_updating');
     if (requestPath === '/agenthub/credentials') return handleCredentialRequest(request, response);
     if (requestPath === '/agenthub/credentials/refresh') return handleCredentialRequest(request, response, true);
     if (requestPath === '/agenthub/git-credentials') return handleGitCredentialRequest(request, response);
+    if (requestPath === '/agenthub/stop-run') {
+      if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
+      if (request.method === 'GET') return sendJson(response, 200, { canStop: mode !== 'interactive' && !!term && !exited && !shuttingDown });
+      if (request.method !== 'POST') return fileError(response, 405, 'method');
+      const id = request.headers['x-stop-id'];
+      const launch = env.AGENTHUB_RUN_UID || env.AGENTHUB_MODEL_LAUNCH;
+      if (!launch || request.headers['x-agent-launch'] !== launch ||
+          (env.AGENTHUB_RUN_UID && request.headers['x-agent-pod'] !== env.AGENTHUB_POD_UID) ||
+          !/^[a-f0-9]{32}$/.test(id)) return fileError(response, 409, 'run_changed');
+      if (!stopId) {
+        if (mode === 'interactive' || !term || exited || shuttingDown || runtimeDraining ||
+            restartReason !== null || !(finishStop = require('./stop-run').stopRun(term)))
+          return fileError(response, 409, 'run_unavailable');
+        stopId = id;
+        runtimeDraining = true;
+      }
+      if (id !== stopId) return fileError(response, 409, 'already_stopping');
+      return sendJson(response, 200, { stopId });
+    }
     if (requestPath === '/agenthub/messages') return handleMessageRequest(request, response);
     if (requestPath === '/agenthub/transcript') return handleTranscriptRequest(request, response);
     if (requestPath === '/agenthub/context-clear') return handleContextClearRequest(request, response);
@@ -3042,9 +3285,7 @@ function createCommonServer(options = {}) {
     const attachments = [];
     try {
       for (const file of records) {
-        const pastePath = typeof driver.terminalAttachmentPath === 'function'
-          ? driver.terminalAttachmentPath(file, { env, home, fs })
-          : file.localPath;
+        const pastePath = attachmentPath(file);
         if (!TERMINAL_PATH.test(pastePath)) return fileError(response, 422, 'attachment_path_unsafe');
         attachments.push({ id: file.id, name: file.name, mimeType: file.mimeType, size: file.size, path: pastePath });
       }
@@ -3230,7 +3471,29 @@ function createCommonServer(options = {}) {
   // connect would start empty and the conversation so far would look lost. Seed it from
   // the copy the hub kept before starting the agent, so the history is there for the
   // first client and stays part of what we persist from here on.
-  restoreScrollback(() => catchUpTranscript(() => startAgent(true)));
+  restoreScrollback(() => catchUpTranscript(() => {
+    if (!waitingForFiles) return startAgent(true);
+    void require('./start-files').waitForStartFiles({
+      url: callback + '/start-files', headers: { ...hubHeaders, 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH },
+      fetch: fetchImpl, materializer: attachmentMaterializer, later: setTimeoutImpl,
+      failed: () => handleAgentExit(1),
+      stopped: () => shuttingDown, paused: () => runtimeDraining,
+      format(records, missing) {
+        const text = [
+          missing.length ? '[Files missing at start] ' + JSON.stringify(missing) : '',
+          env.AGENTHUB_PROMPT
+        ].filter(Boolean).join('\n');
+        return records.length ? attachmentPrompt(text, records.map(file => ({
+          ...file, localPath: attachmentPath(file), visualDelivery: attachmentDelivery()
+        }))) : text;
+      },
+      launch(prompt) {
+        env.AGENTHUB_PROMPT = prompt;
+        waitingForFiles = false;
+        startAgent(false);
+      }
+    }).catch(() => handleAgentExit(1));
+  }));
 
   // An idle agent's waiting messages, once the screen has been still long enough to tell.
   if (nextTurn) setIntervalImpl(deliverNextTurnIfIdle, 1_000);
@@ -3274,7 +3537,7 @@ function createCommonServer(options = {}) {
   // the ETag an unchanged library costs one small request per interval.
   // Discover even without a viewer: a coordinator can clear between persistence ticks.
   if (typeof driver.findTranscript === 'function') {
-    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); } }, 1000);
+    setIntervalImpl(() => { if (!exited) { const file = locateTranscript(); void models?.check(file); void accountWatch?.check(file); } }, 1000);
   }
 
   const skillsSyncMs = skillsSyncIntervalMs(env);

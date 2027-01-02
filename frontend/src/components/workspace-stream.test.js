@@ -56,7 +56,7 @@ describe('WorkspaceStream', () => {
     const session = { id: 'speech', phase: 'Running' }
     let recognition
     vi.stubGlobal('isSecureContext', true)
-    vi.stubGlobal('confirm', () => true)
+    sessionStorage.setItem('agenthub.dictationNotice.browser', 'accepted')
     vi.stubGlobal('SpeechRecognition', class {
       start() { recognition = this }
       abort() {}
@@ -296,6 +296,21 @@ describe('WorkspaceStream', () => {
     await wrapper.get('[data-chat-input]').setValue('shared message')
     await wrapper.get('[data-chat-send]').trigger('click')
     expect(mocks.sockets[0].sent[0]).toMatchObject({ type: 'chat', text: 'shared message' })
+  })
+
+  it('shows only complete browser typing confirmations from the corresponding stream block', async () => {
+    const wrapper = mount(WorkspaceStream, { props: { session: { id: 's1', phase: 'Running', agent: 'Claude' } } })
+    await flushPromises()
+    const reply = JSON.stringify({ typed: 'e1-1', secret: 'login', site: 'https://example.com' })
+    const send = (type, content) => mocks.sockets[0].onmessage({ data: line({ type, message: { content } }) })
+    send('assistant', ['browser_snapshot', 'browser_type', 'browser_type'].map((name, i) =>
+      ({ type: 'tool_use', id: 'call_' + i, name, input: {} })))
+    send('user', [reply, 'page: ' + reply, reply].map((content, i) =>
+      ({ type: 'tool_result', tool_use_id: 'call_' + i, content })))
+    await flushPromises()
+    expect(wrapper.findAll('[data-typed-secret]')).toHaveLength(1)
+    expect(wrapper.text()).not.toContain('call_2')
+    wrapper.unmount()
   })
 
   it('renders the modern streaming activity and quotes a response without submitting IME input', async () => {

@@ -14,8 +14,6 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@
 // How much stripped text is kept for matching. A notice is a sentence; the window only has to
 // be long enough that a sentence split across two chunks still lands inside it.
 const TAIL_CHARS = 4096;
-// The matching line, as the hub stores it next to the mark.
-const MAX_DETAIL_CHARS = 300;
 
 function stripAnsi(text) {
   return String(text).replace(ANSI, '');
@@ -43,8 +41,7 @@ function lineAround(text, index) {
     const at = text.indexOf(terminator, index);
     if (at !== -1 && at < end) end = at;
   }
-  const line = text.slice(start, end).trim();
-  return line.length > MAX_DETAIL_CHARS ? line.slice(0, MAX_DETAIL_CHARS) : line;
+  return text.slice(start, end).trim();
 }
 
 /** A reset time as the hub takes it: an ISO string, or null when the value is unreadable. */

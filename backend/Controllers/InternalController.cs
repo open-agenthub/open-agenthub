@@ -24,7 +24,7 @@ namespace AgentHub.Api.Controllers;
 [ApiController]
 [AllowAnonymous]
 [Route("internal/sessions/{id}")]
-public sealed class InternalController : ControllerBase
+public sealed class InternalController : AgentResponseController
 {
     private readonly IProviderSwitchStore? _providerSwitches;
     private readonly ISessionExecutionStore? _executions;
@@ -55,6 +55,9 @@ public sealed class InternalController : ControllerBase
     private readonly ICompletionObserver[] _observers;
     private readonly DecisionRequestService? _decisions;
     private readonly RunReports? _runs;
+    private readonly RunStops? _stops;
+    private readonly RunBlocks? _blocks;
+    private readonly AccountNotices? _accountNotices;
 
     public InternalController(ISessionStore store, IEnumerable<INotifier> notifiers, ISessionService svc,
         PermissionStore permissions, IEnumerable<IPermissionNotifier> permNotifiers,
@@ -67,11 +70,16 @@ public sealed class InternalController : ControllerBase
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null, ISessionSharingService? sharing = null,
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
-        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null)
+        DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
+        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null, RunStops? stops = null)
     {
+        _accountNotices = accountNotices;
+        _deliveries = deliveries;
         _runs = runs;
+        _stops = stops;
+        _blocks = blocks;
         _interruptions = interruptions;
-        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).ToArray();
+        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedChatRelay).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
         _decisions = decisions;
         _providerSwitches = providerSwitches;
@@ -97,13 +105,37 @@ public sealed class InternalController : ControllerBase
             ?? true;
     }
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false)
+    private readonly ChatDeliveries? _deliveries;
+
+    private SharedChatRelay? SharedQuestions => _notifiers.OfType<SharedChatRelay>().FirstOrDefault();
+
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null, Guid? signalQuestion = null)
     {
-        // Fan out in parallel: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing)
-        // must not delay the others or the agent hook's POST. Every notifier catches
-        // its own failures internally, so WhenAll never observes an exception.
-        await Task.WhenAll(_notifiers.Where(n => !skipChat || n is not ICompletionObserver)
-            .Select(n => n.NotifyAsync(rec, ev, message, ct)));
+        var question = ordinary is { } id ? new SharedChatRelay.Prompt(id, dialog) : null;
+        // Now, not at the delivery: a prompt that comes in between is not answered by this.
+        var prompts = _completions is null ? null : await _completions.PromptsAsync(rec.Id, ct);
+        // Each chat on its own: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing) must not delay the others
+        // or the agent hook's POST. Every notifier catches its own failures internally.
+        async Task NotifyAsync(INotifier notifier, CancellationToken token)
+        {
+            if (question is not null && notifier is AgentHub.Api.Chat.Telegram.TelegramNotifier telegram)
+            {
+                await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync, prompts);
+                await SharedQuestions!.AskAsync(rec, message, question);
+            }
+            else if (signalQuestion is not null && notifier is AgentHub.Api.Chat.Signal.SignalNotifier signal)
+                await signal.NotifyAsync(rec, ev, message, token, null, signalQuestion);
+            else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
+            else await notifier.NotifyAsync(rec, ev, message, token);
+        }
+        var notifiers = _notifiers.Where(n => n is not SharedChatRelay && (!skipChat || n is not ICompletionObserver)).ToList();
+        await Task.WhenAll(notifiers.Select(n =>
+            _deliveries?.Enqueue(rec.Id, n.GetType().Name, token => NotifyAsync(n, token)) == true ? Task.CompletedTask : NotifyAsync(n, ct)));
+        // The copies name the owner's Telegram messages, so they follow those.
+        if (question is not null && !notifiers.Any(n => n is AgentHub.Api.Chat.Telegram.TelegramNotifier))
+            await SharedQuestions!.AskAsync(rec, message, question);
+        if (!skipChat && SharedQuestions is { } relay)
+            await relay.NotifyAsync(rec, ev, message, ct);
     }
 
 
@@ -123,11 +155,11 @@ public sealed class InternalController : ControllerBase
         { return StatusCode(StatusCodes.Status502BadGateway, "context_clear_unavailable"); }
     }
 
-    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
+    private async Task CompleteAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct, ChatCompletions.Report report = default)
     {
         if (_completions is null) return;
         foreach (var (platform, text) in await CompletionNoticesAsync(session, outcome, summary, reason, ct))
-            await _completions.QueueAsync(session, platform, text, ct);
+            await _completions.QueueAsync(session, platform, text, ct, report);
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> CompletionNoticesAsync(SessionRecord session, string outcome, string? summary, string? reason, CancellationToken ct)
@@ -149,19 +181,30 @@ public sealed class InternalController : ControllerBase
         var link = string.IsNullOrEmpty(_frontendOrigin) ? null : $"{_frontendOrigin}/s/{session.Id}";
         var text = string.Join("\n", new[]
         {
-            $"{ChatFormatting.SessionLabel(session.Id, title)} — {outcome}",
+            $"{ChatFormatting.SessionLabel(session.Id, ChatTitle.Prepared(title))} — {outcome}",
             ChatCompletions.Line(reason), ChatCompletions.Line(summary), link
         }.Where(line => !string.IsNullOrWhiteSpace(line)));
         return _observers.Select(observer => (observer.Platform, text)).ToList();
     }
 
-    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null);
+    /// <summary>The session agent's report that a run starts or has ended.</summary>
+    /// <param name="Summary">What an unattended run answered, when its transcript ends with the skill reminder's
+    /// turn and its last text is no longer that (#1090). Older runtimes do not send it.</param>
+    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null, string? StopId = null);
     /// <summary>A hook's "the agent waits" notification, relayed to the chat bridges.</summary>
     /// <param name="Message">What the relays post.</param>
     /// <param name="Event">The relay event, "question" for every hook today.</param>
     /// <param name="Idle">The turn ended without a question of its own (Claude Code's
     /// <c>idle_prompt</c>, the Codex and OpenCode turn ends), so it does not mark the session pending.</param>
-    public record NotifyBody(string Message, string? Event, bool? Idle = null);
+    /// <param name="Earlier">The answer the same turn gave before <paramref name="Message"/>, not yet relayed (#1090).</param>
+    /// <param name="Continued">The turn already reported an answer, and <paramref name="Message"/> comes on top of it (#1105).</param>
+    /// <param name="Turn">Names the turn, the same in every report of it. Runtimes without it have no additions.</param>
+    /// <param name="Waiting">The prompts that had not started when the turn ended (<see cref="ChatPromptKey"/>, #1121).</param>
+    /// <param name="Started">Of the prompts whose text the agent does not show while they wait, those that have started.</param>
+    /// <param name="Failed"><paramref name="Message"/> is the CLI's report of a failed model call.</param>
+    public record NotifyBody(string Message, string? Event, bool? Idle = null, bool SingleReply = false, int? QuestionNumber = null, string? Earlier = null,
+        bool Continued = false, bool Failed = false, string? Turn = null, string[]? Waiting = null,
+        string[]? Started = null);
 
     [HttpGet("commit-trailer"), ResponseCache(NoStore = true)]
     public async Task<IActionResult> CommitTrailer(string id, [FromServices] SessionDefaultsStore defaults, CancellationToken ct)
@@ -200,7 +243,16 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
         if (rec.Mode == SessionMode.Scheduled && _runs is not null) return await RunStatusAsync(rec, body, _runs, ct);
 
-        await _store.UpdateStatusAsync(id, body.Status, ct);
+        if (body.StopId is not null)
+        {
+            if (_stops is null || body.Status != SessionStatus.Succeeded || Uid("X-Agent-Launch") is not { } launch)
+                return NoContent();
+            var stop = rec.RunStop is { } pending && pending.Id == body.StopId && pending.Launch == launch ? pending : null;
+            var confirmed = await _stops.FinishAsync(rec, launch, stop, ct);
+            if (confirmed is null) return NoContent();
+            if (!confirmed.Value) body = body with { StopId = null };
+        }
+        else await _store.UpdateStatusAsync(id, body.Status, ct);
         if (body.Status == "Running" && _completions is not null)
             await _completions.ResetAsync(id, true, ct);
         if (body.Status is "Succeeded" or "Failed")
@@ -215,9 +267,10 @@ public sealed class InternalController : ControllerBase
             if (unattended)
             {
                 foreach (var (platform, text) in await FinalNoticesAsync(rec, body, ct))
-                    await _completions!.QueueAsync(rec, platform, text, ct);
+                    await _completions!.QueueAsync(rec, platform, text, ct, new(Failed: body.Status == "Failed"));
             }
             await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+                body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
                 body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: unattended);
         }
         return NoContent();
@@ -227,11 +280,19 @@ public sealed class InternalController : ControllerBase
     private async Task<IActionResult> RunStatusAsync(SessionRecord rec, StatusBody body, RunReports runs, CancellationToken ct)
     {
         var ends = body.Status is "Succeeded" or "Failed";
+        if (body.StopId is not null && (body.Status != SessionStatus.Succeeded ||
+            rec.RunStop is not { } stop || stop.Id != body.StopId || stop.Launch != Run || stop.Pod != PodUid))
+            body = body with { StopId = null };
+        // Whatever the agent's exit code says: its task was not done.
+        var blocked = body.StopId is null && ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
+        if (blocked is not null) body = body with { Status = "Failed", Reason = blocked };
+        // The runtime then ends with an error code, so that the Job counts as failed as well.
+        IActionResult Answer() => blocked is null ? NoContent() : Ok(new { status = "Failed" });
         var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
         bool applied;
-        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null), ct); }
+        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null, blocked, body.StopId), ct); }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
-        if (!applied || !ends) return NoContent();
+        if (!applied || !ends) return Answer();
         // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
         // must therefore not take these with it.
         // Only this pod's own browser. By now the next run, or another pod of this one, can have started another; without
@@ -240,17 +301,25 @@ public sealed class InternalController : ControllerBase
             && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
             await _browsers.StopLeaseAsync(rec.Id, lease.LeaseId, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
-            body.Status == "Succeeded" ? "Task completed." : "Session failed.", CancellationToken.None, skipChat: _completions is not null);
-        return NoContent();
+            body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
+            body.Status == "Succeeded" ? "Task completed." : blocked ?? "Session failed.", CancellationToken.None, skipChat: _completions is not null);
+        return Answer();
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
     {
+        if (body.StopId is not null && rec.RunStop is { } stop)
+            return await CompletionNoticesAsync(rec, $"Stopped by {stop.Person}", null, null, ct);
+        if (body.Status == "Succeeded" && !string.IsNullOrWhiteSpace(body.Summary))
+            return await CompletionNoticesAsync(rec, "done", body.Summary, null, ct);
+        // Only a blocked run fails with an answer of its own.
+        if (body.Reason?.StartsWith(RunBlocks.Prefix, StringComparison.Ordinal) == true && !string.IsNullOrWhiteSpace(body.Summary))
+            return await CompletionNoticesAsync(rec, "failed", body.Summary, body.Reason, ct);
         var transcript = body.HasTranscript == false ? null
             : rec.ExecutionGeneration > 0 && _executions is not null
                 ? (await _executions.SnapshotAsync(rec.Owner, rec.Id, rec.ExecutionGeneration, ct))?.Transcript
                 : await _store.GetTranscriptAsync(rec.Id, ct);
-        var last = NativeTranscript.Parse(transcript)
+        var last = NativeTranscript.Parse(transcript).Select(entry => entry.ForWorkspace())
             .LastOrDefault(e => e.Role is "assistant" or "user" or "boundary");
         return await CompletionNoticesAsync(rec, body.Status == "Succeeded" ? "done" : "failed",
             last?.Role == "assistant" ? last.Text : null,
@@ -274,7 +343,7 @@ public sealed class InternalController : ControllerBase
         if (rec.Mode != SessionMode.Scheduled || _runs is null) return null;
         try
         {
-            _run = await _runs.EnterAsync(rec.Id, Run, ct);
+            _run = await _runs.EnterAsync(rec.Id, Run, _completions is not null, ct);
             return _run.Counts ? null : NoContent();
         }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
@@ -291,6 +360,7 @@ public sealed class InternalController : ControllerBase
         // A reply can start another turn without reattaching the terminal. The old question
         // would otherwise keep overriding live activity until the next socket connection. What
         // the agent still waits for, a secret or a decision, stays (SessionQuestionFlag).
+        if (SharedQuestions is { } relay) await relay.RetireAsync(rec, ct);
         await _svc.ClearQuestionAsync(rec.Owner, id, ct);
         return NoContent();
     }
@@ -310,7 +380,9 @@ public sealed class InternalController : ControllerBase
         var completion = rec.Mode == SessionMode.Interactive && _completions is not null && (stop || body.Idle == true || rec.Agent == AgentKind.Cursor)
             && await _completions.TrackedAsync(id, ct);
         if (completion)
-            await CompleteAsync(rec, body.Message.TrimEnd().EndsWith('?') ? "waiting for you" : "done", body.Message, null, ct);
+            await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
+                body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued,
+                    ChatPromptKey.Clean(body.Waiting), ChatPromptKey.Clean(body.Started), body.Failed));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
@@ -318,21 +390,114 @@ public sealed class InternalController : ControllerBase
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
         // session in agents_list, the sidebar and the Workspace until the next prompt (#343).
+        Guid? ordinary = null, signalQuestion = null;
         if (body.Idle != true)
         {
-            if (rec.Mode != SessionMode.Scheduled || _runs is null) await _store.SetQuestionPendingAsync(id, true, ct);
-            else if (!await _runs.AskAsync(id, _run, ct)) return NoContent();
+            if (rec.Agent != AgentKind.Cursor && (body.Event ?? "question") == "question" && SharedQuestions?.Enabled == true)
+                ordinary = Guid.NewGuid();
+            // The owner can get questions on Signal even when there are no shared copies.
+            if ((body.Event ?? "question") == "question" && _notifiers.OfType<AgentHub.Api.Chat.Signal.SignalNotifier>().Any(n => n.Enabled))
+                signalQuestion = ordinary ?? Guid.NewGuid();
+            if (rec.Mode == SessionMode.Scheduled && _runs is not null)
+            {
+                if (!await _runs.AskAsync(id, _run, ct, ordinary ?? signalQuestion)) return NoContent();
+            }
+            else if ((ordinary ?? signalQuestion) is { } key) await _store.AskAsync(id, key, ct);
+            else await _store.SetQuestionPendingAsync(id, true, ct);
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
         // the agent just read; the relays post it to a chat that outlives the session.
-        await NotifyAllAsync(rec, body.Event ?? "question",
-            string.IsNullOrWhiteSpace(body.Message)
-                ? "The agent is waiting for your reply."
-                : await _svc.MaskSessionSecretsAsync(id, body.Message, ct), ct, skipChat: completion);
+        var message = string.IsNullOrWhiteSpace(body.Message)
+            ? "The agent is waiting for your reply."
+            : ChatFormatting.ShortenAnswer(await _svc.MaskSessionSecretsAsync(id, body.Message, ct));
+        if (!string.IsNullOrWhiteSpace(body.Earlier))
+            message = ChatFormatting.WithEarlier(await _svc.MaskSessionSecretsAsync(id, body.Earlier, ct), message);
+        await NotifyAllAsync(rec, body.Event ?? "question", message, ct, skipChat: completion,
+                ordinary: ordinary, signalQuestion: signalQuestion, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
+                    body.QuestionNumber is > 0 && Request.Headers["X-Agent-Launch"].ToString() is { Length: > 0 and <= 128 } launch
+                    ? new(launch, body.QuestionNumber.Value) : null);
+        // Cursor reports a turn end without the idle flag. Let the owner's hook finish
+        // first, since it only waits three seconds for all of its notifications.
+        if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
+            !string.IsNullOrWhiteSpace(body.Message))
+            foreach (var relay in _notifiers.OfType<SharedChatRelay>())
+                await relay.CompleteAsync(rec, message, ct);
         return NoContent();
     }
 
     public record ModelReport(string? Model);
+
+    public record McpReport(RuntimeMcpProblem[] Servers);
+
+    [HttpPost("mcp-report")]
+    [RequestSizeLimit(32768)]
+    public async Task<IActionResult> ReportMcp(string id, [FromBody] McpReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Servers is not { Length: > 0 and <= 50 } || body.Servers.Any(p =>
+            string.IsNullOrEmpty(p?.Name) || p.Name.EnumerateRunes().Count() > 64 ||
+            p.Name.Any(Unprintable) ||
+            p.Reason is not ("name" or "shape" or "fields" or "both" or "transport" or "empty" or "variable" or
+                "header" or "token" or "url" or "other" or "approval" or "renamed") ||
+            new[] { p.As, p.Other }.Any(name => p.Reason == "renamed"
+                ? string.IsNullOrEmpty(name) || name.EnumerateRunes().Count() > 64 || name.Any(Unprintable)
+                : name is not null))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRuntimeMcpProblemsAsync(id, session.CallbackToken, _run.Recorded, launch, body.Servers, ct);
+        return NoContent();
+    }
+
+    public record RuntimeNoticeReport(string[]? Notices);
+
+    /// <summary>What a person should know about this start, as words the web app has a sentence for. Each report replaces the one before.</summary>
+    [HttpPost("runtime-notices")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> ReportNotices(string id, [FromBody] RuntimeNoticeReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (body.Notices is not { Length: <= 5 } || body.Notices.Any(n => n is not ("extension-missing" or "setup-token-refused"))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRuntimeNoticesAsync(id, session.CallbackToken, _run.Recorded, launch, body.Notices, ct);
+        return NoContent();
+    }
+
+    /// <summary>Whether and how the runtime left the repository's agent settings out (docs/project-agent-settings.md).
+    /// Names of files only. An empty report says that there was nothing to leave out.</summary>
+    [HttpPost("repository-settings-report")]
+    [RequestSizeLimit(65536)]
+    public async Task<IActionResult> ReportRepositorySettings(string id, [FromBody] RepositorySettingsReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
+        if (new[] { body.LeftOut, body.Present, body.Own, body.NotAllowed ?? [], body.SetAside ?? [] }.Any(files => files is not { Length: <= 50 } || files.Any(file =>
+            string.IsNullOrEmpty(file) || file.EnumerateRunes().Count() > 200 || file.Any(Unprintable)))) return BadRequest();
+        if (session.Mode == SessionMode.Scheduled)
+        {
+            if (_runs is null || Run is null) return NoContent();
+            if (await OtherRunAsync(session, ct) is { } other) return other;
+            if (_run.Unrecorded) return NoContent();
+        }
+        var launch = Request.Headers["X-Agent-Launch"].ToString();
+        if (session.Mode != SessionMode.Scheduled && !Guid.TryParseExact(launch, "N", out _)) return NoContent();
+        await _store.SetRepositorySettingsReportAsync(id, session.CallbackToken, _run.Recorded, launch, body, ct);
+        return NoContent();
+    }
+
+    private static bool Unprintable(char c) => char.IsControl(c) || c is '\u061c' or '\u200e' or '\u200f' or
+        >= '\u2028' and <= '\u202e' or >= '\u2066' and <= '\u2069';
 
     [HttpPost("reported-model")]
     [RequestSizeLimit(1024)]
@@ -352,7 +517,7 @@ public sealed class InternalController : ControllerBase
         return NoContent();
     }
 
-    public record AgentStateBody(string? State, JsonElement? Memory = null);
+    public record AgentStateBody(string? State, JsonElement? Memory = null, bool FirstTurn = false);
 
     // Activity prevents deletion during a turn. An optional counter must never invalidate that signal.
     private static AgentMemory? ReadMemory(JsonElement? element)
@@ -377,7 +542,7 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
         if (body.State is not ("working" or "waiting" or "idle")) return BadRequest();
-        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, ReadMemory(body.Memory), Request.Headers["X-Agent-Launch"].ToString());
+        await _store.SetAgentWorkingAsync(id, rec.CallbackToken, ct, ReadMemory(body.Memory), Request.Headers["X-Agent-Launch"].ToString(), body.FirstTurn);
         return NoContent();
     }
 
@@ -436,6 +601,7 @@ public sealed class InternalController : ControllerBase
             }
         }
         await _store.SetQuestionDialogAsync(id, body.Open, title, ct);
+        if (!body.Open && SharedQuestions is { } relay) await relay.RetireAsync(rec, ct);
         return NoContent();
     }
 
@@ -510,7 +676,26 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
         if (body.Source is not ("mod" or "output")) return BadRequest("source must be mod or output");
         if (_accountFailover is null) return Ok(new AccountFailoverOutcome(null, null, AccountFailoverOutcome.Ignored));
-        return Ok(await _accountFailover.HandleAsync(rec, body, ct));
+        // The line is only an explanation. Without it the limit itself is still handled.
+        string? detail;
+        try { detail = string.IsNullOrWhiteSpace(body.Detail) ? null : await _svc.MaskSessionSecretsAsync(id, body.Detail, ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { detail = null; }
+        return Ok(await _accountFailover.HandleAsync(rec, body with { Detail = detail }, ct));
+    }
+
+    /// <summary>Claude refused the setup token this session runs on. The account is marked and nobody is moved: a broken
+    /// account must stay visible (docs/claude-setup-token.md).</summary>
+    [HttpPost("setup-token-refused")]
+    [RequestSizeLimit(1024)]
+    public async Task<IActionResult> SetupTokenRefused(string id, [FromBody] SetupTokenRefusedReport body, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } rec) return Unauthorized();
+        if (body.Fingerprint is not { Length: 64 }) return BadRequest();
+        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label && _accountNotices is not null)
+            await _accountNotices.TellRefusedAsync(KubernetesSessionService.ProviderSecretName(rec.Owner, AgentKind.Claude),
+                (rec.CredentialId ?? rec.ResolvedCredentialId)!,
+                $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct, rec);
+        return NoContent();
     }
 
     /// <summary>Persists a subscription credential file uploaded by the matching provider agent.</summary>
@@ -615,7 +800,7 @@ public sealed class InternalController : ControllerBase
         return file is null ? Content("", "application/x-ndjson") : File(file, "application/x-ndjson");
     }
 
-    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null);
+    public record PermissionBody(string Tool, string? Input, string? Kind = null, string? Server = null, string? Nonce = null, string? InputHash = null);
     public record AgentPolicyBody(string Tool, JsonElement Input);
 
     /// <summary>
@@ -665,12 +850,18 @@ public sealed class InternalController : ControllerBase
             SessionId = id, Owner = rec.Owner,
             Tool = tool,
             McpServer = resourceServer,
+            InputHash = body.InputHash is { Length: 64 } hash ? hash : null,
+            Launch = Uid("X-Agent-Launch"),
             Summary = accountEmail ? "Sends the signed-in account's email address" : PermissionRequestDescriptor.ForTool(body.Tool)
         };
+        // A person allowed exactly this call a moment ago, and its question was closed so that it is made again.
+        if (!accountEmail && await _permissions.TakeRepeatAsync(req, rec.Mode, ct)) return Ok(new { decision = "allow" });
         // The hook repeats a request whose answer it lost. The first one may have been filed all the
         // same; a second row would be asked twice, and one of the two would answer nothing.
         if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
         await PermissionRelay.TryPostAsync(_permNotifiers, req, ct);
+        foreach (var relay in _notifiers.OfType<SharedChatRelay>())
+            await relay.ApprovalAsync(rec, ct);
         return Ok(new { id = req.Id });
     }
 
@@ -694,18 +885,35 @@ public sealed class InternalController : ControllerBase
     }
 
     /// <summary>
+    /// The hook is about to close the question this request belongs to, so that the call is made again. Answers
+    /// whether the person's "allow" will count for that call; if not, the question stays with the person.
+    /// </summary>
+    [HttpPost("permission/{reqId}/repeat")]
+    public async Task<IActionResult> OfferRepeat(string id, string reqId, CancellationToken ct)
+    {
+        var rec = await AuthAsync(id, ct);
+        if (rec is null) return Unauthorized();
+        return Ok(new { repeat = await _permissions.OfferRepeatAsync(reqId, rec, Uid("X-Agent-Launch"), ct) });
+    }
+
+    /// <summary>
     /// The hook gave up waiting: mark the request expired and defuse the chat prompt.
     /// Returns the final decision — if a click won the race against this expire, the
     /// hook gets that decision back and can still honor it.
     /// </summary>
     [HttpPost("permission/{reqId}/expire")]
-    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct)
+    public async Task<IActionResult> ExpirePermission(string id, string reqId, CancellationToken ct,
+        [FromQuery] bool answeredInSession = false, [FromQuery] bool interrupted = false)
     {
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct);
+        var resolved = await _permissions.ResolveAsync(reqId, "expired", id, ct, by: answeredInSession ? "session" : interrupted ? "interrupted" : null);
         if (resolved is null)
+        {
+            // Decided already. If it was kept for a repeated call, that call will not come from this hook any more.
+            await _permissions.VoidRepeatsAsync(id, ct, reqId);
             return Ok(new { decision = await DecisionForAgentAsync(rec, reqId, ct) ?? "expired" });
+        }
         if (resolved.Platform is { } platform)
             foreach (var e in _promptEditors.Where(e => e.Platform == platform))
                 await e.MarkExpiredAsync(resolved, ct);
@@ -830,7 +1038,17 @@ public sealed class InternalController : ControllerBase
 
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        if (req.ScheduledBrowser) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
+        if (req.ScheduledBrowser || req.RoutineUploadSites is not null) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
+
+        // As in a message to another agent, and before anything is created. The child gets secrets by selection, not by text.
+        // mcpConfigJson and the repositories' addresses stay: their credentials are meant for the child, which masks them itself.
+        string?[] written = [req.Title, req.Prompt, req.Description, req.SystemPrompt];
+        IReadOnlyList<string> named;
+        try { named = await NamedAsync(id, written.Select(t => t ?? "").ToList(), ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { return TryAgain("No session was created. Ask again in about half a minute."); }
+        var replaced = AgentMessaging.ReplacedNote(string.Join("\n", written.Select(t => t ?? "")), string.Join("\n", named), AgentMessaging.ChildLacks);
+        string? Named(int at) => written[at] is null ? null : named[at];
+        req = req with { Title = named[0], Prompt = Named(1), Description = Named(2), SystemPrompt = Named(3) };
 
         // A child joins its parent's project and MCP servers unless the request names its own. The
         // agent does not know its project id, so without this every spawned session landed outside
@@ -882,7 +1100,8 @@ public sealed class InternalController : ControllerBase
         try
         {
             forced = await _svc.LimitChildMcpAsync(rec, forced, ct);
-            return Ok(await _svc.CreateSessionAsync(rec.Owner, forced, ct));
+            var child = await _svc.CreateSessionAsync(rec.Owner, forced, ct);
+            return Ok(replaced is null ? child : new SpawnedSessionInfo(child) { Note = replaced });
         }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e)
@@ -918,8 +1137,9 @@ public sealed class InternalController : ControllerBase
             && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct);
         var selected = await _svc.ResolveSessionSecretIdsAsync(rec.Owner, rec.ProjectId,
             SessionSecretSelection.Parse(rec.SecretIdsJson), ct);
-        return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description,
-            restartRequired = changed && s.Delivery == SessionSecretDelivery.Env,
+        return Ok(new { secrets = secrets.Select(s => new { id = s.Id, name = s.Name, delivery = s.Delivery, description = s.Description, notice = s.Notice,
+            sites = s.Sites, anyField = s.Delivery == SessionSecretDelivery.Browser ? s.AnyField : (bool?)null,
+            restartRequired = changed && s.Delivery == SessionSecretDelivery.Env && !SessionSecretStore.IsWithheld(s.Name, s.Delivery),
             provenance = SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.Source ?? "project",
             inheritToChildren = selected.Contains(s.Id) || SessionSecretGrants.Parse(rec.SecretGrantIdsJson).FirstOrDefault(g => g.SecretId == s.Id)?.InheritToChildren == true }) });
     }
@@ -938,10 +1158,16 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var delivery = string.IsNullOrWhiteSpace(body.Delivery) ? SessionSecretDelivery.Env : body.Delivery.Trim().ToLowerInvariant();
-        if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env' or 'file'" });
+        if (!SessionSecretDelivery.IsValid(delivery)) return BadRequest(new { error = "delivery must be 'env', 'file' or 'browser'" });
+        string? site = null;
+        if (delivery == SessionSecretDelivery.Browser)
+        {
+            try { site = BrowserSites.Normalize([body.Site]) is [var only] ? only : null; }
+            catch (ArgumentException e) { return BadRequest(new { error = e.Message }); }
+            if (site is null) return BadRequest(new { error = "a browser secret needs the site you want to sign in to" });
+        }
         var name = body.Name?.Trim() ?? "";
         if (SessionSecretStore.NameError(name, delivery) is { } nameError) return BadRequest(new { error = nameError });
-        var purpose = CleanPurpose(body.Purpose);
 
         var open = await _secretRequests.ListPendingAsync(rec.Owner, rec.Id, ct);
         // An answer in progress is already in the session but may still be taken back, so it is
@@ -952,27 +1178,45 @@ public sealed class InternalController : ControllerBase
 
         var held = await _svc.SessionSecretIdsAsync(rec.Owner, rec, ct);
         var existing = (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
-            .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
-        if (existing is not null)
+            .FirstOrDefault(s => held.Contains(s.Id) && string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)
+                // Selected, but it does not arrive: the owner is asked for one that does.
+                && !SessionSecretStore.IsWithheld(s.Name, s.Delivery)
+                // A variable or file of that name is no answer to a request for the browser, nor the other way round.
+                && (s.Delivery == SessionSecretDelivery.Browser) == (site is not null));
+        // One the session has, but not for this website, is asked for again: its owner may add the site.
+        if (existing is not null && (site is null || existing.Sites?.Contains(site) == true))
             return Ok(new { status = SecretRequest.Provided, name = existing.Name, delivery = existing.Delivery,
                 restartRequired = existing.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });
 
         // Asking again for the same name waits on the request already open instead of posting a
         // second question for it.
-        if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)) is { } same)
+        if (open.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase) && r.Site == site) is { } same)
             return Ok(new { id = same.Id, status = same.PublicStatus });
         if (open.Count >= MaxOpenSecretRequests)
             return StatusCode(StatusCodes.Status429TooManyRequests, new { error = "too many open secret requests" });
 
+        // Before the cut, and before the first copy exists: the web app and the chats show the same text.
+        string? purpose;
+        try { purpose = CleanPurpose(string.IsNullOrWhiteSpace(body.Purpose) ? null : await _svc.MaskSessionSecretsAsync(id, body.Purpose, ct)); }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code });
+        }
+
         var request = new SecretRequest
         {
             Id = Guid.NewGuid().ToString("n")[..12], SessionId = rec.Id, Owner = rec.Owner,
-            Name = name, Delivery = delivery, Purpose = purpose
+            Name = name, Delivery = delivery, Purpose = purpose, Site = site
         };
         await _secretRequests.CreateAsync(request, ct);
         await _store.SetQuestionPendingAsync(id, true, ct);
         var link = _frontendOrigin is null ? "Settings → Secrets" : $"{_frontendOrigin}/settings/secrets?request={request.Id}";
-        var kind = delivery == SessionSecretDelivery.File ? "file" : "environment variable";
+        var kind = delivery switch
+        {
+            SessionSecretDelivery.File => "file",
+            SessionSecretDelivery.Browser => $"to sign in to {site}",
+            _ => "environment variable"
+        };
         await NotifyAllAsync(rec, "question",
             $"The agent asks for a secret: {name} ({kind}){(purpose is null ? "" : $" — {purpose}")}. Add it in the web app: {link}", ct);
         return Ok(new { id = request.Id, status = request.Status });
@@ -1013,7 +1257,7 @@ public sealed class InternalController : ControllerBase
             // Given up on: the answer being delivered is taken back, so it never was one.
             return Ok(new { id = request.Id, status = request.PublicStatus });
         var secret = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).FirstOrDefault(s => s.Id == request.SecretId);
-        return secret is null
+        return secret is null || SessionSecretStore.IsWithheld(secret.Name, secret.Delivery)
             ? Ok(new { id = request.Id, status = SecretRequest.Refused })
             : Ok(new { id = request.Id, status = request.Status, name = secret.Name, delivery = secret.Delivery,
                 restartRequired = secret.Delivery == SessionSecretDelivery.Env && await _svc.SecretEnvironmentChangedAsync(rec.Id, ct) });
@@ -1042,7 +1286,7 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        try { return Ok(AgentDecision(await _decisions.CreateAsync(rec, body, ct))); }
+        try { return Ok(await AgentDecisionAsync(await _decisions.CreateAsync(rec, body, ct), ct)); }
         catch (DecisionRefusedException refused) { return StatusCode(refused.Status, new { error = refused.Code }); }
     }
 
@@ -1053,7 +1297,7 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        return await _decisions.GetForSessionAsync(rec, reqId, ct) is { } r ? Ok(AgentDecision(r)) : NotFound();
+        return await _decisions.GetForSessionAsync(rec, reqId, ct) is { } r ? Ok(await AgentDecisionAsync(r, ct)) : NotFound();
     }
 
     /// <summary>The agent withdraws its request; the final state may be "answered" when an answer won the race.</summary>
@@ -1063,17 +1307,24 @@ public sealed class InternalController : ControllerBase
         if (_decisions is null) return NotFound();
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
-        return await _decisions.CancelAsync(rec, reqId, ct) is { } r ? Ok(AgentDecision(r)) : NotFound();
+        return await _decisions.CancelAsync(rec, reqId, ct) is { } r ? Ok(await AgentDecisionAsync(r, ct)) : NotFound();
     }
 
-    // What the agent learns: the answer and who gave it, so it can say "decided by …" in its own
-    // report. Not the context or the options it sent itself; the question, because decision_wait
-    // knows only an id, and typed text means little without what it answers.
-    private static object AgentDecision(DecisionRequest r) => new
+    // The runtime has the original labels. Keep the answer format stable across edits to the owner’s settings.
+    private async Task<object> AgentDecisionAsync(DecisionRequest r, CancellationToken ct)
     {
-        id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
-        answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
-    };
+        if (r.IndexOnly || await _decisions!.UseIndicesAsync(r.Owner, ct))
+            return new
+            {
+                id = r.Id, status = r.Status, answer = r.AnswerOption is null ? r.Answer : null, option = r.AnswerOption,
+                answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
+            };
+        return new
+        {
+            id = r.Id, status = r.Status, question = r.Question, answer = r.Answer, option = r.AnswerOption,
+            answeredBy = r.AnsweredBy, answeredVia = r.AnsweredVia, resolvedAt = r.ResolvedAt, deadlineAt = r.DeadlineAt
+        };
+    }
 
     /// <summary>Lists direct children of this session (same owner, ParentSessionId == id).</summary>
     [HttpGet("children")]
@@ -1083,7 +1334,18 @@ public sealed class InternalController : ControllerBase
         if (rec is null) return Unauthorized();
 
         var all = await _svc.ListSessionsAsync(rec.Owner, ct);
-        return Ok(all.Where(s => s.ParentSessionId == id).ToList());
+        var indices = (await _svc.ListSessionSecretsAsync(rec.Owner, ct)).Any(s => s.Delivery == SessionSecretDelivery.Browser);
+        return Ok(all.Where(s => s.ParentSessionId == id).Select(s => indices ? s with { QuestionTitle = null } : s).ToList());
+    }
+
+    [HttpPost("peer/{childId}/control/{operation}")]
+    public async Task<IActionResult> Control(string id, string childId, string operation, ControlRequest request,
+        [FromServices] AgentControls controls, CancellationToken ct)
+    {
+        if (await AuthAsync(id, ct) is not { } caller) return Unauthorized();
+        if (operation is not ("resume" or "pause")) return NotFound();
+        return Ok(await controls.ActAsync(new(caller.Owner, $"Session {caller.Id}", caller), childId,
+            operation == "resume", request, ct));
     }
 
     /// <summary>Reads owned fleet status or sanitized status granted by named sharing.</summary>
@@ -1096,7 +1358,9 @@ public sealed class InternalController : ControllerBase
         if (fleet.Any(s => s.Id == childId))
         {
             var info = await _svc.GetSessionAsync(rec.Owner, childId, ct);
-            return info is null ? NotFound() : Ok(info);
+            if (info is null) return NotFound();
+            return Ok(info.QuestionTitle is not null && (await _svc.ListSessionSecretsAsync(rec.Owner, ct))
+                .Any(s => s.Delivery == SessionSecretDelivery.Browser) ? info with { QuestionTitle = null } : info);
         }
         if (await _store.GetAsync(rec.Owner, childId, ct) is not null) return NotFound();
         var shared = _access is null ? null : await _access.ResolveUserAsync(rec.Owner, childId, ct);
@@ -1211,9 +1475,11 @@ public sealed class InternalController : ControllerBase
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
 
-        var scope = await OwnedFleetAsync(rec, ct);
+        IReadOnlyList<SessionInfo> scope;
+        try { scope = await OwnedFleetAsync(rec, ct); }
+        catch (Exception e) when (ClusterSilent(e, ct)) { return TryAgain("The list is not available right now. Ask again in about half a minute."); }
         var result = scope.Select(s => new ProjectAgentInfo(s.Id, s.Title, s.Description, s.Phase, s.Mode,
-            s.Agent, s.QuestionPending, s.CreatedAt, Self: s.Id == rec.Id, Owner: rec.Owner)).ToList();
+            s.Agent, s.QuestionPending, s.CreatedAt, Self: s.Id == rec.Id, Owner: rec.Owner, StartProblem: s.StartProblem)).ToList();
         if (_sharing is not null && _access is not null)
         {
             IReadOnlyList<SharedSessionInfo> candidates;
@@ -1241,6 +1507,20 @@ public sealed class InternalController : ControllerBase
         var parentOf = ParentLookup(self, all);
         return all.Where(s => s.Id == self.Id || IsFleetPeer(self, s.Id, s.ProjectId, parentOf)).ToList();
     }
+
+    // As a plain 500 an agent does not learn that the same request helps later, and gives up or writes something else.
+    private const string NotSent = "The message was not sent. Send it again in about half a minute.";
+
+    /// <summary>The texts of an agent with the names of its session's secrets. The limit ends the lookup too, not only the wait for it.</summary>
+    private async Task<IReadOnlyList<string>> NamedAsync(string id, IReadOnlyList<string> texts, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(AgentMessaging.SecretsLimit);
+        return await _svc.MaskSessionTextsAsync(id, texts, limit.Token).WaitAsync(limit.Token);
+    }
+
+    private ObjectResult TryAgain(string message) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code, message });
 
     // Peers are the sessions of the same project plus the session's own line: its ancestors and
     // descendants. The line is what session_create builds, and a child started outside any
@@ -1350,13 +1630,27 @@ public sealed class InternalController : ControllerBase
         IReadOnlyList<SessionInfo> all = [];
         if (!crossOwner)
         {
-            all = await OwnedFleetAsync(rec, ct);
+            try { all = await OwnedFleetAsync(rec, ct); }
+            catch (Exception e) when (ClusterSilent(e, ct)) { return TryAgain(NotSent); }
             if (!all.Any(s => s.Id == target.Id)) return NotFound();
         }
 
         var (priority, interrupt) = AgentMessaging.ResolveFlags(body.Priority, body.Interrupt);
         if (AgentMessaging.RequiresChatInbox(target.UiMode, priority))
             return Conflict(new { code = ChatInboxUnsupportedException.Code, message = ChatInboxUnsupportedException.Detail });
+        // Before it is stored, so that every way the message takes from here has the same text. Without an answer
+        // nothing is stored: the agent sends it again, and a message that is kept as it was could not be taken back.
+        string? replaced;
+        try
+        {
+            var named = (await NamedAsync(id, [text], ct))[0];
+            replaced = AgentMessaging.ReplacedNote(text, named);
+            text = named;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return TryAgain(NotSent);
+        }
         var message = new SessionMessageRecord
         {
             Id = Guid.NewGuid().ToString("n")[..12],
@@ -1374,11 +1668,11 @@ public sealed class InternalController : ControllerBase
         // Best-effort visibility beyond the pull inbox: the same fan-out that carries
         // question/finished events to Slack/Telegram/n8n. The web app reads the message
         // itself from the public messages endpoint.
-        await NotifyAllAsync(target, "agent-message",
-            $"Agent \"{message.FromTitle ?? rec.Title}\" sent a message to \"{target.Title}\": {Truncate(text, 300)}", ct);
+        await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced,
+            AgentMessageDispatch.DeliveryNote(message, delivery)));
     }
 
     /// <summary>
@@ -1415,9 +1709,26 @@ public sealed class InternalController : ControllerBase
             : new Dictionary<string, string>();
         var messages = taken.Select(m => new AgentMessageInfo(
             m.Id, m.FromSessionId,
-            m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
-            m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
+            TypedText.Name(m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId))),
+            TypedText.Body(m.Body), m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
         return Ok(new { messages });
+    }
+
+    // The message itself is stored already, so a store that does not answer costs its text here and nothing else.
+    private async Task<string> AgentMessageNoticeAsync(SessionRecord from, SessionMessageRecord message, SessionRecord target, string text, CancellationToken ct)
+    {
+        try
+        {
+            var sender = await _svc.OwnerMaskAsync(from.Owner, ct);
+            var receiver = target.Owner == from.Owner ? sender : await _svc.OwnerMaskAsync(target.Owner, ct);
+            string Prepared(string? value) => receiver(sender(value ?? ""));
+            return $"Agent \"{Prepared(message.FromTitle ?? from.Title)}\" sent a message to \"{Prepared(target.Title)}\": " +
+                Truncate(Prepared(text), 300);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return $"Agent #{ChatFormatting.Tag(from.Id)} sent a message to #{ChatFormatting.Tag(target.Id)}.";
+        }
     }
 
     private static string Truncate(string text, int max) =>

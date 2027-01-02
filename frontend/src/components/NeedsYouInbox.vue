@@ -10,6 +10,7 @@ import { blockingItems } from '../lib/inbox.js'
 import { permissionTitle } from '../lib/permissions.js'
 import { visibleText } from '../lib/visible-text.js'
 import { vScrollStop } from '../lib/scroll-stop.js'
+import BrowserUploadCard from './BrowserUploadCard.vue'
 import DecisionAnswer from './DecisionAnswer.vue'
 
 const props = defineProps({
@@ -155,7 +156,8 @@ onBeforeUnmount(() => clearInterval(clock))
           <span class="age" :title="item.createdAt">{{ age(item.createdAt, now) }}{{ item.createdAt && age(item.createdAt, now) !== 'just now' ? ' ago' : '' }}</span>
         </div>
 
-        <template v-if="item.kind === 'decision'">
+        <BrowserUploadCard v-if="item.kind === 'upload'" :request="item" @done="done(item)" />
+        <template v-else-if="item.kind === 'decision'">
           <div class="question" data-inbox-question>{{ item.question }}</div>
           <div v-if="item.context" v-scroll-stop class="context">{{ item.context }}</div>
           <div v-if="item.deadlineAt" class="deadline">{{ deadlineLabel(item.deadlineAt, now) }}</div>
@@ -178,7 +180,7 @@ onBeforeUnmount(() => clearInterval(clock))
           <div class="question">
             <template v-if="item.question">{{ item.question }}</template><template v-else>The agent asks you to choose.</template>
           </div>
-          <div class="actions answer-controls"><button type="button" class="primary" @click.stop="emit('select', item.sessionId)"><kbd>o</kbd>Open and answer</button></div>
+          <div class="actions answer-controls"><button type="button" class="primary" @click.stop="emit('select', item.sessionId)"><kbd>o</kbd>{{ item.kind === 'files' ? 'Open task' : 'Open and answer' }}</button></div>
         </template>
         <p v-if="errors[item.key]" class="err" role="alert">{{ errors[item.key] }}</p>
       </article>

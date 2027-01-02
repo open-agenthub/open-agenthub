@@ -5,6 +5,10 @@ namespace AgentHub.Api.Files;
 
 public interface ISessionFileRegistry
 {
+    Task<AgentFileRemoval> RemoveAgentFileAsync(string sessionId, string owner, string id, Guid batch, CancellationToken ct) =>
+        throw new NotSupportedException();
+    Task<IReadOnlyList<FileDeletion>> DeletionsAsync(string sessionId, CancellationToken ct) =>
+        throw new NotSupportedException();
     Task InitializeAsync(CancellationToken ct = default);
     Task InsertAsync(SessionFileRecord file, CancellationToken ct = default);
     async Task<SessionFileReservationResult> TryReserveAsync(
@@ -64,7 +68,7 @@ public interface ISessionFileRegistry
         Task.FromResult<SessionFileStreamTicket?>(null);
 }
 
-public sealed class PostgresSessionFileRegistry : ISessionFileRegistry
+public sealed partial class PostgresSessionFileRegistry : ISessionFileRegistry
 {
     private const string FileColumns = """
         id, session_id, owner, name, extension, declared_mime_type,
@@ -103,6 +107,8 @@ public sealed class PostgresSessionFileRegistry : ISessionFileRegistry
                 completed_at TIMESTAMPTZ,
                 expires_at TIMESTAMPTZ
             );
+            ALTER TABLE session_files ADD COLUMN IF NOT EXISTS agent_deleted_at TIMESTAMPTZ;
+            ALTER TABLE session_files ADD COLUMN IF NOT EXISTS agent_delete_batch UUID;
             CREATE INDEX IF NOT EXISTS idx_session_files_session_created
                 ON session_files(session_id, created_at, id);
             CREATE INDEX IF NOT EXISTS idx_session_files_active_usage
@@ -387,7 +393,9 @@ public sealed class PostgresSessionFileRegistry : ISessionFileRegistry
             SELECT @session, @fileId, 1, @presenter, now()
             WHERE @fileId IS NULL OR EXISTS (
                 SELECT 1 FROM session_files
-                WHERE session_id = @session AND id = @fileId AND state = 'Ready')
+                WHERE session_id = @session AND id = @fileId AND state = 'Ready'
+                -- Hold the selection through the upsert so deletion sees the new presentation.
+                FOR SHARE)
             ON CONFLICT (session_id) DO UPDATE
             SET file_id = EXCLUDED.file_id,
                 revision = session_file_presentations.revision + 1,
@@ -480,7 +488,8 @@ public sealed class PostgresSessionFileRegistry : ISessionFileRegistry
         await using var command = _db.CreateCommand($"""
             UPDATE session_files
             SET state = 'Expired'
-            WHERE state IN ('Reserved', 'Uploading') AND created_at < @cutoff
+            WHERE (state IN ('Reserved', 'Uploading') AND created_at < @cutoff)
+               OR (state = 'Failed' AND created_at < now() - interval '24 hours')
             RETURNING {FileColumns}
             """);
         command.Parameters.AddWithValue("cutoff", EnsureUtc(cutoff));

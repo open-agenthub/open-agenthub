@@ -120,7 +120,7 @@ describe('the MCP servers of a project', () => {
     const buttons = wrapper.findAll('.row button')
     buttons.at(-1).element.focus()
     await buttons.at(-1).trigger('keydown', { key: 'Tab' })
-    expect(document.activeElement).toBe(wrapper.get('[data-project-mcp="m1"]').element)
+    expect(document.activeElement).toBe(wrapper.get('[data-project-secret-add]').element)
     await wrapper.get('[data-project-mcp="m1"]').setValue(false)
     await wrapper.get('[data-project-secrets-save]').trigger('click')
     await flushPromises()
@@ -170,11 +170,11 @@ describe('the MCP servers of a project', () => {
   })
 
   it('that could not leave a routine keep the project, and the sidebar says so', async () => {
-    vi.stubGlobal('confirm', () => true)
     mocks.api.deleteProject.mockRejectedValue(new Error('Try again to finish.'))
-    const wrapper = mount(ProjectSidebar, { props: { projects: [{ ...project, sortOrder: 0 }], sessions: [], active: null, query: '' } })
+    const wrapper = mount(ProjectSidebar, { global: { stubs: { teleport: true } }, props: { projects: [{ ...project, sortOrder: 0 }], sessions: [], active: null, query: '' } })
     await wrapper.get('[data-project-menu="p1"] button').trigger('click')
     await wrapper.findAll('button').find(b => b.text() === 'Delete project').trigger('click')
+    await wrapper.get('dialog form').trigger('submit')
     await flushPromises()
     expect(wrapper.get('[role="alert"]').text()).toContain('“Ops” was not deleted: Try again to finish.')
     expect(wrapper.emitted('projects-changed')).toHaveLength(1)
@@ -193,4 +193,15 @@ describe('the MCP servers of a project', () => {
     expect(mocks.api.deleteProject).toHaveBeenCalledWith('p1')
     expect(wrapper.emitted('projects-changed')).toHaveLength(2)
   })
+})
+
+it('starts with agent controls enabled and saves only the changed switch', async () => {
+  const wrapper = mount(ProjectSettingsDialog, { props: { project } })
+  await flushPromises()
+  const check = wrapper.get('[data-project-agent-controls]')
+  expect(check.element.checked).toBe(true)
+  await check.setValue(false)
+  await wrapper.get('[data-project-secrets-save]').trigger('click')
+  expect(mocks.api.updateProject).toHaveBeenCalledWith(project.id, { agentControls: false })
+  wrapper.unmount()
 })

@@ -34,6 +34,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
+    private readonly AgentHub.Api.Ee.Sharing.SharedChatRelay? _shared;
     private readonly SlackSenderGate _senders;
     private readonly ISlackTargetResolver? _targets;
     private readonly int _agentPort;
@@ -44,17 +45,22 @@ public sealed class SlackSocketModeService : BackgroundService
     private readonly ChatCompletions? _completions;
     private readonly IDecisionRequestStore? _decisionRequests;
 
+    private readonly AgentHub.Api.Chat.ChatTitles _titles;
+
     public SlackSocketModeService(SlackOptions opts, IEnterpriseLicense license, SlackClient slack,
         SlackThreadStore threads, AgentHub.Api.Permissions.PermissionStore permissions,
         ISessionService sessions, UserDirectory users, ChatRepoService repos, WorkingIndicator indicator,
         IAgentPodRequests pods, SlackSenderGate senders, IConfiguration cfg, ILogger<SlackSocketModeService> log,
         DecisionRequestService? decisions = null, IDecisionRequestStore? decisionRequests = null, ChatCompletions? completions = null, ISlackTargetResolver? targets = null,
-        ChatFollowUps? followUps = null)
+        ChatFollowUps? followUps = null,
+        AgentHub.Api.Ee.Sharing.SharedChatRelay? sharedQuestions = null)
     {
         _targets = targets;
+        _titles = new(() => sessions);
         _followUps = followUps;
         _completions = completions;
         _decisions = decisions; _decisionRequests = decisionRequests;
+        _shared = sharedQuestions;
         _pods = pods; _senders = senders;
         _opts = opts; _license = license; _slack = slack; _threads = threads; _permissions = permissions;
         _sessions = sessions; _users = users; _repos = repos; _indicator = indicator;
@@ -79,8 +85,8 @@ public sealed class SlackSocketModeService : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             try { await RunOnceAsync(stoppingToken); }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex) { _log.LogWarning(ex, "Slack Socket Mode connection dropped; reconnecting in 5s"); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken)) { _log.LogWarning(ex, "Slack Socket Mode connection dropped; reconnecting in 5s"); }
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }
         }
     }
@@ -131,7 +137,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleEventAsync(JsonElement root, CancellationToken ct)
     {
         try { await HandleEventCoreAsync(root, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { _log.LogWarning(ex, "Handling a Slack event failed; continuing"); }
     }
 
@@ -166,10 +172,18 @@ public sealed class SlackSocketModeService : BackgroundService
         var thread = await _threads.GetByThreadTsAsync(threadTs, ct);
         if (thread is null)
         {
+            if (_decisions is not null && _shared?.Chat<AgentHub.Api.Ee.Sharing.SharedSlackChat>() is { Enabled: true } copies &&
+                await copies.HandleReplyAsync(_shared, ev, threadTs, Unescape(textReply), ids.Length > 0, _decisions, ct)) return;
             if (await HandlePromptReplyAsync(ev, threadTs, textReply, ids.Length > 0, ct)) return;
             if (ev.TryGetProperty("channel", out var channelValue) && channelValue.GetString() is { } channel &&
                 await _threads.IsDeletedThreadAsync(channel, threadTs, ct))
                 await _slack.PostMessageAsync(channel, DeletedThreadAnswer, threadTs, ct);
+            // A copy whose share ended has no receipt any more. In the direct conversation the message above is then
+            // the bot's own, and silence would look like an accepted answer.
+            else if (channelValue.ValueKind == JsonValueKind.String && channelValue.GetString() is ['D', ..] dm &&
+                ev.TryGetProperty("user", out var writing) && writing.GetString() is { } person &&
+                ev.TryGetProperty("parent_user_id", out var parent) && parent.GetString() != person)
+                await _slack.PostEphemeralAsync(dm, person, $":information_source: {AgentHub.Api.Ee.Sharing.SharedChatRelay.Invalid}", threadTs, ct);
             return;
         }
 
@@ -196,6 +210,12 @@ public sealed class SlackSocketModeService : BackgroundService
             return;
         }
 
+        if (info.WaitingForFiles is not null)
+        {
+            if (sender is not null && await CurrentAsync(ct))
+                await _slack.PostEphemeralAsync(thread.Channel, sender, "Reply not sent. Wait for the task files to finish uploading, then send it again.", threadTs, ct);
+            return;
+        }
         if (_followUps is not null && (ids.Length > 0 || ChatFollowUps.Qualifies(info)))
         {
             if (!ev.TryGetProperty(shared ? "channel_id" : "channel", out var origin) || origin.GetString() != thread.Channel) return;
@@ -213,7 +233,7 @@ public sealed class SlackSocketModeService : BackgroundService
                 {
                     if (sender is not null && await CurrentAsync(token))
                         await _slack.PostEphemeralAsync(thread.Channel, sender, message, threadTs, token);
-                }, ct, attachments);
+                }, ct, attachments, sender);
             return;
         }
         if (ids.Length > 0 || info.PodIp is not { Length: > 0 } podIp || info.Phase != "Running")
@@ -224,13 +244,29 @@ public sealed class SlackSocketModeService : BackgroundService
 
         try
         {
-            await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, textReply, ct,
-                _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct));
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct, textReply);
+            var handled = _shared is null ? (bool?)null :
+                await _shared.OwnerAnswerAsync(info.Agent, thread.SessionId, thread.Owner, writer, podIp, textReply,
+                    null, begin, async message =>
+                    {
+                        if (sender is not null && await CurrentAsync(ct))
+                            await _slack.PostEphemeralAsync(thread.Channel, sender, message, threadTs, ct);
+                    }, ct, async () => _license.Enabled &&
+                        await _senders.CheckAsync(sender, thread.Owner, thread.SessionId, ct) is { Allowed: true } check &&
+                        check.Principal == writer);
+            if (handled == false) return;
+            if (handled is null)
+                await AgentTerminal.SendInputAsync(_pods, thread.SessionId, podIp, _agentPort, info.Agent, textReply, ct, begin);
         }
         catch (AgentPodNotConfirmedException)
         {
             // The stored address is no longer this session's pod (#229); the reply goes nowhere.
             if (await CurrentAsync(ct)) await _slack.PostMessageAsync(thread.Channel, ":warning: Session is not running — cannot deliver the reply.", threadTs, ct);
+            return;
+        }
+        catch (AgentDialogOpenException e)
+        {
+            if (await CurrentAsync(ct)) await _slack.PostMessageAsync(thread.Channel, ChatFormatting.DialogAnswer(e.Takes, SessionLink(thread.SessionId)), threadTs, ct);
             return;
         }
         await _sessions.TouchActivityAsync(thread.Owner, thread.SessionId, ct);
@@ -292,7 +328,7 @@ public sealed class SlackSocketModeService : BackgroundService
         {
             info = await _sessions.CreateSessionAsync(user.Owner, new CreateSessionRequest
             {
-                Title = ChatFormatting.TitleFromPrompt(rest),
+                Title = ChatFormatting.TitleFromPrompt(await _titles.ForChatAsync(user.Owner, rest, ct)),
                 Mode = SessionMode.Autonomous,
                 Prompt = rest,
                 Repos = resolution.Repos.ToList()
@@ -312,7 +348,7 @@ public sealed class SlackSocketModeService : BackgroundService
 
         // Open the session's thread right here (same header as the notifier's first
         // contact) so replies in it drive the session from the start.
-        var header = $":robot_face: *Open AgentHub* · *{Escape(info.Title)}* (`{info.Mode}`)\n" +
+        var header = $":robot_face: *Open AgentHub* · *{Escape((await _titles.ForChatAsync(user.Owner, info.Title, ct)).Or(info.Id))}* (`{info.Mode}`)\n" +
                      $"Session `{info.Id}` — owner `{user.Owner}`\n" +
                      (string.IsNullOrEmpty(_frontendOrigin) ? "" : $"<{_frontendOrigin}/s/{info.Id}|Open the session ↗>\n") +
                      "_Reply in this thread to talk to the agent. !status shows progress._";
@@ -346,11 +382,13 @@ public sealed class SlackSocketModeService : BackgroundService
         await _slack.PostMessageAsync(channel, Escape(text), null, ct);
     }
 
+    private string? SessionLink(string sessionId) => _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{sessionId}";
+
     /// <summary>Answers a "!status" thread reply with the session's current state.</summary>
     private async Task PostStatusAsync(SlackThread thread, string threadTs, SessionInfo live, CancellationToken ct)
     {
         var pendingTool = await _permissions.GetPendingBySessionAsync(thread.SessionId, ct);
-        var link = _frontendOrigin.Length == 0 ? null : $"{_frontendOrigin}/s/{thread.SessionId}";
+        var link = SessionLink(thread.SessionId);
         var text = AgentHub.Api.Chat.ChatFormatting.StatusText(
             live?.Phase ?? "Unknown", live?.QuestionPending ?? false,
             pendingTool is null ? null : Escape(pendingTool), link, live?.Agent);
@@ -362,7 +400,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleInteractiveAsync(JsonElement root, CancellationToken ct)
     {
         try { await HandleInteractiveCoreAsync(root, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { _log.LogWarning(ex, "Handling a Slack interaction failed; continuing"); }
     }
 
@@ -379,6 +417,14 @@ public sealed class SlackSocketModeService : BackgroundService
         if (!p.TryGetProperty("actions", out var actions) || actions.GetArrayLength() == 0) return;
 
         var actionId = actions[0].TryGetProperty("action_id", out var a) ? a.GetString() ?? "" : "";
+        if (actionId.StartsWith(AgentHub.Api.Ee.Sharing.SharedChatRelay.Action, StringComparison.Ordinal))
+        {
+            var (from, thread) = Container(p);
+            var message = p.TryGetProperty("container", out var c) && c.TryGetProperty("message_ts", out var ts0) ? ts0.GetString() : null;
+            if (_decisions is not null && _shared?.Chat<AgentHub.Api.Ee.Sharing.SharedSlackChat>() is { } copies)
+                await copies.HandleButtonAsync(_shared, actionId, from, message, thread, SlackUserId(p), _decisions, ct);
+            return;
+        }
         if (DecisionAction.TryParse(actionId, out var option, out var decisionId))
         {
             await HandleDecisionClickAsync(p, decisionId, option, ct);
@@ -397,17 +443,32 @@ public sealed class SlackSocketModeService : BackgroundService
         var ts = container.ValueKind == JsonValueKind.Object && container.TryGetProperty("message_ts", out var mts)
             ? mts.GetString() : null;
 
-        // A click only carries the request id; the request names its session and owner, and
-        // the clicker must be allowed to write to that session before anything is decided —
-        // or even reported, since "Already decided" would rewrite the owner's prompt.
-        var request = await _permissions.GetAsync(reqId, ct: ct);
-        if (request is null) return;
+        // A refusal must leave the owner's buttons intact, including on a late click.
         var threadTs = container.ValueKind == JsonValueKind.Object && container.TryGetProperty("thread_ts", out var tts)
             ? tts.GetString() : null;
-        if (await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel ?? request.Channel, threadTs, ct) is null)
+        PermissionRequest? request;
+        try
+        {
+            request = await _permissions.GetAsync(reqId, ct: ct);
+            if (request is null || !request.MatchesPrompt("slack", channel, ts)) return;
+            var principal = await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel, threadTs, ct);
+            if (principal is null) return;
+            if (principal != request.Owner)
+            {
+                await NotifyDecisionAsync(channel, slackUserId, threadTs,
+                    "Only the session owner can allow or deny this request.", ct);
+                return;
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Slack button check failed");
+            await NotifyDecisionAsync(channel, slackUserId, threadTs, RetryButton, ct);
             return;
+        }
 
-        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct);
+        // Notification preferences govern updates to the channel, not the sender's identity.
+        var resolved = await _permissions.ResolveAsync(reqId, decision, request.SessionId, ct, request.Owner, "slack");
         if (_targets is not null && await _targets.ForThreadAsync(request.Owner,
             await _threads.GetBySessionAsync(request.SessionId, ct), ct) != (channel ?? request.Channel)) return;
         if (resolved is null)
@@ -415,7 +476,8 @@ public sealed class SlackSocketModeService : BackgroundService
             // Already decided or expired (or unknown) — reflect the final state instead
             // of leaving the click apparently dead.
             var existing = await _permissions.GetAsync(reqId, ct: ct);
-            if (existing is { Channel: not null, MessageTs: not null })
+            if (existing is { Channel: not null, MessageTs: not null } && existing.Owner == request.Owner &&
+                existing.MatchesPrompt("slack", channel, ts))
                 await _slack.UpdateMessageAsync(existing.Channel, existing.MessageTs,
                     existing.Decision == "expired"
                         ? SlackPermissionNotifier.ExpiredMessage(existing.Tool)
@@ -442,10 +504,24 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleDecisionClickAsync(JsonElement p, string id, int? option, CancellationToken ct)
     {
         if (_decisions is null || _decisionRequests is null) return;
-        if (await _decisionRequests.GetAsync(id, ct) is not { } request) return;
         var slackUser = SlackUserId(p);
         var (channel, threadTs) = Container(p);
-        var principal = await DecisionSenderAsync(slackUser, request, channel, threadTs, ct);
+        DecisionRequest? request;
+        string? principal;
+        try
+        {
+            request = await _decisionRequests.GetAsync(id, ct);
+            if (request is null || channel is null || !p.TryGetProperty("container", out var container) ||
+                !container.TryGetProperty("message_ts", out var ts) || ts.GetString() is not { } message ||
+                !request.MatchesPrompt(SlackDecisionRelay.Platform, channel, message)) return;
+            principal = await DecisionSenderAsync(slackUser, request, channel, threadTs, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(ex, "Slack decision check failed");
+            await NotifyDecisionAsync(channel, slackUser, threadTs, RetryButton, ct);
+            return;
+        }
         if (principal is null) return;
 
         if (option is null)
@@ -457,7 +533,7 @@ public sealed class SlackSocketModeService : BackgroundService
                 await NotifyDecisionAsync(channel, slackUser, threadTs, "This request was already answered, withdrawn or expired.", ct);
                 return;
             }
-            await _slack.OpenViewAsync(trigger, SlackDecisionRelay.TextModal(request), ct);
+            await _slack.OpenViewAsync(trigger, SlackDecisionRelay.TextModal(await _decisions.ShownAsync(request, ct)), ct);
             return;
         }
         await AnswerDecisionAsync(principal, request, new DecisionAnswerBody(option, null), channel, slackUser, threadTs, ct);
@@ -508,8 +584,8 @@ public sealed class SlackSocketModeService : BackgroundService
     {
         var decision = await _senders.CheckAsync(slackUser, request.Owner, request.SessionId, ct);
         if (decision.Allowed) return decision.Principal;
-        if (decision.Notice is { } notice && channel is not null && slackUser is not null)
-            await _slack.PostEphemeralAsync(channel, slackUser, notice, threadTs, ct);
+        if (decision.Notice is not null || channel is null)
+            await NotifyDecisionAsync(channel, slackUser, threadTs, decision.Notice ?? "This answer was not accepted.", ct);
         return null;
     }
 
@@ -523,8 +599,12 @@ public sealed class SlackSocketModeService : BackgroundService
         }
     }
 
+    private const string RetryButton = "Could not check this button. Please try again.";
+
     private Task NotifyDecisionAsync(string? channel, string? slackUser, string? threadTs, string text, CancellationToken ct)
-        => channel is null || slackUser is null ? Task.CompletedTask
+        // A modal can arrive before its prompt reference. Address the sender directly then.
+        => slackUser is null ? Task.CompletedTask
+            : channel is null ? _slack.PostMessageAsync(slackUser, text, null, ct)
             : _slack.PostEphemeralAsync(channel, slackUser, $":information_source: {text}", threadTs, ct);
 
     private static string? SlackUserId(JsonElement p) =>
@@ -553,7 +633,7 @@ public sealed class SlackSocketModeService : BackgroundService
 
     private const string DeletedThreadAnswer = ":wastebasket: This session was deleted. This thread remains as its history.";
 
-    private static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+    internal static string Escape(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
 
     // Message text arrives with these three encoded, unlike a modal's value; the answer is kept as typed.
     private static string Unescape(string s) => s.Replace("&lt;", "<").Replace("&gt;", ">").Replace("&amp;", "&");

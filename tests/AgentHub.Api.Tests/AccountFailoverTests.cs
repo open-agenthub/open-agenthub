@@ -130,6 +130,14 @@ public sealed class AccountFailoverTests
         Assert.Empty(notifier.Events);
     }
 
+    [Fact]
+    public async Task AResetOnAnotherDay_SaysWhichDay()
+    {
+        var notifier = new FakeNotifier();
+        await Failover(Sessions(Work), notifier).HandleAsync(Session(), new AccountExhaustedReport("mod", "seven_day", 100, Now.AddDays(3)), CancellationToken.None);
+        Assert.Contains($"resets {Now.AddDays(3).ToString("MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC", Assert.Single(notifier.Events).Message);
+    }
+
     // ------------------------------------------------------------------ switching
 
     [Fact]
@@ -277,6 +285,19 @@ public sealed class AccountFailoverTests
         Assert.Equal("five_hour", failover.Report!.Kind);
     }
 
+    [Theory]
+    [InlineData("tok-0123456789abcdef", "limit for [secret:TOKEN] reached")]
+    [InlineData(null, null)] // The store does not answer: the limit is handled, without the line.
+    public async Task Endpoint_PreparesTheLine_AndHandlesTheLimitWithoutItToo(string? value, string? expected)
+    {
+        var failover = new RecordingFailover();
+        FakeSessions.Value = value;
+        var result = await Internal(Session(), failover, token: "callback-token").AccountExhausted("s1",
+            new AccountExhaustedReport("output", Detail: "limit for tok-0123456789abcdef reached"), CancellationToken.None);
+        Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(expected, failover.Report!.Detail);
+    }
+
     [Fact]
     public async Task Endpoint_RefusesAWrongToken_AndAnUnknownSource()
     {
@@ -372,6 +393,10 @@ public sealed class AccountFailoverTests
 
     private sealed class FakeSessions : ISessionService
     {
+        public static string? Value;
+        public Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+            Value is null ? throw new HttpRequestException("no answer") : Task.FromResult(text.Replace(Value, "[secret:TOKEN]"));
+
         public bool Missing { get; init; }
         public SessionInfo? Info { get; set; }
         public Exception? SwitchThrows { get; set; }

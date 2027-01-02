@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using AgentHub.Api.Models;
 
@@ -22,6 +23,10 @@ namespace AgentHub.Api.Services;
 public static class SessionSecretStore
 {
     public const string IndexKey = "index";
+    /// <summary>Secrets for the browser are listed apart from the others. A hub from before them drops entries
+    /// with a delivery it does not know whenever it writes its index, so after a rollback the next change of any
+    /// secret would have removed them for good.</summary>
+    public const string BrowserIndexKey = "browser-index";
     private const string ValuePrefix = "value.";
 
     /// <summary>How many secrets a user may hold. With <see cref="MaxValueBytes"/> this keeps the
@@ -63,26 +68,43 @@ public static class SessionSecretStore
     /// given, and a secret request is exactly the place an agent could ask for one.</summary>
     public static readonly IReadOnlyList<string> ReservedEnvPrefixes =
     [
-        "AGENTHUB_", "LD_", "DYLD_", "NODE_", "NPM_CONFIG_", "GIT_", "SSH_", "LC_", "XDG_",
+        "AGENTHUB_", "LD_", "DYLD_", "NODE_", "BUN_", "NPM_CONFIG_", "GIT_", "SSH_", "LC_", "XDG_",
         "KUBERNETES_", "OTEL_", "ANTHROPIC_", "CLAUDE_", "CODEX_", "OPENAI_", "CURSOR_",
         "OPENCODE_", "OPENCLAW_"
     ];
 
-    public sealed record Entry(string Id, string Name, string Delivery, string? Description, DateTime UpdatedAt);
+    public sealed record Entry(string Id, string Name, string Delivery, string? Description, DateTime UpdatedAt,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? Sites = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AnyField = false);
 
-    public static SessionSecretInfo Info(Entry e) => new(e.Id, e.Name, e.Delivery, e.Description, e.UpdatedAt);
+    public static SessionSecretInfo Info(Entry e) => new(e.Id, e.Name, e.Delivery, e.Description, e.UpdatedAt, e.Sites, e.AnyField,
+        IsWithheld(e) ? WithheldNotice : null);
+
+    public const string WithheldNotice = "This name is reserved now, so no session receives this secret. Rename it or deliver it as a file.";
+
+    /// <summary>A variable stored before its name became reserved. It stays listed, masked, renamable and
+    /// removable like any other, but no session receives it.</summary>
+    public static bool IsWithheld(Entry e) => IsWithheld(e.Name, e.Delivery);
+
+    public static bool IsWithheld(string name, string delivery) => delivery == SessionSecretDelivery.Env && IsReservedEnvName(name);
 
     /// <summary>The stored entries whose value is present. Malformed metadata yields an empty list:
     /// it was validated when stored, so a bad document is corruption, and throwing here would stop
-    /// every session of that user from starting.</summary>
-    public static IReadOnlyList<Entry> Read(IDictionary<string, byte[]>? data)
+    /// every session of that user from starting.
+    /// A reserved name is not malformed: the reserved names grow with releases, and an entry dropped here
+    /// is gone from the index with the next write while its value stays behind, unlisted and unmasked.</summary>
+    public static IReadOnlyList<Entry> Read(IDictionary<string, byte[]>? data) =>
+        [.. ReadIndex(data, IndexKey).Where(e => e.Delivery != SessionSecretDelivery.Browser),
+         .. ReadIndex(data, BrowserIndexKey).Where(e => e.Delivery == SessionSecretDelivery.Browser)];
+
+    private static IReadOnlyList<Entry> ReadIndex(IDictionary<string, byte[]>? data, string key)
     {
-        if (data is null || !data.TryGetValue(IndexKey, out var raw)) return Array.Empty<Entry>();
+        if (data is null || !data.TryGetValue(key, out var raw)) return Array.Empty<Entry>();
         try
         {
             var parsed = JsonSerializer.Deserialize<List<Entry>>(raw, Json) ?? [];
             return parsed.Where(e => !string.IsNullOrEmpty(e.Id) && data.ContainsKey(ValueKey(e.Id))
-                    && SessionSecretDelivery.IsValid(e.Delivery) && NameError(e.Name, e.Delivery) is null)
+                    && SessionSecretDelivery.IsValid(e.Delivery) && FormatError(e.Name, e.Delivery) is null)
                 .ToList();
         }
         catch (JsonException)
@@ -108,13 +130,19 @@ public static class SessionSecretStore
     {
         var delivery = request.Delivery?.Trim().ToLowerInvariant();
         if (!SessionSecretDelivery.IsValid(delivery))
-            throw new ArgumentException("The delivery must be 'env' (environment variable) or 'file' (a file in ~/.secrets).");
+            throw new ArgumentException("The delivery must be 'env' (environment variable), 'file' (a file in ~/.secrets) or 'browser' (typed into the browser).");
         var name = request.Name?.Trim() ?? "";
-        if (NameError(name, delivery!) is { } error) throw new ArgumentException(error);
+        var entries = Read(data).ToList();
+        var id = string.IsNullOrWhiteSpace(request.Id) ? null : request.Id.Trim();
+        // An entry whose name became reserved after it was stored can still get another description or value.
+        var keepsName = id is not null && entries.Any(e => e.Id == id && e.Name == name && e.Delivery == delivery);
+        if (!keepsName && NameError(name, delivery!) is { } error) throw new ArgumentException(error);
         var description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
         if (description is { Length: > MaxDescriptionLength })
             throw new ArgumentException($"The description is limited to {MaxDescriptionLength} characters.");
 
+        var browser = delivery == SessionSecretDelivery.Browser;
+        var sites = browser && request.Sites is not null ? BrowserSites.Normalize(request.Sites) : null;
         byte[]? value = null;
         if (request.Value is not null)
         {
@@ -127,14 +155,13 @@ public static class SessionSecretStore
                 throw new ArgumentException($"A secret is limited to {MaxValueBytes / 1024} KiB.");
         }
 
-        var entries = Read(data).ToList();
-        var id = string.IsNullOrWhiteSpace(request.Id) ? null : request.Id.Trim();
         Entry entry;
         if (id is not null)
         {
             var index = entries.FindIndex(e => e.Id == id);
             if (index < 0) throw new ArgumentException($"No stored secret with id '{id}'.");
-            entry = entries[index] with { Name = name, Delivery = delivery!, Description = description, UpdatedAt = now };
+            entry = entries[index] with { Name = name, Delivery = delivery!, Description = description, UpdatedAt = now,
+                Sites = browser ? sites ?? entries[index].Sites : null, AnyField = browser && (request.AnyField ?? entries[index].AnyField) };
             entries[index] = entry;
         }
         else
@@ -145,8 +172,15 @@ public static class SessionSecretStore
             if (request.EnteredByCollaborator && entries.Count >= MaxEntries - OwnerReserve)
                 throw new SessionSecretConflictException("The owner needs room for more secrets.");
             if (entries.Count >= MaxEntries) throw new ArgumentException($"At most {MaxEntries} secrets can be stored.");
-            entry = new Entry(request.NewId ?? NewId(), name, delivery!, description, now);
+            entry = new Entry(request.NewId ?? NewId(), name, delivery!, description, now, sites, browser && request.AnyField == true);
             entries.Add(entry);
+        }
+        if (browser)
+        {
+            if (entry.Sites is not { Count: > 0 }) throw new ArgumentException("A secret for the browser needs at least one website.");
+            // The page would end the field or send the form at a line break.
+            if ((value ?? Value(data, entry.Id)) is { } typed && typed.Any(b => b is (byte)'\n' or (byte)'\r'))
+                throw new ArgumentException("A secret for the browser must be a single line.");
         }
         if (value is not null) data[ValueKey(entry.Id)] = value;
         WriteIndex(data, entries);
@@ -189,22 +223,22 @@ public static class SessionSecretStore
         return (moved, skipped);
     }
 
-    /// <summary>Why a name cannot be used for a delivery, or null when it can.</summary>
-    public static string? NameError(string? name, string delivery)
+    /// <summary>Why a new secret cannot have this name, or null when it can.</summary>
+    public static string? NameError(string? name, string delivery) => FormatError(name, delivery)
+        ?? (IsWithheld(name!, delivery)
+            ? $"'{name}' is set by the session runtime and cannot be overridden by a secret." : null);
+
+    private static string? FormatError(string? name, string delivery)
     {
         if (string.IsNullOrEmpty(name)) return "A secret needs a name.";
         if (name.Length > MaxNameLength) return $"A secret's name is limited to {MaxNameLength} characters.";
         if (delivery == SessionSecretDelivery.Env)
-        {
-            if (!EnvName.IsMatch(name))
-                return "An environment variable name may contain letters, digits and '_' and must not start with a digit.";
-            if (IsReservedEnvName(name))
-                return $"'{name}' is set by the session runtime and cannot be overridden by a secret.";
-            return null;
-        }
+            return EnvName.IsMatch(name)
+                ? null
+                : "An environment variable name may contain letters, digits and '_' and must not start with a digit.";
         return FileName.IsMatch(name)
             ? null
-            : "A file name may contain letters, digits, '.', '_' and '-' and must not start with '.' or '-'.";
+            : (delivery == SessionSecretDelivery.Browser ? "A name" : "A file name") + " may contain letters, digits, '.', '_' and '-' and must not start with '.' or '-'.";
     }
 
     public static bool IsReservedEnvName(string name) =>
@@ -215,7 +249,11 @@ public static class SessionSecretStore
 
     private static void WriteIndex(IDictionary<string, byte[]> data, IReadOnlyList<Entry> entries)
     {
-        if (entries.Count == 0) data.Remove(IndexKey);
-        else data[IndexKey] = JsonSerializer.SerializeToUtf8Bytes(entries, Json);
+        foreach (var (key, own) in new[] { (IndexKey, entries.Where(e => e.Delivery != SessionSecretDelivery.Browser).ToList()),
+            (BrowserIndexKey, entries.Where(e => e.Delivery == SessionSecretDelivery.Browser).ToList()) })
+        {
+            if (own.Count == 0) data.Remove(key);
+            else data[key] = JsonSerializer.SerializeToUtf8Bytes(own, Json);
+        }
     }
 }

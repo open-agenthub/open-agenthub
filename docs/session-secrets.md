@@ -31,7 +31,9 @@ value, and the response type has no field one could end up in.
 ## Names, and which ones are reserved
 
 A secret is delivered either as an **environment variable** (`env`) or as a **file** in
-`~/.secrets` (`file`); its name is the variable's or the file's name. The id identifies a secret,
+`~/.secrets` (`file`); its name is the variable's or the file's name. A third delivery,
+`browser`, never reaches the pod: the hub types the value into the session's browser, on the websites
+its owner allows ([design/browser-secrets.md](design/browser-secrets.md)). The id identifies a secret,
 not the name: `POST /api/secrets` without an `id` stores a new one, with an `id` it changes that
 one — name, delivery, description, and the value if one is sent. The id survives every change,
 rename included, so project and session selections keep pointing at it.
@@ -79,13 +81,27 @@ refused at the edge:
 |---|---|
 | `AGENTHUB_*` | everything the runtime itself sets: callback token, presigned upload urls, mode, policy |
 | `HOME`, `PATH`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `HOSTNAME`, `SHLVL`, `TMPDIR`, `TMP`, `TEMP`, `LANG`, `LANGUAGE`, `TZ`, `LC_*`, `XDG_*` | the process environment the runtime and the CLIs rely on; `TMPDIR` points at a directory the agent owns on purpose (CLAUDE.md) |
-| `LD_*`, `DYLD_*`, `NODE_*`, `NPM_CONFIG_*`, `GIT_*`, `SSH_*`, `IFS`, `ENV`, `BASH_ENV`, `CDPATH`, `PROMPT_COMMAND`, `PS1`–`PS4` | they change which code a process loads. The session agent (PID 1, holding the callback token) and the approval hooks are such processes, and the hooks are what an interactive session's tool approvals rest on |
+| `LD_*`, `DYLD_*`, `NODE_*`, `BUN_*`, `NPM_CONFIG_*`, `GIT_*`, `SSH_*`, `IFS`, `ENV`, `BASH_ENV`, `CDPATH`, `PROMPT_COMMAND`, `PS1`–`PS4` | they change which code a process loads. The session agent (PID 1, holding the callback token) and the approval hooks are such processes, and the hooks are what an interactive session's tool approvals rest on |
 | `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_*`, `CODEX_*`, `CURSOR_*`, `OPENCODE_*`, `OPENCLAW_*` | the runtime sets the API keys among them; the rest configure the CLIs, and a variable such as `ANTHROPIC_BASE_URL` redirects where the CLI sends the login it was given. A secret request is exactly where an agent could ask for one |
 | `OTEL_*`, `KUBERNETES_*` | telemetry the runtime configures; service discovery variables |
 
 A test builds the pod spec for every agent and authentication mode and fails if any variable in it
 is not reserved, so a variable added to the pod later cannot be overridden just because nobody
-remembered this list. The price of reserving whole provider prefixes: a tool that wants its own
+remembered this list.
+
+**A name can become reserved after somebody used it.** Only a new name is refused: saving a new
+secret, or renaming one to such a name. What is stored keeps its place in the list, in a handover and in
+masking, and can be renamed, changed or removed. No session receives it as a variable any more; the
+list says so, and that a new name or delivery as a file helps. A running container keeps the value it
+was started with until its next start, and it stays masked there. A schedule's copy loses it the next time
+its owner's secrets are brought up to date. While hubs of two versions run during an update, the older one can
+still write it into a copy; the next change or start after the update settles that. The agent sees the
+same notice in `secrets_list`, and its request for that name asks the owner instead of being answered
+with it. *Rejected: checking the stored names with the same rule.*
+The entry would vanish from the list and could not be removed, and the next change of any other secret
+would leave its value behind without a name.
+
+The price of reserving whole provider prefixes: a tool that wants its own
 `OPENAI_API_KEY` gets the secret under another name or as a file.
 
 ## Selection: projects select, sessions narrow
@@ -240,6 +256,19 @@ the file value, a PEM and an environment value; with the masking none of them di
 - **The live terminal is not masked.** The person watching it is the owner or someone the owner
   gave terminal input, and either can read `~/.secrets` from that terminal anyway. A collaborator
   with terminal input can read everything the pod holds; the sharing dialog has to say so.
+- **A message from one agent to another has the names instead of the values.** The hub replaces the values of the
+  sending session that the normal masking rules cover (eight characters or more) before it stores the message, so the inbox, the delivery into the running agent and the notice
+  have one text. The sender is told (`note` in the answer of `agent_send`), because it would otherwise believe that
+  the value arrived; a peer that needs it asks with `secret_request`, or the project gets the secret. When the
+  session's secrets cannot be read, the message is refused with an answer that asks to send it again, and nothing is
+  stored. Messages a person writes, in the web app or with a personal token, stay as written.
+  Rejected: replacing the values where a message is read, because the receiving session would need the
+  sender's values to recognise them, and storing the message as written when the secrets cannot be read, because a
+  delivered message cannot be taken back. The same holds for the title, prompt, description and system prompt that an
+  agent gives a session it starts (`session_create`); that session gets a secret through `secretIds`. `mcpConfigJson`
+  and repository addresses stay as given, because the new session signs in with them. The cost is that an agent cannot pass a value on in a message on purpose.
+  Time: 200 sends in a row against a real API server on one machine took 18 to 24 ms each (median) without reading
+  the secrets, and 25 to 30 ms with it. The notice needs the same values, so they are read once for both.
 - An agent can still copy a value into the workspace and upload that file, or send it anywhere its
   network policy allows. Secrets are for an agent the owner trusts with them; the masking keeps
   them out of the records, it does not make the agent unable to use them.
@@ -281,7 +310,7 @@ would be recorded for good.
    replica while the owner answers through another).
 2. Opening it is the pending-question path. The session is flagged as waiting, which is the badge,
    and every chat relay posts it as a `question` with a link to
-   `<FrontendOrigin>/settings/secrets?request=<id>`. The agent's purpose text goes into that message
+   `<FrontendOrigin>/settings/secrets?request=<id>`. The agent's purpose text, prepared once before it is stored, goes into that message
    as one bounded line, so it cannot add lines that look like the hub's own. In the web app the
    session shows the request next to its permission prompts.
 3. The owner opens the link. The form is pre-filled with the name, delivery and purpose, or opens the
@@ -825,3 +854,28 @@ without claiming which variable changed. Keep presence separate so a running
 agent can distinguish a missing name from a possibly older value. File delivery
 does not depend on the environment copy. Older hubs omit the signal and the
 tools retain their existing missing-name hint.
+
+## Adding a secret in project settings (#838)
+
+The owner can save and attach one secret immediately. The editor uses the library's
+masked value field and the same owner-scoped secret and project routes. It counts
+running sessions following the project when the form opens. A session with an
+explicit selection, even an empty one, does not follow it. Project sharing grants
+no access to this editor. Any future co-owner role needs an explicit decision
+about whose library and sessions it can change.
+
+The two writes have different lifetimes. After creation, the form clears the value
+and retains the id. Retry reads the current selection and updates only the project,
+including when a lost reply left the id already selected. Repeating creation could
+store a second secret with the same name. Automatically deleting the first could
+remove a secret already in use. Saving the entire dialog would also publish
+unrelated edits, so those remain local until Save. The immediate addition survives
+Cancel. No project-specific copy of the value or new grant mechanism is needed.
+
+If creation has an uncertain outcome, the form compares the library with the ids
+known before the request. It offers Retry for one new matching name and delivery,
+asks the owner to choose among several, and keeps the unsaved value when no match
+was found. While the library cannot be read, only Check again is available.
+A name match alone cannot identify a secret. Before retrying an attachment the
+form checks the id, name and delivery again. The latter two determine the variable
+or file path. A changed destination needs an explicit choice.

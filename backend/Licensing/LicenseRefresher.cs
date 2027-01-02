@@ -22,7 +22,7 @@ public sealed class LicenseRefresher(
 
             // A single-row read + offline signature check — cheap enough to poll.
             try { await license.ReloadAsync(stoppingToken); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (Services.BackgroundPass.GoesOn(ex, stoppingToken))
             {
                 log.LogWarning(ex, "Periodic license refresh failed.");
             }

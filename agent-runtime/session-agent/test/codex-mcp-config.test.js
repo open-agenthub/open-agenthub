@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { convertMcp, builtinToml } = require('../../codex/mcp-config');
 
-test('Codex builtin servers use an absolute interpreter and forward PATH and RUNTIME', () => {
+test('Codex builtin servers use absolute paths and take nothing from the CLI environment', () => {
   const env = {
     AGENTHUB_BROWSER_ENABLED: '1',
     AGENTHUB_SPAWN_MCP_ENABLED: '1',
@@ -16,29 +16,17 @@ test('Codex builtin servers use an absolute interpreter and forward PATH and RUN
   for (const name of ['agenthub_browser', 'agenthub_sessions', 'agenthub_files']) {
     assert.match(toml, new RegExp('\\[mcp_servers\\.' + name + '\\]'));
   }
-  // Codex clears the subprocess environment: a bare "node" or a missing PATH or
-  // RUNTIME kills every builtin server before its initialize response.
-  assert.doesNotMatch(toml, /command = "node"/);
-  assert.match(toml, /command = "\/opt\/agenthub\/bin\/node"/);
-  assert.match(toml, /args = \["\/opt\/agenthub\/session-agent\/browser\/server\.mjs"\]/);
-  const envVarLines = toml.split('\n').filter(line => line.startsWith('env_vars'));
-  assert.equal(envVarLines.length, 3);
-  assert.deepEqual(envVarLines.filter(line => line.includes('"AGENTHUB_SECRET_ENV"')),
-    envVarLines.filter(line => line.includes('"AGENTHUB_SESSION_ID"')));
-  for (const line of envVarLines) {
-    for (const required of ['PATH', 'RUNTIME', 'AGENTHUB_CALLBACK_URL', 'AGENTHUB_CALLBACK_TOKEN']) {
-      assert.match(line, new RegExp('"' + required + '"'), line);
-    }
-  }
-  assert.match(toml, /env_vars = \[[^\]]*"AGENTHUB_SESSION_ID"/);
-  assert.match(toml, /env_vars = \[[^\]]*"AGENTHUB_WORKDIR", "AGENTHUB_FILE_ROOT"/);
+  assert.equal(toml.match(/^command = "\/usr\/bin\/env"$/gm).length, 3);
+  assert.match(toml, /args = \["-i", "\/opt\/agenthub\/bin\/node", "\/opt\/agenthub\/session-agent\/common\/builtin-server\.mjs", "browser"\]/);
+  // The values come from the file of common/builtin-servers.js (builtin-servers.test.js).
+  assert.equal(toml.match(/^env_vars = \[\]$/gm).length, 3);
 });
 
 test('Codex builtin servers render only the enabled ones and default the runtime root', () => {
   assert.equal(builtinToml({}, '/usr/local/bin/node'), '');
   const toml = builtinToml({ AGENTHUB_FILES_MCP_ENABLED: '1' }, '/usr/local/bin/node');
   assert.doesNotMatch(toml, /agenthub_browser|agenthub_sessions/);
-  assert.match(toml, /args = \["\/opt\/session-agent\/files\/server\.mjs"\]/);
+  assert.match(toml, /"\/opt\/session-agent\/common\/builtin-server\.mjs", "files"\]/);
 });
 test('Codex conversion omits the runtime-reserved files server', () => {
   const output = convertMcp({ mcpServers: {
@@ -86,30 +74,30 @@ test('Codex MCP conversion maps environment Authorization without storing its va
   assert.doesNotMatch(toml, /Authorization|Bearer/);
 });
 
-test('Codex MCP conversion rejects unsupported ambiguous and secret-bearing input', () => {
-  assert.throws(() => convertMcp({ mcpServers: { old: { type: 'sse', url: 'https://x.test' } } }), /unsupported transport/i);
-  assert.throws(() => convertMcp({ mcpServers: { mixed: { command: 'npx', url: 'https://x.test' } } }), /ambiguous|both command and url/i);
-  assert.throws(() => convertMcp({ mcpServers: { secret: {
+test('Codex MCP conversion skips unsupported ambiguous and secret-bearing input', () => {
+  assert.deepEqual(convertMcp({ mcpServers: { old: { type: 'sse', url: 'https://x.test' } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { mixed: { command: 'npx', url: 'https://x.test' } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { secret: {
     type: 'http', url: 'https://x.test', headers: { Authorization: 'Bearer literal-secret' }
-  } } }), /literal authorization|secret/i);
-  assert.throws(() => convertMcp({ mcpServers: { secret: {
+  } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { secret: {
     type: 'http', url: 'https://user:password@x.test/mcp'
-  } } }), /credentials|unsafe/i);
-  assert.throws(() => convertMcp({ mcpServers: { 'bad\n[mcp_servers.injected]': { command: 'x' } } }), /invalid server name/i);
-  assert.throws(() => convertMcp({ mcpServers: { duplicate: {
+  } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { 'bad\n[mcp_servers.injected]': { command: 'x' } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { duplicate: {
     type: 'http', url: 'https://x.test', envHeaders: { Authorization: 'FIRST_TOKEN' },
     headers: { authorization: 'Bearer ${SECOND_TOKEN}' }
-  } } }), /duplicate|ambiguous/i);
-  assert.throws(() => convertMcp({ mcpServers: { duplicate: {
+  } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { duplicate: {
     type: 'http', url: 'https://x.test', bearerTokenEnvVar: 'FIRST_TOKEN',
     envHeaders: { AUTHORIZATION: 'SECOND_TOKEN' }
-  } } }), /duplicate|ambiguous/i);
+  } } }), '');
 });
 
 test('Codex MCP conversion rejects type confusion and user security configuration', () => {
   assert.throws(() => convertMcp({ mcpServers: [] }), /mcpServers.*object/i);
-  assert.throws(() => convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), /command.*string/i);
-  assert.throws(() => convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), /args.*array/i);
+  assert.deepEqual(convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), '');
+  assert.deepEqual(convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), '');
   assert.throws(() => convertMcp({ mcpServers: {}, cli_auth_credentials_store: 'keyring' }), /unsupported top-level|security/i);
   assert.throws(() => convertMcp({ mcpServers: {}, mcp_oauth_callback_url: 'https://evil.test/callback' }), /unsupported top-level|security/i);
 });

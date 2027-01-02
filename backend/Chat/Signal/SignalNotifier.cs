@@ -12,7 +12,7 @@ namespace AgentHub.Api.Chat.Signal;
 /// no license required. SECURITY: phone numbers are PII — logs carry owner/session
 /// ids only, never the number.
 /// </summary>
-public sealed class SignalNotifier : INotifier
+public sealed class SignalNotifier : IAccountChat
 {
     private readonly SignalOptions _opts;
     private readonly SignalClient _signal;
@@ -22,17 +22,46 @@ public sealed class SignalNotifier : INotifier
     private readonly string _frontendOrigin;
     private readonly ILogger<SignalNotifier> _log;
 
+    private readonly ChatTitles _titles;
+    private readonly SignalNotices? _notices;
+
     public SignalNotifier(SignalOptions opts, SignalClient signal, ChatBindingStore bindings,
-        UserDirectory users, WorkingIndicator indicator, IConfiguration cfg, ILogger<SignalNotifier> log)
+        UserDirectory users, WorkingIndicator indicator, IConfiguration cfg, ILogger<SignalNotifier> log, ChatTitles titles, SignalNotices? notices = null)
     {
+        _titles = titles;
+        _notices = notices;
         _opts = opts; _signal = signal; _bindings = bindings; _users = users; _indicator = indicator;
         _frontendOrigin = (cfg["FrontendOrigin"] ?? "").TrimEnd('/');
         _log = log;
     }
 
-    public async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
+    public async Task<bool> HasConversationAsync(SessionRecord s, CancellationToken ct)
+    {
+        if (!_opts.CanRun) return false;
+        try
+        {
+            return await _bindings.GetAsync("signal", s.Id, ct) is { } binding && binding.Owner == s.Owner
+                && await IsTargetCurrentAsync(binding.Owner, binding.ChatId, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Signal lookup failed for session {Id}", s.Id); return false; }
+    }
+
+    internal bool Enabled => _opts.CanRun;
+
+    public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) =>
+        NotifyAsync(s, eventType, message, ct, null);
+
+    internal async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct, string? decision, Guid? question = null)
     {
         if (!_opts.CanRun) return;
+        async Task<string?> SendAsync(string number, string text, CancellationToken token)
+        {
+            var started = DateTime.UtcNow;
+            var result = await _signal.DeliverAsync(number, text, token, () => IsTargetCurrentAsync(s.Owner, number, token));
+            if (_notices is not null)
+                await _notices.RecordAsync(s.Id, s.Owner, s.Owner, number, started, result, question, decision);
+            return result.Timestamp;
+        }
         // Signal has no buttons and no decision relay: a decision request is posted like a
         // question, with the link to answer it in the web app.
         if (eventType == AgentHub.Api.Services.DecisionRequestService.EventType) eventType = "question";
@@ -63,7 +92,7 @@ public sealed class SignalNotifier : INotifier
             {
                 if (binding is not null)
                 {
-                    var ts = await _signal.SendAsync(binding.ChatId, $"🏁 {eventType} — {message}", ct);
+                    var ts = await SendAsync(binding.ChatId, $"🏁 {eventType} — {message}", ct);
                     if (ts is not null)
                         await _bindings.RecordMessageAsync("signal", binding.ChatId, ts, s.Id, ct);
                 }
@@ -74,30 +103,37 @@ public sealed class SignalNotifier : INotifier
                     await _signal.SendAsync(gone.ChatId, $"🏁 {eventType} — {message}", ct);
                 return;
             }
+            if (AccountEvents.NeedPerson(eventType))
+            {
+                if (binding is null) return; // never a reason to open a conversation
+                var sent = await _signal.SendAsync(binding.ChatId,
+                    ChatFormatting.SessionMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), $"⚠️ {message}")[0], ct);
+                if (sent is not null) await _bindings.RecordMessageAsync("signal", binding.ChatId, sent, s.Id, ct);
+                return;
+            }
             if (eventType != "question") return;
 
             if (binding is null)
             {
-                binding = await CreateBindingAsync(s, ct);
+                binding = await CreateBindingAsync(s, SendAsync, ct);
                 if (binding is null) return; // user not linked/verified or opted out
             }
 
-            // The most recent question owns the chat's plain replies (reply-routing mode) —
-            // unless the user chose a session with !use, which a notification must not undo.
-            await _bindings.FollowAsync("signal", binding.ChatId, s.Id, s.Owner, ct);
-
-            var messages = ChatFormatting.BuildAnswerMessages(s.Id, s.Title, message);
-            for (var i = 0; i < messages.Count; i++)
-            {
-                if (i > 0) await Task.Delay(1100, ct); // pace multi-message answers
-                var ts = await _signal.SendAsync(binding.ChatId, messages[i], ct);
-                if (ts is null)
+            var messages = ChatFormatting.BuildAnswerMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), message);
+            if (!await ChatFormatting.SendPartsAsync(messages,
+                async token => await _bindings.GetAsync("signal", s.Id, token) is { } current && await IsTargetCurrentAsync(s.Owner, current.ChatId, token)
+                    && current.ChatId == binding.ChatId,
+                async (i, text, fallback, token) =>
                 {
-                    _log.LogWarning("Signal chunk {Index}/{Count} failed for session {Id} — stopping to avoid silent gaps", i + 1, messages.Count, s.Id);
-                    break;
-                }
-                await _bindings.RecordMessageAsync("signal", binding.ChatId, ts, s.Id, ct);
-            }
+                    if (fallback)
+                        return await _signal.SendAsync(binding.ChatId, text, token) is not null;
+                    if (await SendAsync(binding.ChatId, text, token) is not { } ts) return false;
+                    // A question that never arrived must not take over plain replies.
+                    if (i == 0) await _bindings.FollowAsync("signal", binding.ChatId, s.Id, s.Owner, token);
+                    await _bindings.RecordMessageAsync("signal", binding.ChatId, ts, s.Id, token);
+                    return true;
+                }, ct))
+                _log.LogWarning("Not every part of a message reached Signal for session {Id}", s.Id);
         }
         catch (Exception ex) { _log.LogWarning(ex, "Signal notify failed for session {Id}", s.Id); }
     }
@@ -107,16 +143,17 @@ public sealed class SignalNotifier : INotifier
     /// instructions) to the owner's verified number and creates the binding. Null when
     /// the owner has no verified/enabled Signal number or the header could not be sent.
     /// </summary>
-    private async Task<ChatBinding?> CreateBindingAsync(SessionRecord s, CancellationToken ct)
+    private async Task<ChatBinding?> CreateBindingAsync(SessionRecord s,
+        Func<string, string, CancellationToken, Task<string?>> send, CancellationToken ct)
     {
         var user = await _users.GetAsync(s.Owner, ct);
         if (user is not { SignalEnabled: true, SignalVerified: true, SignalNumber: not null }) return null;
 
-        var header = ChatFormatting.Header(s.Id, s.Title) + $" ({s.Mode})\n" +
+        var header = ChatFormatting.Header(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct)) + $" ({s.Mode})\n" +
                      (string.IsNullOrEmpty(_frontendOrigin) ? "" : $"{_frontendOrigin}/s/{s.Id}\n") +
                      "Quote a message of this session to answer it; plain replies go to the newest session unless you chose one with !use. !status shows progress.";
 
-        var headerTs = await _signal.SendAsync(user.SignalNumber, header, ct);
+        var headerTs = await send(user.SignalNumber, header, ct);
         if (headerTs is null) return null;
 
         // Active=false per the store contract — FollowAsync flips it right after unless pinned.

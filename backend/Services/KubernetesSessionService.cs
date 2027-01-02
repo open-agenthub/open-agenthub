@@ -60,6 +60,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private readonly Chat.IChatSessionCleanup? _chatCleanup;
     private readonly ISessionSecretCopyLock _secretCopyLock;
     private readonly ISessionStartMarker? _startMarker;
+    private readonly IHostApplicationLifetime? _lifetime;
     private readonly ILogger<KubernetesSessionService> _log;
     private readonly AgentHubOptions _opts;
     private readonly string _callbackBaseUrl;
@@ -76,6 +77,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private const string SessionLabel = "agenthub.dev/session";
     private const string ComponentLabel = "agenthub.dev/component";
     private static readonly TimeSpan PresignTtl = TimeSpan.FromHours(12);
+
+    private readonly RepositorySettingsChoices? _settingsChoices;
 
     public KubernetesSessionService(IConfiguration cfg, ISessionStore store, IProjectStore projects,
         IArtifactStore artifacts, IBrowserService browsers, IGitAuthService gitAuth,
@@ -97,8 +100,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         IDecisionRequestStore? decisionRequests = null,
         ISessionSecretCopyLock? secretCopyLock = null,
         ISessionStartMarker? startMarker = null,
-        SessionInterruptionOptions? interruptionOptions = null)
+        SessionInterruptionOptions? interruptionOptions = null,
+        IHostApplicationLifetime? lifetime = null,
+        RepositorySettingsChoices? settingsChoices = null)
     {
+        _settingsChoices = settingsChoices;
+        _lifetime = lifetime;
         _interruptionOptions = interruptionOptions ?? new();
         _startMarker = startMarker;
         _secretCopyLock = secretCopyLock ?? new LocalSessionSecretCopyLock();
@@ -241,6 +248,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         if (await ReadSecretOrNullAsync(UserSecretsName(owner), ct) is null) return;
         var removed = await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, id), ct);
+        await _store.ForgetBrowserUseAsync(owner, id, CancellationToken.None);
         if (removed) _log.LogInformation("Removed a secret for {Owner}", owner);
         // Strict, unlike a store write (#303): success has to mean no copy still holds the value,
         // and a delete repeated after a failure — the id already gone from the store — runs the
@@ -259,6 +267,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (await ReadSecretOrNullAsync(UserSecretsName(owner), CancellationToken.None) is not null
             && await ChangeUserSecretsAsync(owner, data => SessionSecretStore.Remove(data, secretId), CancellationToken.None))
             _log.LogInformation("Removed the secret of an answer that did not stand");
+        await _store.ForgetBrowserUseAsync(owner, secretId, CancellationToken.None);
         return true;
     }
 
@@ -413,9 +422,29 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <summary>Masks with what the session's own copies hold — exactly the values the pod can
     /// see, rather than the whole store, whose other values the session never had.</summary>
-    public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default)
+    public async Task<string> MaskSessionSecretsAsync(string sessionId, string text, CancellationToken ct = default) =>
+        (await MaskSessionTextsAsync(sessionId, [text], ct))[0];
+
+    private readonly OwnerMasks _ownerMasks = new();
+
+    public Task<Func<string, string>> OwnerMaskAsync(string owner, CancellationToken ct = default) => _ownerMasks.GetAsync(owner, async limit =>
     {
-        if (string.IsNullOrEmpty(text)) return text;
+        var data = (await ReadSecretOrNullAsync(UserSecretsName(owner), limit))?.Data;
+        var values = SessionSecretStore.Read(data).Select(e => new KeyValuePair<string, byte[]>(e.Name, SessionSecretStore.Value(data!, e.Id))).ToList();
+        values.AddRange(SetupTokens((await ReadSecretOrNullAsync(ProviderSecretName(owner, AgentKind.Claude), limit))?.Data, null));
+        return text => SecretMask.Apply(text, values);
+    }, ct);
+
+    /// <summary>Claude setup tokens as values to mask, all of an owner's or the one of an account.</summary>
+    private static IEnumerable<KeyValuePair<string, byte[]>> SetupTokens(IDictionary<string, byte[]>? data, string? accountId) =>
+        (data ?? new Dictionary<string, byte[]>())
+            .Where(e => accountId is null || e.Key.StartsWith(accountId + ".", StringComparison.Ordinal))
+            .Select(e => ClaudeSetupToken.ValueToMask(e.Value)).OfType<string>()
+            .Select(token => new KeyValuePair<string, byte[]>("Claude setup token", Encoding.UTF8.GetBytes(token)));
+
+    public async Task<IReadOnlyList<string>> MaskSessionTextsAsync(string sessionId, IReadOnlyList<string> texts, CancellationToken ct = default)
+    {
+        if (texts.All(string.IsNullOrEmpty)) return texts;
         var files = (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.FilesSecretName(sessionId), ct))?.Data;
         var env = (await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(sessionId), ct))?.Data;
         var record = await _store.GetByIdAsync(sessionId, ct);
@@ -423,9 +452,62 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var mcp = (await ReadSecretOrNullAsync($"mcp-{sessionId}", ct))?.Data;
         var config = mcp is not null && mcp.TryGetValue("mcp.json", out var raw)
             ? Encoding.UTF8.GetString(raw) : record?.McpConfigJson;
-        return SecretMask.Apply(text, (files ?? new Dictionary<string, byte[]>())
+        var values = (files ?? new Dictionary<string, byte[]>())
             .Concat(env ?? new Dictionary<string, byte[]>())
-            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config)));
+            .Concat(record is null ? [] : await SecretsWithoutCopyAsync(record, ct))
+            .Concat(SecretMask.SessionCredentials(record?.CallbackToken, config))
+            .Concat(record is { Agent: AgentKind.Claude, AuthMode: AgentAuthMode.Subscription or AgentAuthMode.Auto } && (record.CredentialId ?? record.ResolvedCredentialId) is { } account
+                ? SetupTokens((await ReadSecretOrNullAsync(ProviderSecretName(record.Owner, AgentKind.Claude), ct))?.Data, account) : []).ToList();
+        return texts.Select(text => SecretMask.Apply(text, values)).ToList();
+    }
+
+    public async Task<bool> HasBrowserGrantAsync(SessionRecord session, string name, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var grants = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return SessionSecretStore.Read(store).Count(entry => entry.Name == name &&
+            entry.Delivery == SessionSecretDelivery.Browser && grants.Contains(entry.Id)) == 1;
+    }
+
+    public Task<bool> RememberBrowserUseAsync(SessionRecord session, string secretId)
+        => _store.RecordBrowserUseAsync(session.Id, session.Owner, secretId, CancellationToken.None);
+
+    public async Task<(bool Restricted, IReadOnlyList<BrowserSecret> Used)> PrepareBrowserAsync(SessionRecord session, CancellationToken ct)
+    {
+        var used = await _store.BrowserUsesAsync(session.Id, session.Owner, ct);
+        var granted = await BrowserSecretsAsync(session, ct);
+        // A routine always starts without cookies. It needs the access mode only.
+        return (granted.Count != 0 || used.Count != 0, session.Mode == SessionMode.Scheduled
+            ? [] : granted.Where(secret => used.Contains(secret.Id)).ToList());
+    }
+
+    public async Task<BrowserSecret?> BrowserSecretAsync(SessionRecord session, string name, CancellationToken ct = default)
+        // Two of one name are refused wherever a session's set is decided. Should two edits at once have produced
+        // them, neither is used, as in SessionSecretDeliveryFactory.
+        => (await BrowserSecretsAsync(session, ct)).Where(s => s.Name == name).ToList() is [var only] ? only : null;
+
+    // What the session's copies do not hold and its text can still contain: a browser secret, and a variable
+    // whose name became reserved while the container that received it runs on.
+    private async Task<IReadOnlyList<KeyValuePair<string, byte[]>>> SecretsWithoutCopyAsync(SessionRecord session, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var stored = SessionSecretStore.Read(store)
+            .Where(e => e.Delivery == SessionSecretDelivery.Browser || SessionSecretStore.IsWithheld(e)).ToList();
+        if (stored.Count == 0) return [];
+        var allowed = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return stored.Where(e => allowed.Contains(e.Id))
+            .Select(e => KeyValuePair.Create(e.Name, SessionSecretStore.Value(store, e.Id)!)).ToList();
+    }
+
+    // These have no copy per session: the pod never holds them, and a revoked one is gone with the next request.
+    private async Task<IReadOnlyList<BrowserSecret>> BrowserSecretsAsync(SessionRecord session, CancellationToken ct)
+    {
+        var store = (await ReadSecretOrNullAsync(UserSecretsName(session.Owner), ct))?.Data;
+        var stored = SessionSecretStore.Read(store).Where(e => e.Delivery == SessionSecretDelivery.Browser).ToList();
+        if (stored.Count == 0) return [];
+        var allowed = (await SecretAccessResolverAsync(session.Owner, store, ct)).Effective(session);
+        return stored.Where(e => allowed.Contains(e.Id))
+            .Select(e => new BrowserSecret(e.Id, e.Name, e.Sites ?? [], e.AnyField, SessionSecretStore.Value(store, e.Id)!)).ToList();
     }
 
     /// <summary>
@@ -767,6 +849,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var stored = SessionSecretStore.Read(data);
         var entry = stored.FirstOrDefault(e => e.Id == secretId)
             ?? throw new ArgumentException($"No stored secret with id '{secretId}'.");
+        // Nothing would arrive, and the agent asking for it would be told that it has it.
+        if (SessionSecretStore.IsWithheld(entry)) throw new ArgumentException(SessionSecretStore.WithheldNotice);
         if (await AddAnswerAsync(owner, rec, secretId, null, ct) || change is not null)
         {
             var (sessions, projects) = await SecretSelectionsAsync(owner, ct);
@@ -916,6 +1000,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 // The kind only, as in the log lines (FailureKind).
                 throw new InvalidOperationException($"The secret store could not be written ({FailureKind(e)}). Try again.");
             }
+            finally { _ownerMasks.Forget(owner); }
         }
     }
 
@@ -959,7 +1044,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         foreach (var agent in new[] { AgentKind.Claude, AgentKind.Codex, AgentKind.Cursor, AgentKind.OpenClaw, AgentKind.OpenCode })
         {
             var set = await ReadProviderAccountsAsync(owner, agent, ct);
-            result[agent.ToString()] = set.Accounts.Select(a => ProviderAccountInfo.From(a, now)).ToList();
+            result[agent.ToString()] = set.Accounts.Select(a => ProviderAccountInfo.From(a, now, set.Files.GetValueOrDefault(a.Id))).ToList();
         }
         return result;
     }
@@ -968,16 +1053,18 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         UpdateProviderAccountRequest req, CancellationToken ct = default)
     {
         var label = req.Label is null ? null : ProviderAccountSecret.NormalizeLabel(req.Label);
+        byte[]? file = null;
         var account = await MutateProviderAccountsAsync(owner, agent, set =>
         {
             var found = set.Find(id);
             if (found is null) return null;
+            file = set.Files.GetValueOrDefault(id);
             if (label is not null) { found.Label = label; set.Dirty = true; }
             if (req.IsDefault == true) ProviderAccountSecret.MakeDefault(set, id);
             if (req.ClearExhausted == true) ProviderAccountSecret.ClearExhausted(set, id);
             return found;
         }, ct);
-        return account is null ? null : ProviderAccountInfo.From(account);
+        return account is null ? null : ProviderAccountInfo.From(account, file: file);
     }
 
     public async Task<ProviderAccountInfo?> MarkProviderAccountExhaustedAsync(string owner, AgentKind agent, string id,
@@ -989,6 +1076,40 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         _log.LogInformation("Marked {Agent} account {Account} of {Owner} as at its usage limit until {Until}",
             agent, id, owner, until);
         return ProviderAccountInfo.From(account);
+    }
+
+    public async Task<StoredSetupToken> StoreSetupTokenAsync(string owner, string? id, StoreSetupTokenRequest req, CancellationToken ct = default)
+    {
+        var now = DateTime.UtcNow;
+        var file = ClaudeSetupToken.Create(req.Token, req.ExpiresAt, DateOnly.FromDateTime(now));
+        var label = id is null || req.Label is not null ? ProviderAccountSecret.NormalizeLabel(req.Label) : null;
+        var account = await MutateProviderAccountsAsync(owner, AgentKind.Claude, set => ProviderAccountSecret.StoreToken(set, id, label, file, now), ct);
+        _ownerMasks.Forget(owner);
+        _log.LogInformation("Stored a Claude setup token for {Owner} in account {Account} ({Outcome})", owner, account.Id, id is null ? "new" : "replaced");
+        int restarted = 0, failed = 0;
+        if (id is not null && _credentialPusher is not null)
+            foreach (var session in await ListRunningSessionsAsync(ProviderSecretName(owner, AgentKind.Claude), AgentKind.Claude, account.Id, ct))
+                try
+                {
+                    await _credentialPusher.PushAsync(session.SessionId, session.PodIp, session.CallbackToken, AgentKind.Claude, file, "The setup token was replaced", ct);
+                    restarted++;
+                }
+                catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
+                {
+                    // The token is stored, so the session gets it at its next start.
+                    _log.LogWarning("Session {Id} did not take the replaced setup token ({Error})", session.SessionId, e.GetType().Name);
+                    failed++;
+                }
+        return new StoredSetupToken(ProviderAccountInfo.From(account, now, file), restarted, failed);
+    }
+
+    public async Task<string?> MarkSetupTokenRefusedAsync(SessionRecord session, string fingerprint, CancellationToken ct = default)
+    {
+        if (session.Agent != AgentKind.Claude || (session.CredentialId ?? session.ResolvedCredentialId) is not { } id) return null;
+        var label = await MutateProviderAccountsAsync(session.Owner, AgentKind.Claude,
+            set => ProviderAccountSecret.MarkTokenRefused(set, id, fingerprint, DateTime.UtcNow) ? set.Find(id)!.Label : null, ct);
+        if (label is not null) _log.LogInformation("Session {Id}: Claude no longer accepts the setup token of account {Account}", session.Id, id);
+        return label;
     }
 
     public async Task DeleteProviderAccountAsync(string owner, AgentKind agent, string id, CancellationToken ct = default)
@@ -1164,7 +1285,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     /// <summary>Checks that a requested account exists for the agent; null passes through as "default".</summary>
     private async Task<string?> ValidateCredentialIdAsync(string owner, AgentKind agent, AgentAuthMode authMode,
-        string? credentialId, CancellationToken ct)
+        string? credentialId, CancellationToken ct, bool unchanged = false)
     {
         if (string.IsNullOrWhiteSpace(credentialId)) return null;
         if (!AgentConfiguration.UsesProviderAccount(authMode))
@@ -1172,10 +1293,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (!ProviderAccountSecret.IsValidId(credentialId))
             throw new ArgumentException("Invalid provider account id.");
         var set = await ReadProviderAccountsAsync(owner, agent, ct);
-        if (set.Find(credentialId) is null)
+        if (set.Find(credentialId) is not { } account)
             throw new ArgumentException($"No stored {agent} login with id '{credentialId}'.");
+        // What already runs on it keeps its choice; nothing new is started on a token that cannot answer.
+        if (!unchanged && set.IsRefusedToken(account)) throw new ArgumentException(RefusedToken(account));
         return credentialId;
     }
+
+    private static string RefusedToken(ProviderAccount account) =>
+        $"Claude no longer accepts the setup token “{account.Label}”. Replace it under Settings → Credentials, or choose another account.";
 
     /// <summary>
     /// Checks a requested PAT selection against what is stored; null and the wildcard pass
@@ -1335,6 +1461,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var set = await ReadProviderAccountsAsync(owner, rec.Agent, ct);
         var account = set.Find(credentialId)
             ?? throw new ArgumentException($"No stored {rec.Agent} login with id '{credentialId}'.");
+        if (set.IsRefusedToken(account)) throw new ArgumentException(RefusedToken(account));
         var file = set.Files[account.Id];
 
         // Recorded before the push: the pod's watcher uploads the file it was just given as soon
@@ -1345,7 +1472,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await _store.SetResolvedCredentialIdAsync(rec.Id, account.Id, ct);
         rec.CredentialId = account.Id;
         rec.ResolvedCredentialId = account.Id;
-        await _credentialPusher.PushAsync(rec.Id, pod!.Status.PodIP, rec.CallbackToken, rec.Agent, file, reason, ct);
+        try { await _credentialPusher.PushAsync(rec.Id, pod!.Status.PodIP, rec.CallbackToken, rec.Agent, file, reason, ct); }
+        catch (HttpRequestException e) when (e.StatusCode == System.Net.HttpStatusCode.BadRequest && ClaudeSetupToken.Is(file))
+        {
+            throw new InvalidOperationException("This session runs an older agent image that does not know setup tokens. It uses this account after its next start.");
+        }
 
         await MutateProviderAccountsAsync(owner, rec.Agent, latest =>
         {
@@ -1380,11 +1511,224 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     public Task<SessionInfo> CreateSessionAsync(string owner, CreateSessionRequest req, CancellationToken ct = default)
         => CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct);
 
-    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct)
+    public async Task<SessionInfo> CreateSessionOnceAsync(string owner, CreateSessionRequest req, Guid key, CancellationToken ct = default)
+    {
+        var creation = SessionCreation.For(key, req);
+        return (await AsTheKeySaysAsync(async () =>
+        {
+            if (await CreatedAsync(owner, creation, req, true, ct) is { } before) return before;
+            try { return await CreateSessionCoreAsync(owner, req, allowMigratedClaudeAuto: false, ct, creation); }
+            // The same request on another connection was faster. It may also have used up the limit this one ran into.
+            catch (Exception e) when (e is SessionCreationTakenException or SessionLimitExceededException)
+            {
+                if (await CreatedAsync(owner, creation, req, true, ct) is { } meanwhile) return meanwhile;
+                throw;
+            }
+        }))!;
+    }
+
+    /// <summary>Whoever finds the key changed under it begins again with reading it. Each time somebody else has got
+    /// further, so a few turns are enough; after that the sender asks again.</summary>
+    private static async Task<SessionInfo?> AsTheKeySaysAsync(Func<Task<SessionInfo?>> attempt)
+    {
+        for (var turn = 0; turn < 5; turn++)
+        {
+            try { return await attempt(); }
+            catch (SessionCreationMovedException)
+            {
+                // Nothing to undo: the next turn reads the key again and answers with what it says.
+            }
+        }
+        throw Unsettled();
+    }
+
+    public async Task<SessionInfo?> FindCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
+        await CreatedAsync(owner, new SessionCreation(key, ""), null, false, ct);
+
+    public async Task<SessionInfo?> CompleteCreatedAsync(string owner, Guid key, CancellationToken ct = default) =>
+        await AsTheKeySaysAsync(() => CreatedAsync(owner, new SessionCreation(key, ""), null, true, ct));
+
+    /// <param name="req">The repeated request; null when the sender has only its key.</param>
+    /// <param name="complete">Whether a routine without a schedule is given one.</param>
+    private async Task<SessionInfo?> CreatedAsync(string owner, SessionCreation creation, CreateSessionRequest? req, bool complete, CancellationToken ct)
+    {
+        if (await _store.FindCreationAsync(owner, creation.Key, ct) is not { } stored) return null;
+        if (stored.State == StoredCreation.Withdrawn)
+        {
+            if (!complete) throw Unsettled();
+            await FinishWithdrawalAsync(owner, stored.SessionId, creation.Key, ct);
+            return null;
+        }
+        if (creation.Content.Length > 0 && stored.Content != creation.Content)
+            throw new SessionCreationRefusedException(409, "creation_changed", "This request was already used for another task. Start the changed task as a new one.");
+        // Deleted, or handed over to somebody else.
+        var session = await GetSessionAsync(owner, stored.SessionId, ct)
+            ?? throw new SessionCreationRefusedException(410, "creation_deleted", "This session was created and has been deleted since.");
+        // Failed: its creation was answered with that, or it is being deleted.
+        if (stored.State == StoredCreation.Confirmed || session.Mode != SessionMode.Scheduled || session.Phase == SessionStatus.Failed) return session;
+        // Asking only reads. Even a schedule that is there is first confirmed by a request that may write.
+        if (!complete) throw Unsettled();
+        await EnsureScheduledAsync(owner, stored.SessionId, creation.Key, req, ct);
+        return await GetSessionAsync(owner, stored.SessionId, ct) ?? throw Unsettled();
+    }
+
+    private const string UnconfirmedSchedule = "The cluster did not confirm the schedule of this routine, so it may not run. If this does not go away, delete the routine and create it again.";
+
+    /// <summary>503: the sender keeps its key and asks or repeats, which goes on with the same session.</summary>
+    private static SessionCreationRefusedException Unsettled(Exception? error = null) =>
+        new(503, "creation_unsettled", error switch
+        {
+            null => "The cluster did not confirm the start yet.",
+            // Written for the person, like the answers of a first start.
+            ArgumentException or InvalidOperationException or AgentNotAllowedException => "The routine has no schedule yet: " + error.Message,
+            _ when ClusterFailed(error) => "The cluster did not confirm the start yet: " + ClusterReason(error),
+            _ => "The cluster did not confirm the start yet."
+        });
+
+    private async Task<bool> HasScheduleAsync(string id, CancellationToken ct)
+    {
+        try { return await _k8s.BatchV1.ReadNamespacedCronJobAsync($"session-{id}", _opts.Namespace, cancellationToken: ct) is not null; }
+        catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return false; }
+    }
+
+    /// <summary>
+    /// For a routine whose start was never confirmed. Without its CronJob it never runs, and unlike a session without
+    /// a pod it cannot be resumed. So a creation that ended between the two can be finished for the same session: the
+    /// CronJob's name comes from the session, and the cluster keeps one of that name even when the first request is
+    /// carried out late. Nothing is ever taken back here: a schedule that is missing may have existed meanwhile.
+    /// </summary>
+    private async Task EnsureScheduledAsync(string owner, string id, Guid key, CreateSessionRequest? req, CancellationToken ct)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            if (await _store.GetAsync(owner, id, ct) is not { } rec) throw new SessionCreationMovedException();
+            if (rec.Status != "Scheduled") return;
+            if (await HasScheduleAsync(id, ct)) { await ConfirmAsync(owner, key, rec); return; }
+            // Held: the first request is still at work.
+            await using (var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct))
+                if (_runtimeUpdateLock is null || held is not null)
+                {
+                    // It may have finished, or given up, before the lock was free.
+                    if (await _store.GetAsync(owner, id, ct) is not { } current || await _store.FindCreationAsync(owner, key, ct) is not { } creation
+                        || creation.SessionId != id || creation.State == StoredCreation.Withdrawn) throw new SessionCreationMovedException();
+                    if (creation.State == StoredCreation.Confirmed || current.Status != "Scheduled") return;
+                    if (!await HasScheduleAsync(id, ct)) await ScheduleAgainAsync(owner, current, req, ct);
+                    await ConfirmAsync(owner, key, current);
+                    return;
+                }
+            // A sender without its request asks again by itself.
+            if (req is null || waited.Elapsed > SettleLimit) throw Unsettled();
+            await Task.Delay(250, ct);
+        }
+    }
+
+    /// <summary>Before anybody is told that the start worked: from then on a repetition changes nothing.</summary>
+    private async Task ConfirmAsync(string owner, Guid key, SessionRecord rec)
+    {
+        if (!await _store.ConfirmCreationAsync(owner, key, rec.Id, UnconfirmedSchedule, CancellationToken.None)) throw new SessionCreationMovedException();
+        if (rec.FailureReason == UnconfirmedSchedule) rec.FailureReason = null;
+    }
+
+    /// <summary>An earlier attempt to take the session back broke off. Afterwards the same request is a new start.</summary>
+    private async Task FinishWithdrawalAsync(string owner, string id, Guid key, CancellationToken ct)
+    {
+        await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+        if (_runtimeUpdateLock is not null && held is null) throw Unsettled();
+        // Somebody else may have finished it before the lock was free, and the key may belong to a new session.
+        if (await _store.FindCreationAsync(owner, key, ct) is not { State: StoredCreation.Withdrawn } now || now.SessionId != id) throw new SessionCreationMovedException();
+        if (!await TakeBackAsync(owner, id, key)) throw Unsettled();
+    }
+
+    private async Task<bool> TakeBackAsync(string owner, string id, Guid key)
+    {
+        using var limit = new CancellationTokenSource(SettleLimit);
+        // What counts is the row: a step after it can fail as well.
+        try { if (await _store.GetAsync(owner, id, limit.Token) is not null) await DeleteSessionCoreAsync(owner, id, limit.Token); }
+        catch (Exception e) { _log.LogWarning("The session {Id} could not be taken back ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), FailureKind(e)); }
+        if (await _store.GetByIdAsync(id, CancellationToken.None) is not null) return false;
+        if (!await _store.ForgetCreationAsync(owner, key, id, CancellationToken.None)) throw new SessionCreationMovedException();
+        return true;
+    }
+
+    private async Task ScheduleAgainAsync(string owner, SessionRecord rec, CreateSessionRequest? req, CancellationToken ct)
+    {
+        var stored = _startMarker is not null && (await _startMarker.RoutinesAsync([rec.Id], ct)).GetValueOrDefault(rec.Id)?.SourcesPending == false;
+        // Only the repeated request still has the API sources it brought.
+        if (req is null && !stored) throw Unsettled();
+        using var unattended = new CancellationTokenSource(UnattendedStart);
+        await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
+        try
+        {
+            // It is the same request, so what is complete stays as it is: writing it again could end halfway.
+            if (req is not null && !stored)
+            {
+                await _store.NoteSourcesPendingAsync(rec.Id, true, unattended.Token);
+                await ReplaceEphemeralSourcesAsync(owner, rec.Id, PrepareEphemeralSources(req.EphemeralApiSources), unattended.Token);
+                await _store.NoteSourcesPendingAsync(rec.Id, false, unattended.Token);
+            }
+            // Rights and logins may have changed since the first request. Without the check a missing login would turn the
+            // routine into "Failed", and nobody could give it its schedule any more.
+            await EnsureMayStartAsync(owner, rec, unattended.Token);
+            await SpawnAsync(owner, rec, RequestFromRecord(rec), resume: false, unattended.Token, refuseWithoutLogin: true);
+        }
+        catch (Exception e)
+        {
+            _log.LogWarning("The schedule of session {Id} could not be completed ({Failure})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id), FailureKind(e));
+            using var limit = new CancellationTokenSource(SettleLimit);
+            try { if (await HasScheduleAsync(rec.Id, limit.Token)) return; }
+            catch (Exception again) when (ClusterFailed(again)) { _log.LogDebug("Could not look for a schedule ({Failure})", FailureKind(again)); }
+            await _store.SetFailureReasonAsync(rec.Id, UnconfirmedSchedule, false, CancellationToken.None);
+            throw Unsettled(e);
+        }
+    }
+
+    /// <summary>
+    /// After the first request of a creation broke off with its row stored, still under its lock: nobody was told of the
+    /// session yet. The key goes only together with the session: forgotten while the session stays, the next try made a
+    /// second one. And the session goes only when nothing asked for it can still arrive, or a schedule without a session
+    /// would start agents nobody sees. Returns when it was started after all.
+    /// </summary>
+    private async Task SettleUnfinishedCreationAsync(string owner, SessionRecord rec, Guid key, Exception error)
+    {
+        var id = AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(rec.Id);
+        _log.LogWarning("The creation of session {Id} broke off ({Failure})", id, FailureKind(error));
+        var gone = false;
+        try
+        {
+            using var limit = new CancellationTokenSource(SettleLimit);
+            if (rec.Mode == SessionMode.Scheduled && await HasScheduleAsync(rec.Id, limit.Token)) return;
+            var open = _startMarker is null ? ClusterFailed(error) : await _startMarker.OutcomeAsync(rec.Id, limit.Token) == SessionStartOutcome.Open;
+            if (!open)
+            {
+                // Another hub has seen it work, or has settled it in another way.
+                if (!await _store.WithdrawCreationAsync(owner, key, rec.Id, limit.Token)) throw new SessionCreationMovedException();
+                gone = await TakeBackAsync(owner, rec.Id, key);
+            }
+        }
+        catch (Exception e) when (e is not SessionCreationMovedException) { _log.LogWarning("The creation of session {Id} is not settled ({Failure})", id, FailureKind(e)); }
+        if (gone)
+        {
+            // A definite answer. The cluster's own status would read like one of the hub's, or like no answer at all.
+            if (ClusterFailed(error)) throw new SessionCreationRefusedException(422, "creation_failed",
+                (rec.Mode == SessionMode.Scheduled ? "The routine was not saved: " : "The session was not created: ") + ClusterReason(error));
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+        }
+        if (rec.Mode == SessionMode.Scheduled) await _store.SetFailureReasonAsync(rec.Id, UnconfirmedSchedule, false, CancellationToken.None);
+        throw Unsettled(error);
+    }
+
+    // What a sender without a connection still gets: the start it asked for, for as long as the hub gives a
+    // cluster call, and a little less when the hub itself stops.
+    private static readonly TimeSpan UnattendedStart = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan StoppingStart = TimeSpan.FromSeconds(20);
+
+    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct, SessionCreation? once = null)
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
         if (req.ScheduledBrowser) SessionUpdateValidator.ValidateBrowser(req.Mode);
+        var uploadSites = RoutineUploadPolicy.Edit([], req.RoutineUploadSites, req.OwnerSetsUploads, req.Mode, req.ScheduledBrowser);
         var schedule = SessionSchedule.Normalize(req.Mode, req.Schedule);
         var timeZone = SessionSchedule.ValidateZone(req.Mode, req.TimeZone);
         if (allowMigratedClaudeAuto)
@@ -1431,6 +1775,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var policy = EffectivePolicy(req.Policy, req.AllowedTools);
         var (autoDeleteAfter, autoDeleteFrom) = SessionExpiry.ForCreate(req.AutoDeleteAfterSeconds, req.AutoDeleteFrom, req.Mode);
 
+        var (repositorySettings, settingsReason) = await RepositorySettingsForAsync(owner, req, repos, ct);
+
         var id = Guid.NewGuid().ToString("n")[..12];
         var rec = new SessionRecord
         {
@@ -1457,9 +1803,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             AgentPolicyJson = SerializePolicy(policy),
             AllowedToolsJson = SerializeAllowedTools(policy.AllowedTools),
             AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages,
-            Image = image, CommitTrailer = req.CommitTrailer, RunAsRoot = req.RunAsRoot,
+            Image = image, CommitTrailer = req.CommitTrailer, RepositorySettings = repositorySettings, RunAsRoot = req.RunAsRoot,
             AutoApprove = req.AutoApprove ?? (_defaults is null || (await _defaults.ReadAsync(ct)).AutoApprove),
-            ScheduledBrowser = req.ScheduledBrowser,
+            StartFiles = req.InitialFiles is { } files ? StartFiles.New(files, DateTime.UtcNow) : null,
+            ScheduledBrowser = req.ScheduledBrowser, RoutineUploadSites = uploadSites,
             Cpu = req.Cpu, Memory = req.Memory, CpuLimit = cpuLimit, MemoryLimit = memoryLimit,
             AgentSessionId = Guid.NewGuid().ToString(),
             CallbackToken = RandomToken(),
@@ -1474,12 +1821,28 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         if (_runtimeUpdateLock is not null && creation is null) throw new InvalidOperationException("Session maintenance is already in progress.");
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
-        await _store.UpsertSelectingAsync(rec, [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)], ct);
+        IReadOnlyCollection<string> selected = [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)];
+        try
+        {
+            if (once is null && rec.Mode == SessionMode.Scheduled && _startMarker is not null) await _store.AddRoutineAsync(rec, selected, preparedEphemeral.Count > 0, ct);
+            else if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
+            else await _store.AddCreatedAsync(rec, selected, once, ct);
+        }
+        catch (SessionOwnerChangedException)
+        {
+            // Creation uses a generated id. No caller can resolve a collision by editing the existing session.
+            throw new ArgumentException("Could not start this session. Please try again.");
+        }
+        // From here on there is a session. Its start does not end with the connection of the page that asked for it.
+        using var unattended = new CancellationTokenSource(UnattendedStart);
+        await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
+        if (once is not null) ct = unattended.Token;
         // Both were checked before the write, which may have waited for a handover that moved them.
         if ((rec.ProjectId is not null && await _projects.GetAsync(owner, rec.ProjectId, ct) is null)
             || (rec.ParentSessionId is not null && await _store.GetByIdAsync(rec.ParentSessionId, ct) is { } parent && parent.Owner != owner))
         {
-            await _store.DeleteAsync(rec, CancellationToken.None);
+            if (await _store.DeleteAsync(rec, CancellationToken.None) && once is not null)
+                await _store.ForgetCreationAsync(owner, once.Key, rec.Id, CancellationToken.None);
             throw new ArgumentException("The project or the parent session now belongs to another owner. The session was not created.");
         }
 
@@ -1488,16 +1851,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (_opts.WorkspaceVolumePersistent && _workspaceVolumes is not null && SessionWorkspaceVolumes.Supported(rec))
                 await _workspaceVolumes.CreateAsync(rec, _opts.WorkspaceVolumeSize, _opts.WorkspaceVolumeStorageClass, ct);
             await RegisterEphemeralSourcesAsync(owner, id, preparedEphemeral, ct);
+            if (preparedEphemeral.Count > 0 && _startMarker is not null) await _store.NoteSourcesPendingAsync(id, false, ct);
             await SpawnAsync(owner, rec, req, resume: false, ct);
         }
         // The session stays and can be resumed, so it keeps its sources.
         catch (Exception e) when (rec.Mode != SessionMode.Scheduled && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
-        catch
+        catch (Exception e) when (once is not null) { await SettleUnfinishedCreationAsync(owner, rec, once.Key, e); }
+        // A routine stays in the list and can be given its schedule later, so it keeps its sources as well.
+        catch when (rec.Mode != SessionMode.Scheduled)
         {
             await _ephemeralApiMcps.DeleteBySessionAsync(id, ct);
             throw;
         }
-        return await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: ct);
+        if (once is not null) await ConfirmAsync(owner, once.Key, rec);
+        // The start may have used up its time. What became of it is still to be told.
+        using var answer = new CancellationTokenSource(SettleLimit);
+        return (await ToInfoAsync(rec, phase: rec.Status, podIp: null, ct: once is null ? ct : answer.Token)) with { RepositorySettingsReason = settingsReason };
     }
 
     public async Task<SessionInfo> DuplicateSessionAsync(string owner, string id, DuplicateSessionRequest request, CancellationToken ct = default)
@@ -1505,6 +1874,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var source = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
         await ValidateProjectAsync(owner, request.ProjectId, ct);
+        if (source.StartFiles is { Started: false } or { Released: null })
+            throw new InvalidOperationException("Finish uploading the task files before copying this session.");
         var copy = SessionDuplication.CopyableRequest(source, request);
         var allowMigratedClaudeAuto = copy.Agent == AgentKind.Claude && copy.AuthMode == AgentAuthMode.Auto;
         return await CreateSessionCoreAsync(owner, copy, allowMigratedClaudeAuto, ct);
@@ -1813,39 +2184,64 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         string.IsNullOrWhiteSpace(record.Image) && pod?.Spec?.Containers?.FirstOrDefault(c => c.Name == "agent") is { } agent &&
         agent.Image != AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
 
+    public async Task ExpireFileStartsAsync(StartFileStore starts, CancellationToken ct)
+    {
+        foreach (var (owner, id) in await starts.DueAsync(ct))
+        {
+            try
+            {
+                await using var held = _runtimeUpdateLock is null ? null : await _runtimeUpdateLock.TryAcquireAsync(id, ct);
+                if (_runtimeUpdateLock is not null && held is null) continue;
+                var expired = await starts.ChangeAsync(owner, id, (s, now) =>
+                    s.CanExpire(now) && !s.Collected
+                    ? s with { Expired = true } : null, ct);
+                if (expired is null) continue;
+                await EnsureLockKeptAsync(id, ct);
+                await TryDeletePodAsync($"session-{id}", ct);
+                if (await TryReadPodAsync($"session-{id}", ct) is null)
+                    await starts.ChangeAsync(owner, id, (s, _) => s.Expired ? s with { Collected = true } : null, ct);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested && error is not OutOfMemoryException)
+            {
+                _log.LogWarning(error, "Could not expire task files for {SessionId}. The next pass will retry.", id);
+            }
+        }
+    }
+
     public async Task ReconcileRuntimeImagesAsync(CancellationToken ct)
     {
         var pods = await _k8s.CoreV1.ListNamespacedPodAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=agent", cancellationToken: ct);
         var ids = pods.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null))
-            .Where(id => id is not null).Distinct();
+            .OfType<string>().Distinct();
         var cronJobs = await _k8s.BatchV1.ListNamespacedCronJobAsync(_opts.Namespace,
             labelSelector: $"{ComponentLabel}=cronjob", cancellationToken: ct);
         ids = ids.Concat(cronJobs.Items.Select(p => (p.Metadata?.Labels is { } labels && labels.TryGetValue(SessionLabel, out var sid) ? sid : null)))
-            .Where(id => id is not null).Distinct();
-        foreach (var id in ids)
+            .OfType<string>().Distinct();
+        var failed = new System.Collections.Concurrent.ConcurrentDictionary<string, TimeSpan>();
+        // Last those that failed in the pass before, the slowest at the very end: a runtime that does not answer takes
+        // its place for minutes, every time.
+        await SessionMaintenance.ForEachAsync(ids.OrderBy(id => _failedRuntimeUpdates.GetValueOrDefault(id)), async id =>
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                var record = await _store.GetByIdAsync(id!, ct);
-                if (record is null || !(record.AutoUpdateRuntimeImages ?? _opts.AutoUpdateRuntimeImages)) continue;
+                var record = await _store.GetByIdAsync(id, ct);
+                if (record is null || !(record.AutoUpdateRuntimeImages ?? _opts.AutoUpdateRuntimeImages)) return;
                 await UpdateRuntimeImageAsync(record.Owner, record.Id, ct);
             }
-            catch (InvalidOperationException exception) { _log.LogDebug(exception, "Runtime update deferred for {SessionId}", id); }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (HttpRequestException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (k8s.Autorest.HttpOperationException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (Npgsql.NpgsqlException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (Amazon.Runtime.AmazonServiceException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (KeyNotFoundException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (ArgumentException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (OperationCanceledException exception) { LogRuntimeUpdateFailure(exception, id); }
-            catch (AgentNotAllowedException exception) { LogRuntimeUpdateFailure(exception, id); }
-        }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                failed[id] = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                _log.Log(exception is InvalidOperationException ? LogLevel.Debug : LogLevel.Warning, exception, "Runtime update deferred for {SessionId}", id);
+            }
+        }, ct);
+        _failedRuntimeUpdates = failed;
     }
 
-    private void LogRuntimeUpdateFailure(Exception exception, string? id) =>
-        _log.LogWarning(exception, "Runtime update deferred for {SessionId}", id);
+    /// <summary>The automatic updates that failed in the last pass, and how long each took. Only for the order of the next.</summary>
+    private IReadOnlyDictionary<string, TimeSpan> _failedRuntimeUpdates = new Dictionary<string, TimeSpan>();
 
     public async Task<SessionInfo> UpdateRuntimeImageAsync(string owner, string id, CancellationToken ct = default)
     {
@@ -1907,20 +2303,24 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionInfo> CheckpointAndPauseAsync(SessionRecord record, V1Pod pod, bool update,
-        bool automatic, CancellationToken ct, string? accepted = null)
+        bool automatic, CancellationToken ct, string? accepted = null, Func<CancellationToken, Task>? beforeStop = null)
     {
         // A locked phone or proxy timeout must not cancel a long upload. The caller has
         // already authorized the action and holds the session maintenance lock.
         ct.ThrowIfCancellationRequested();
         var limit = TimeSpan.FromSeconds(480 + _opts.PauseGracePeriodSeconds);
         using var operation = new CancellationTokenSource(limit);
-        await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
+        // A busy agent may decline the drain repeatedly. Keep its existing warning and
+        // leave the page alone until the runtime has accepted the idle pause.
+        var probing = automatic && beforeStop is not null;
+        if (!probing) await _store.SetSaveStatusAsync(record.Id, null, null, DateTime.UtcNow.Add(limit), operation.Token);
         try
         {
-            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted);
+            var result = await SaveAndPauseCoreAsync(record, pod, update, automatic, operation.Token, accepted, beforeStop);
             await _store.SetSaveStatusAsync(record.Id, result.SaveWarning, result.WarningSaveTime, null, operation.Token);
             return result with { MaintenanceInProgress = false };
         }
+        catch (RuntimeUpdateConfirmationRequiredException) when (probing) { throw; }
         catch (Exception error)
         {
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -1940,7 +2340,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     }
 
     private async Task<SessionInfo> SaveAndPauseCoreAsync(SessionRecord record, V1Pod pod, bool update,
-        bool automatic, CancellationToken ct, string? accepted)
+        bool automatic, CancellationToken ct, string? accepted, Func<CancellationToken, Task>? beforeStop)
     {
         var owner = record.Owner;
         var id = record.Id;
@@ -1954,11 +2354,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var when = previous?.LastModified is DateTime time
                 ? $"Last confirmed save: {time.ToUniversalTime():yyyy-MM-dd HH:mm:ss} UTC. Work after that {(legacy ? "may" : "will probably")} be lost."
                 : "No verified save time is available. You may lose the entire conversation.";
+            if (beforeStop is not null)
+                return new ControlRefusedException("A fresh save could not be verified. Check the session and storage in AgentHub.");
             return automatic ? new InvalidOperationException(reason)
                 : new SaveConfirmationRequiredException(reason, when, version, previous?.LastModified, legacy);
         }
         async Task<SessionInfo> Complete()
         {
+            if (beforeStop is not null) await beforeStop(ct);
             return update ? await PauseAndResumeRuntimeCoreAsync(owner, id, pod.Metadata.Uid, automatic, ct)
                 : await PauseSessionCoreAsync(owner, id, ct, pod.Metadata.Uid);
         }
@@ -1991,6 +2394,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         try
         {
             using var admitRequest = Drain(HttpMethod.Post);
+            if (automatic && !update) admitRequest.Headers.Add("X-Agent-Idle-Pause", "1");
             if (!automatic) admitRequest.Headers.Add("X-Agent-Confirmed-Pause", "1");
             HttpResponseMessage admission;
             try
@@ -2104,7 +2508,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             return (await GetSessionAsync(owner, id, ct))!;
         }
         var pod = await TryReadPodAsync($"session-{id}", ct);
-        if (!ResourcesPendingRestart(record, pod) && !await SecretsPendingRestartAsync(id, pod, ct))
+        if (!ResourcesPendingRestart(record, pod) && !RepositorySettingsState.PendingRestart(record, pod) && !await SecretsPendingRestartAsync(id, pod, ct))
             return (await GetSessionAsync(owner, id, ct))!;
         // An autonomous task resumed from its prompt may repeat what it already did outside, as
         // docs/session-runtime-image-updates.md explains; it gets the values at its next start.
@@ -2257,10 +2661,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     /// <param name="recovery">The interruption recovery restarts the session, not its owner
     /// (docs/session-interruption-recovery.md): its restart count stays, and the idle countdown is
     /// not reset by a start nobody asked for.</param>
-    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false)
+    private async Task<SessionInfo> ResumeSessionCoreAsync(string owner, string id, CancellationToken ct, bool recovery = false, bool requireArchive = false,
+        Func<CancellationToken, Task>? beforeResume = null)
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        if (rec.StartFiles?.CanExpire(DateTime.UtcNow) == true) throw new InvalidOperationException(StartFiles.TimeoutReason);
         RefusePendingReplacement(rec);
         if (rec.Mode == SessionMode.Scheduled)
             throw new ArgumentException("Scheduled sessions are not resumed; they run on their schedule.");
@@ -2268,6 +2674,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // conversation cannot reconstruct the already committed native generation.
         var archive = _artifacts.IsConfigured
             ? await _artifacts.HeadAsync(AgentSessionResourceOrchestrator.NativeStateKey(Sanitize(owner), rec), ct) : null;
+        if (requireArchive && archive is not { Size: > 0 }) throw new InvalidOperationException("The saved conversation is missing.");
         if (rec.ExecutionGeneration > 0 && archive is null)
             throw new InvalidOperationException("The current generation's saved conversation archive is unavailable. Restore it before resuming; the workspace is retained.");
         await RequireExecutionRepositoryCheckpointAsync(rec, ct);
@@ -2275,12 +2682,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnforceUsageLimitAsync(owner, rec.Agent, rec.AuthMode, rec.Mode, ct);
 
         await EnsureLockKeptAsync(id, ct);
+        if (beforeResume is not null) await beforeResume(ct);
         await _browsers.StopAsync(id, ct);
         if (rec.WorkspacePersistent) await ProducerCleanup(id).DeleteAsync(id, ct);
         else
         {
             await EnsureLockKeptAsync(id, ct);
             await TryDeletePodAsync($"session-{id}", ct);
+        }
+
+        // A cleared or unavailable transcript says nothing about whether the task already ran.
+        if (rec.StartFiles is { } files && (archive is null || files.Released is null || files.StartedLaunch != files.Released))
+        {
+            await _store.ReopenStartFilesAsync(owner, id, ct, archive is not null);
+            rec = await _store.GetAsync(owner, id, ct) ?? throw new KeyNotFoundException();
         }
 
         var saved = archive?.LastModified;
@@ -2291,7 +2706,13 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         rec.Status = "Pending";
         rec.FailureReason = null;
         rec.QuestionPending = false;
-        await StoreChangeAsync(rec, ct, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason), nameof(SessionRecord.QuestionPending));
+        var fields = new List<string> { nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason), nameof(SessionRecord.QuestionPending) };
+        if (!recovery)
+        {
+            rec.StartProblemAt = null;
+            fields.Add(nameof(SessionRecord.StartProblemAt));
+        }
+        await StoreChangeAsync(rec, ct, fields.ToArray());
         // The dialog went with the pod; the new one reports a question it asks again.
         rec.QuestionOpen = false;
         rec.TerminalApprovalPending = false;
@@ -2307,7 +2728,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
 
         var req = RequestFromRecord(rec);
-        try { await SpawnAsync(owner, rec, req, resume: true, ct); }
+        try { await SpawnAsync(owner, rec, req, resume: true, ct, requireArchive: requireArchive); }
         // The recovery counts the attempt and tries again.
         catch (Exception e) when (!recovery && ClusterFailed(e)) { await SettleFailedStartAsync(rec, e); }
         _log.LogInformation("Resuming session {Id} (claudeSessionId={Csid})", AgentHub.Api.Auth.ApiKeyFailureLimiter.LogSafe(id), rec.AgentSessionId);
@@ -2327,7 +2748,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         SecretIds = SessionSecretSelection.Parse(rec.SecretIdsJson)?.ToList(),
         Policy = ParsePolicy(rec),
         AllowedTools = ParseAllowedTools(rec),
-        Image = rec.Image, CommitTrailer = rec.CommitTrailer, RunAsRoot = rec.RunAsRoot, AutoApprove = rec.AutoApprove,
+        Image = rec.Image, CommitTrailer = rec.CommitTrailer, RepositorySettings = rec.RepositorySettings, RunAsRoot = rec.RunAsRoot, AutoApprove = rec.AutoApprove,
         Cpu = rec.Cpu, Memory = rec.Memory, CpuLimit = rec.CpuLimit, MemoryLimit = rec.MemoryLimit
     };
 
@@ -2345,10 +2766,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await ConvertSessionCoreAsync(owner, id, req, ct);
     }
 
-    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, SessionLease held,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(held);
+        held.EnsureHolds(id);
         return ConvertSessionCoreAsync(owner, id, req, ct);
     }
 
@@ -2356,6 +2777,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     {
         var rec = await _store.GetAsync(owner, id, ct)
             ?? throw new KeyNotFoundException($"Session {id} not found.");
+        if (rec.StartFiles is { Released: null })
+            throw new InvalidOperationException("Finish uploading the task files before converting this session.");
         RefusePendingReplacement(rec);
         var pod = await TryReadPodAsync($"session-{id}", ct);
         // The live pod's phase, as everywhere else: a record still saying Running for a pod that
@@ -2699,13 +3122,28 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     }
 
+    private async Task<bool> RepositorySettingsOffUnlessChosenAsync(CancellationToken ct) =>
+        _defaults is not null && (await _defaults.ReadAsync(ct)).RepositorySettings == RepositorySettingsDefault.OffUnlessChosen;
+
+    /// <summary>However the session was created: an agent must not be the one that brings the settings in.</summary>
+    private async Task<(bool? Value, string? Reason)> RepositorySettingsForAsync(string owner, CreateSessionRequest req, List<RepoRef> repos, CancellationToken ct)
+    {
+        if (req.ParentSessionId is not { Length: > 0 } id || await _store.GetByIdAsync(id, ct) is not { } parent || parent.Owner != owner)
+            // Without a repository there is nothing to decide yet.
+            return req.RepositorySettings is null && repos.Count > 0 && await RepositorySettingsOffUnlessChosenAsync(ct)
+                ? (false, "The repository's own agent settings are left out, because this AgentHub leaves them out unless somebody chooses to use them.")
+                : (req.RepositorySettings, null);
+        var choices = _settingsChoices is null ? new Dictionary<string, bool>() : await _settingsChoices.ListAsync(owner, ct);
+        return ChildRepositorySettings.Decide(parent.RepositorySettings, ParseRepos(parent), repos, req.RepositorySettings, choices);
+    }
+
     /// <summary>
     /// Writes a scheduled session's new task (#724) or browser setting into its CronJob template. A variable's
     /// position is read from the template and pinned by its resourceVersion, so a secret sync that
     /// rewrote the variable block in between cannot make this replace another variable; the patch
     /// is then read and tried again, like <see cref="RefreshScheduledSecretEnvAsync"/>.
     /// </summary>
-    private async Task PatchScheduledTemplateAsync(SessionRecord record, string? prompt, bool? browser, CancellationToken ct)
+    private async Task PatchScheduledTemplateAsync(SessionRecord record, string? prompt, bool? browser, bool? repositorySettings, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -2720,15 +3158,36 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // "add" rather than "replace": an empty value can be left out of the stored object,
             // and "replace" fails on a member that is not there.
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
+            if (repositorySettings is { } use) operations.Add(AgentPodSpecFactory.RepositorySettingsOperation(spec, use));
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
+            if (record.UploadSitesEdited)
+            {
+                const string path = "/spec/jobTemplate/spec/template/metadata/annotations";
+                if (cron.Spec.JobTemplate.Spec.Template.Metadata is null)
+                    operations.Add(new { op = "add", path = "/spec/jobTemplate/spec/template/metadata", value = new { } });
+                if (cron.Spec.JobTemplate.Spec.Template.Metadata?.Annotations is null)
+                    operations.Add(new { op = "add", path, value = new Dictionary<string, string>() });
+                operations.Add(new { op = "add", path = path + "/" + RoutineUploadPolicy.Annotation,
+                    value = string.Join(",", record.RoutineUploadSites.Values) });
+            }
             // An older runtime does not name its run, so the hub would refuse it the browser (BrowserRequestAuthorizer).
-            if (browser == true && string.IsNullOrWhiteSpace(record.Image))
-                operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages)));
+            // It also does not know how to leave a repository's settings out, and would start with them.
+            var runtime = AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
+            if (string.IsNullOrWhiteSpace(record.Image))
+            {
+                if (browser == true || repositorySettings == false || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0))
+                    operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, runtime));
+            }
+            // An image of its own stays. The runtime that the pod copies into it is the hub's.
+            else if (repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
+            // A template of an older hub does not name its runs, and the runtime's answer would be ignored. The browser's
+            // operations bring the same variables.
+            if (repositorySettings == false && browser is null) operations.AddRange(ScheduledTemplateUpdate.Operations(spec));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),
                     cron.Metadata.Name, _opts.Namespace, cancellationToken: ct);
-                _log.LogInformation("Updated the task or browser setting of schedule {Name}", cron.Metadata.Name);
+                _log.LogInformation("Updated the task or a setting of schedule {Name}", cron.Metadata.Name);
                 return;
             }
             catch (k8s.Autorest.HttpOperationException e) when ((int)e.Response.StatusCode is 409 or 422 && attempt < 3)
@@ -2771,6 +3230,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 throw new InvalidOperationException("Pause the session before moving it to another project. Resume afterwards to apply the new project secrets and settings.");
         }
         SessionUpdateValidator.Validate(rec, req);
+        // Turning off always withdraws permission. An edited list must be based on the
+        // current one so a stale tab cannot silently put a removed website back.
+        var editedSites = req.ScheduledBrowser == false ? null : req.RoutineUploadSites;
+        if (editedSites is not null && req.OwnerMoves &&
+            (req.ExpectedRoutineUploadSites is not { } opened || !rec.RoutineUploadSites.Keys.ToHashSet().SetEquals(opened)))
+            throw new UploadSitesChangedException(rec.RoutineUploadSites.Keys.Order().ToArray());
+        var uploadSites = RoutineUploadPolicy.Edit(rec.RoutineUploadSites, editedSites,
+            req.OwnerMoves, rec.Mode, req.ScheduledBrowser ?? rec.ScheduledBrowser);
         if (req.AutoUpdateRuntimeImagesSpecified) rec.AutoUpdateRuntimeImages = req.AutoUpdateRuntimeImages;
         if (req.Agent is { } requestedAgent)
             await EnsureAgentAllowedAsync(requestedAgent, ct);
@@ -2821,6 +3288,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             // a working session into one that fails to come back.
             SessionRepos.Validate(repos);
             await ValidateRepoCredentialsAsync(owner, repos, ct);
+            // The first repository of a session that was created without one: as at a creation, nobody has decided yet.
+            if (rec.RepositorySettings is null && req.RepositorySettings is null && repos.Count > 0 && ParseRepos(rec).Count == 0
+                && await RepositorySettingsOffUnlessChosenAsync(ct)) rec.RepositorySettings = false;
             rec.ReposJson = SerializeRepos(repos);
             rec.RepoUrl = repos.FirstOrDefault()?.Url;
         }
@@ -2916,7 +3386,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // An account is bound to one provider: a change of agent drops the pin unless the
         // request names an account of the new agent in the same breath.
         if (req.CredentialId is not null)
-            rec.CredentialId = await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, req.CredentialId, ct);
+            rec.CredentialId = await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, req.CredentialId, ct, unchanged: req.CredentialId == rec.CredentialId);
         else if (rec.Agent != previousAgent || !AgentConfiguration.UsesProviderAccount(rec.AuthMode))
             rec.CredentialId = null;
         if (req.GitPatIds is not null)
@@ -2949,12 +3419,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // while nothing has changed yet.
         var newTask = req.Prompt is not null && req.Prompt != rec.Prompt ? req.Prompt : null;
         var newBrowser = req.ScheduledBrowser is { } wanted && wanted != rec.ScheduledBrowser ? req.ScheduledBrowser : null;
-        if (newTask is not null || newBrowser is not null)
+        rec.UploadSitesEdited = editedSites is not null || newBrowser == false;
+        rec.RoutineUploadSites = uploadSites;
+        // Only a routine has a template; any other session reads the record at its next start.
+        var newSettings = req.RepositorySettings is { } use && use != rec.RepositorySettings ? req.RepositorySettings : null;
+        var templateSettings = rec.Mode == SessionMode.Scheduled ? newSettings : null;
+        if (newTask is not null || newBrowser is not null || templateSettings is not null || rec.UploadSitesEdited)
         {
-            await PatchScheduledTemplateAsync(rec, newTask, newBrowser, ct);
+            await PatchScheduledTemplateAsync(rec, newTask, newBrowser, templateSettings, ct);
             rec.Prompt = newTask ?? rec.Prompt;
             rec.ScheduledBrowser = newBrowser ?? rec.ScheduledBrowser;
         }
+
+        rec.RepositorySettings = newSettings ?? rec.RepositorySettings;
 
         if (req.Schedule is not null || req.TimeZone is not null)
         {
@@ -2997,7 +3474,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var pod = await TryReadPodAsync($"session-{id}", ct);
         await ObserveFailureAsync(rec, pod, ct);
         return await ToInfoAsync(rec, EffectivePhase(rec, pod), pod?.Status?.PodIP,
-            await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+            await _browsers.GetSummaryAsync(id, ct), ct) with { ResourcesPendingRestart = ResourcesPendingRestart(rec, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(rec, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(rec, pod, DateTime.UtcNow),
                 SecretsPendingRestart = await SecretsPendingRestartAsync(id, pod, ct) };
     }
 
@@ -3046,7 +3524,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }
     };
 
-    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null)
+    private async Task SpawnAsync(string owner, SessionRecord rec, CreateSessionRequest req, bool resume, CancellationToken ct, ProviderSwitchRequest? replacement = null, bool refuseWithoutLogin = false, bool requireArchive = false)
     {
         // Resolved fresh on every (re)start so catalog entries stay live:
         // an updated shared server lands in the pod on the next resume, and
@@ -3084,6 +3562,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             context,
             async (diagnostic, resourceCt) =>
             {
+                // For a routine that exists: failed, it could not be given its schedule any more.
+                if (refuseWithoutLogin) throw new InvalidOperationException(SessionStartupFailure.Redact(diagnostic.Replace("[agent] ", "")));
                 rec.Status = "Failed";
                 rec.FailureReason = SessionStartupFailure.Redact(diagnostic);
                 await StoreChangeAsync(rec, resourceCt, nameof(SessionRecord.Status), nameof(SessionRecord.FailureReason));
@@ -3130,6 +3610,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             context = context with { RepositoryCheckpoint = checkpoint };
         }
         var podSpec = AgentPodSpecFactory.Build(rec, req, context);
+        if (requireArchive)
+        {
+            if (string.IsNullOrEmpty(context.StateGetUrl)) throw new InvalidOperationException("The saved conversation is missing.");
+            podSpec.Containers.Single(c => c.Name == "agent").Env.Single(e => e.Name == "AGENTHUB_REQUIRE_NATIVE_RESUME").Value = "1";
+        }
 
         if (rec.Mode == SessionMode.Scheduled)
         {
@@ -3156,8 +3641,22 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     }
                 }
             };
+            if (rec.RoutineUploadSites.Count > 0)
+                (schedule.Spec.JobTemplate.Spec.Template.Metadata.Annotations ??= new Dictionary<string, string>())
+                    [RoutineUploadPolicy.Annotation] = string.Join(",", rec.RoutineUploadSites.Values);
+            var start = Guid.NewGuid().ToString("n");
+            (schedule.Metadata.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
             await CreateMarkedAsync(owner, rec.Id, token => _k8s.BatchV1.CreateNamespacedCronJobAsync(schedule, _opts.Namespace, cancellationToken: token),
-                created => _k8s.BatchV1.DeleteNamespacedCronJobAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid), propagationPolicy: "Background"), ct);
+                created => _k8s.BatchV1.DeleteNamespacedCronJobAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid), propagationPolicy: "Background"), ct,
+                async token =>
+                {
+                    try
+                    {
+                        var there = await _k8s.BatchV1.ReadNamespacedCronJobAsync(schedule.Metadata.Name, _opts.Namespace, cancellationToken: token);
+                        return there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start ? there : null;
+                    }
+                    catch (k8s.Autorest.HttpOperationException e) when (e.Response.StatusCode == System.Net.HttpStatusCode.NotFound) { return null; }
+                });
         }
         else
         {
@@ -3174,12 +3673,21 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 var start = Guid.NewGuid().ToString("n");
                 (meta.Annotations ??= new Dictionary<string, string>())[StartAnnotation] = start;
                 podSpec.Containers.First(c => c.Name == "agent").Env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_LAUNCH", Value = start });
-                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct);
+                await _store.BeginModelLaunchAsync(rec.Id, rec.CallbackToken, start, ct,
+                    first: !resume && replacement is null && rec.ExecutionGeneration == 0);
                 await CreateMarkedAsync(owner, rec.Id, token => _k8s.CoreV1.CreateNamespacedPodAsync(new V1Pod { Metadata = meta, Spec = podSpec },
                         _opts.Namespace, cancellationToken: token),
                     created => _k8s.CoreV1.DeleteNamespacedPodAsync(created.Metadata.Name, _opts.Namespace, OnlyThis(created.Metadata.Uid)), ct,
                     async token => await TryReadPodAsync(meta.Name, token) is { } there && there.Metadata.Annotations?.TryGetValue(StartAnnotation, out var by) == true && by == start
                         ? there : null);
+            }
+            catch (k8s.Autorest.HttpOperationException ex) when (!resume && replacement is null &&
+                (int)ex.Response.StatusCode is 400 or 403 or 422 or 429)
+            {
+                // A definite refusal of this creation is different from a lost reply.
+                if (podSpec.Containers.Single(c => c.Name == "agent").Env.FirstOrDefault(e => e.Name == "AGENTHUB_MODEL_LAUNCH")?.Value is { } launch)
+                    await _store.NoteUnstartedAsync(rec.Id, launch, ct);
+                throw;
             }
             // Everybody else settles a refusal like any other start without a pod. A provider switch looks for its pod next.
             catch (k8s.Autorest.HttpOperationException ex) when (replacement is not null && (int)ex.Response.StatusCode is (400 or 403 or 422))
@@ -3250,17 +3758,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 created = there;
             }
         }
-        // Not expected while the marker holds. The object carries the previous owner's logins.
-        if (await _store.GetByIdAsync(sessionId, CancellationToken.None) is { } current && current.Owner != owner)
+        // Not expected while the marker and the lock hold. The object carries the previous owner's logins, and without
+        // a session it would start agents nobody sees.
+        var current = await _store.GetByIdAsync(sessionId, CancellationToken.None);
+        if (current is null || current.Owner != owner)
         {
             await remove(created);
             await ClearStartMarkerAsync(sessionId, marker);
-            throw new InvalidOperationException("This session now belongs to another owner.");
+            throw new InvalidOperationException(current is null ? "This session was deleted while it was starting." : "This session now belongs to another owner.");
         }
         await ClearStartMarkerAsync(sessionId, marker);
     }
 
-    /// <summary>On every session pod: the attempt that asked for it. Its name is the same for all of them.</summary>
+    /// <summary>On every session pod and CronJob: the attempt that asked for it. The name is the same for all of them.</summary>
     private const string StartAnnotation = "agenthub.dev/start";
 
     /// <summary>For finding out what became of a start. The caller may have gone, or its time be up.</summary>
@@ -3393,6 +3903,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                     unfinishedMoves.Add(cron.Metadata.Labels[SessionLabel]);
             }
         }
+        var missingSchedules = await ConfirmMissingAsync(records.Where(r => r.Mode == SessionMode.Scheduled && r.Status == "Scheduled"
+            && !scheduledTemplates.ContainsKey(r.Id)).Select(r => r.Id).ToList(), ct);
         var browserSummaries = await _browsers.GetSummariesAsync(
             records.Select(record => record.Id).ToArray(), ct);
         var withEphemeralMcp = await _ephemeralApiMcps.ListSessionsWithEntriesAsync(
@@ -3419,14 +3931,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             byId.TryGetValue(r.Id, out var pod);
             await ObserveFailureAsync(r, pod, ct);
             var phase = EffectivePhase(r, pod);
-            result.Add(ToInfo(r, phase, pod?.Status?.PodIP, browserSummaries[r.Id],
+            result.Add(WithSchedule(ToInfo(r, phase, pod?.Status?.PodIP, browserSummaries[r.Id],
                 withEphemeralMcp.Contains(r.Id)) with { Interruption = InterruptionInfo(interruptions.GetValueOrDefault(r.Id), phase),
                 EffectiveSecrets = SecretProvenance(r, storedSecrets,
                     r.ProjectId is not null && projectSecrets.TryGetValue(r.ProjectId, out var selection) ? selection ?? [] : [])
                     .Where(s => secretResolver.Effective(r).Contains(s.Id)).ToList(),
                 ProjectMcpProblems = ProjectMcpProblems(r, r.ProjectId is null ? null : projectsById.GetValueOrDefault(r.ProjectId),
                     mcpState, scheduledTemplates.GetValueOrDefault(r.Id)),
-                ResourcesPendingRestart = ResourcesPendingRestart(r, pod),
+                ResourcesPendingRestart = ResourcesPendingRestart(r, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(r, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(r, pod, DateTime.UtcNow),
                 SecretsPendingRestart = SecretsPendingRestart(pod, envVersions.GetValueOrDefault(r.Id)),
                 ScheduleMoveUnfinished = unfinishedMoves.Contains(r.Id),
                 ScheduleSecretsOutdated = !unfinishedMoves.Contains(r.Id) && envCopies.TryGetValue(r.Id, out var envCopy)
@@ -3435,7 +3948,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 SecretsWithdrawn = SecretsWithdrawn(r.Mode == SessionMode.Scheduled ? null : pod,
                     r.Mode == SessionMode.Scheduled ? scheduledTemplates.GetValueOrDefault(r.Id) : null, envCopies.ContainsKey(r.Id)),
                 OutdatedImage = RuntimeImageOutdated(r,
-                    pod ?? (scheduledTemplates.TryGetValue(r.Id, out var template) ? new V1Pod { Spec = template } : null)) });
+                    pod ?? (scheduledTemplates.TryGetValue(r.Id, out var template) ? new V1Pod { Spec = template } : null)) },
+                missingSchedules.GetValueOrDefault(r.Id), scheduledTemplates.ContainsKey(r.Id)));
         }
         return result;
     }
@@ -3456,6 +3970,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var secretsOutdated = false;
         var livePod = pod;
         V1PodSpec? template = null;
+        ScheduleCheck? schedule = null;
         var envCopy = await ReadSecretOrNullAsync(SessionSecretDeliveryFactory.EnvSecretName(id), ct);
         if (pod is null && rec.Mode == SessionMode.Scheduled)
         {
@@ -3469,13 +3984,15 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
             catch (k8s.Autorest.HttpOperationException ex) when (ex.Response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                // A storage failure can retain the row after its schedule was removed.
+                // A storage failure can retain the row after its schedule was removed; such a row says "Failed".
+                schedule = (await ConfirmMissingAsync([id], ct)).GetValueOrDefault(id);
             }
         }
         var project = rec.ProjectId is null ? null : await _projects.GetAsync(owner, rec.ProjectId, ct);
         var mcpState = await ProjectMcpStateAsync(owner, McpIdsOf([rec], project is null ? [] : [project]), ct);
-        return info with { OutdatedImage = RuntimeImageOutdated(rec, pod),
-            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod),
+        return WithSchedule(info, schedule, template is not null) with { OutdatedImage = RuntimeImageOutdated(rec, pod),
+            ProjectMcpProblems = ProjectMcpProblems(rec, project, mcpState, template), ResourcesPendingRestart = ResourcesPendingRestart(rec, pod), RepositorySettingsPendingRestart = RepositorySettingsState.PendingRestart(rec, pod),
+                RepositorySettingsUnanswered = RepositorySettingsState.Unanswered(rec, pod, DateTime.UtcNow),
             ScheduleMoveUnfinished = moveUnfinished, ScheduleSecretsOutdated = secretsOutdated,
             SecretsWithdrawn = SecretsWithdrawn(livePod, template, envCopy is not null),
             SecretsPendingRestart = livePod is not null && SecretsPendingRestart(livePod, envCopy?.Metadata?.ResourceVersion) };
@@ -3909,6 +4426,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var hasApiKey = false;
         var hasSubscription = false;
         string? accountId = null;
+        // The runtime starts the CLI without the API key then (docs/claude-setup-token.md), so nobody is billed for it.
+        var onSetupToken = false;
         if (record.AuthMode is AgentAuthMode.Subscription or AgentAuthMode.Auto)
         {
             // Resolved at every start, so a session without a pinned account follows the default
@@ -3920,6 +4439,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 ? accounts.Find(record.CredentialId)?.Id
                 : ProviderAccountSecret.ResolveId(accounts, null, DateTime.UtcNow);
             hasSubscription = accountId is not null;
+            onSetupToken = accountId is not null && ClaudeSetupToken.Is(accounts.Files.GetValueOrDefault(accountId));
         }
         // What was mounted, pinned or not: the limit report from this pod names this account.
         if (record.ResolvedCredentialId != accountId)
@@ -3937,12 +4457,12 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
                 AgentKind.OpenCode => "opencode_api_key",
                 _ => "anthropic_api_key"
             };
-            hasApiKey = apiKey is not null && await HasSecretKeyAsync(CredsSecretName(owner), apiKey, ct);
+            hasApiKey = apiKey is not null && !onSetupToken && await HasSecretKeyAsync(CredsSecretName(owner), apiKey, ct);
         }
 
         // Who pays for this pod's tokens, kept on the session row for usage ingest. An interactive
         // Auto start does not resolve the key for the pod (ResolvesApiKey), so it is looked up here.
-        var keyStored = hasApiKey || (record.Agent == AgentKind.Claude && record.AuthMode == AgentAuthMode.Auto &&
+        var keyStored = hasApiKey || (!onSetupToken && record.Agent == AgentKind.Claude && record.AuthMode == AgentAuthMode.Auto &&
             await HasSecretKeyAsync(CredsSecretName(owner), "anthropic_api_key", ct));
         await _store.SetUsageBillingAsync(record.Id,
             UsageBilling.ForPod(record.AuthMode, record.Mode, keyStored, hasSubscription), ct);
@@ -4018,7 +4538,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         }, ct);
 
     private static string EffectivePhase(SessionRecord record, V1Pod? pod)
-        => LostByPlatform(record, pod) ? record.Status
+        => record.StartFiles?.Expired == true ? SessionStatus.Failed
+            : LostByPlatform(record, pod) ? record.Status
             : SessionStartupFailure.FromPod(pod, ParseRepos(record), record: record)?.Terminal == true
             ? SessionStatus.Failed : pod?.Status?.Phase ?? record.Status;
 
@@ -4034,13 +4555,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
 
     private async Task ObserveFailureAsync(SessionRecord record, V1Pod? pod, CancellationToken ct)
     {
+        if (record.StartFiles?.Expired == true) return;
         var failure = SessionStartupFailure.FromPod(pod, ParseRepos(record), ResourceBounds.Memory(_opts).Ceiling, record);
         // Keep the last diagnostic when a finished pod is collected, but discard a transient
         // image/scheduling warning once the same pod becomes healthy.
         if (pod is null || LostByPlatform(record, pod)) return;
+        if (pod.Status?.Phase == "Failed" && pod.Metadata.Annotations?.TryGetValue(StartAnnotation, out var launch) == true &&
+            NeverRan(pod)) await _store.NoteUnstartedAsync(record.Id, launch, ct);
         var reason = failure?.Message;
         if (reason == record.FailureReason) return;
         await _store.SetFailureReasonAsync(record.Id, reason, failure?.Terminal == true, ct);
+        record.StartProblemAt = reason is null ? null : record.StartProblemAt ?? DateTime.UtcNow;
         record.FailureReason = reason;
         if (failure?.Terminal == true) record.Status = SessionStatus.Failed;
     }
@@ -4071,7 +4596,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         {
             var grant = grants.FirstOrDefault(g => g.SecretId == s.Id);
             return new SessionSecretProvenance(s.Id, s.Name, s.Delivery, grant?.Source ?? "project",
-                selected.Contains(s.Id) || grant?.InheritToChildren == true);
+                selected.Contains(s.Id) || grant?.InheritToChildren == true, s.Notice);
         }).ToList();
     }
 
@@ -4087,13 +4612,19 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         McpConfigJson = r.McpConfigJson, McpServerIds = ParseMcpServerIds(r),
         SaveWarning = r.SaveWarning, WarningSaveTime = r.WarningSaveTime,
         MaintenanceInProgress = r.MaintenanceUntil > DateTime.UtcNow,
-        FailureReason = string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
+        WaitingForFiles = r.StartFiles is { Released: null, Expired: false } start
+            ? new(start.Files.Count(file => file.Id is null || file.Id == start.FailedId), start.Files.Length, start.Deadline, start.Confirmed, start.ReadFailed)
+            : null,
+        StartProblem = StartProblem.Describe(phase, r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : r.FailureReason, r.StartProblemAt),
+        FailureReason = r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
+        StoppedBy = r.RunStop?.StoppedBy,
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
         TimeZone = r.Mode == SessionMode.Scheduled ? r.TimeZone : null,
         NextRunAt = r.Mode == SessionMode.Scheduled ? SessionSchedule.NextRun(r.Schedule, DateTimeOffset.UtcNow, r.TimeZone) : null,
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
         ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
+        RuntimeMcpProblems = r.RuntimeMcpProblems, RuntimeNotices = r.RuntimeNotices, RepositorySettingsReport = r.RepositorySettingsReport,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),
         SecretIds = SessionSecretSelection.Parse(r.SecretIdsJson),
@@ -4107,7 +4638,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         CanResume = SessionStatus.CanResume(r.Mode, phase),
         CanConvertToInteractive = SessionStatus.CanConvertToInteractive(r.Mode, phase),
         ConvertedFrom = r.ConvertedFrom,
-        Image = r.Image, CommitTrailer = r.CommitTrailer, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, ScheduledBrowser = r.ScheduledBrowser, Cpu = r.Cpu, Memory = r.Memory,
+        Image = r.Image, CommitTrailer = r.CommitTrailer, RepositorySettings = r.RepositorySettings, RunAsRoot = r.RunAsRoot, AutoApprove = r.AutoApprove, ScheduledBrowser = r.ScheduledBrowser, Cpu = r.Cpu, Memory = r.Memory,
+        RoutineUploadSites = r.ScheduledBrowser ? r.RoutineUploadSites.Keys.Order().ToArray() : null,
         CpuLimit = r.CpuLimit, MemoryLimit = r.MemoryLimit,
         Resources = EffectiveResources(r.Cpu, r.CpuLimit, r.Memory, r.MemoryLimit),
         Browser = browser ?? BrowserSummary.Stopped,

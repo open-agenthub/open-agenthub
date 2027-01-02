@@ -26,13 +26,25 @@ export class SnapshotRefs {
   }
 }
 
-export async function accessibilitySnapshot(page, refs) {
+const MAX_TEXT = 12_000;
+const MAX_NAME = 300;
+export async function accessibilitySnapshot(page, refs, mask = text => text) {
   const title = await page.title();
   const url = page.url();
-  const candidates = page.locator('a,button,input,textarea,select,[role],[contenteditable="true"]');
-  const count = Math.min(await candidates.count(), 100);
+  const candidates = page.locator('a,button,input,label[for],label:has(input[type=file]),textarea,select,[role],[contenteditable="true"]');
+  // Only labels opening a chooser are additional controls. Ordinary labels
+  // must not spend the snapshot's budget before the form's submit button.
+  const indexes = await candidates.evaluateAll(nodes => {
+    const result = [];
+    for (let i = 0; i < nodes.length && result.length < 100; i++) {
+      const node = nodes[i];
+      if (node.tagName !== 'LABEL' || node.control?.type === 'file' ||
+          node.matches('[role],[contenteditable="true"]')) result.push(i);
+    }
+    return result;
+  });
   const elements = [];
-  for (let index = 0; index < count; index += 1) {
+  for (const index of indexes) {
     const locator = candidates.nth(index);
     if (!await locator.isVisible().catch(() => false)) continue;
     const handle = await locator.elementHandle();
@@ -44,9 +56,9 @@ export async function accessibilitySnapshot(page, refs) {
       (await locator.getAttribute('placeholder')) ||
       (await locator.innerText().catch(() => '')) ||
       (await locator.getAttribute('name')) || '';
-    elements.push({ ref, role, name: name.trim().slice(0, 300) });
+    elements.push({ ref, role: mask(role), name: mask(name, false, MAX_NAME).trim().slice(0, MAX_NAME) });
   }
-  const text = (await page.locator('body').innerText({ timeout: 10_000 }).catch(() => ''))
-    .replace(/\n{3,}/g, '\n\n').slice(0, 12_000);
-  return { revision: refs.revision, title, url, elements, text };
+  const text = mask(await page.locator('body').innerText({ timeout: 10_000 }).catch(() => ''), false, MAX_TEXT)
+    .replace(/\n{3,}/g, '\n\n').slice(0, MAX_TEXT);
+  return { revision: refs.revision, title: mask(title), url: mask(url, true), elements, text };
 }

@@ -98,5 +98,19 @@ test('Codex gets a tool timeout on agenthub_sessions long enough for the longest
   const seconds = Number(/tool_timeout_sec = (\d+)/.exec(sessions)[1]);
   assert.ok(seconds > 30 * 60, `${seconds}s must exceed the 30-minute wait`);
   const browser = toml.split('\n\n').find(block => block.includes('[mcp_servers.agenthub_browser]'));
-  assert.doesNotMatch(browser, /tool_timeout_sec/);
+  assert.match(browser, /tool_timeout_sec = 1860/);
+});
+
+test('the requesting runtime supplies labels and the original question across waits', async () => {
+  const { requestDecision, waitDecision } = await load();
+  const choice = { id: 'd1', status: 'answered', option: 1, answer: null };
+  const client = fakeClient({ create: { id: 'd1', status: 'pending' }, status: [choice, { ...choice, option: null, answer: 'Later' }] });
+  const input = { question: 'Which?', options: ['A', ' ', 'A', 'B'], waitMinutes: 0 };
+  await requestDecision(client, input);
+  assert.equal((await waitDecision(client, { id: 'd1' })).answer, 'B');
+  await requestDecision(client, input);
+  assert.equal((await waitDecision(client, { id: 'd1' })).question, 'Which?');
+  const fresh = await waitDecision(fakeClient({ status: [choice] }), { id: 'd1' });
+  assert.equal(fresh.option, 1);
+  assert.equal(fresh.answer, undefined);
 });

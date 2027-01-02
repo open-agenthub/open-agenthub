@@ -230,7 +230,7 @@ internal sealed class PostgresPermissionDatabase : IAsyncDisposable
 
         var builder = new NpgsqlConnectionStringBuilder(baseConnectionString)
         {
-            SearchPath = schema
+            SearchPath = schema, Pooling = false
         };
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -242,6 +242,7 @@ internal sealed class PostgresPermissionDatabase : IAsyncDisposable
 
         try
         {
+            await new Persistence.PostgresSessionStore(configuration).InitializeAsync();
             await store.InitializeAsync();
             return new PostgresPermissionDatabase(baseConnectionString, schema, store);
         }
@@ -255,7 +256,7 @@ internal sealed class PostgresPermissionDatabase : IAsyncDisposable
     /// <summary>Raw SQL against the test schema — for backdating rows and similar fixture tweaks.</summary>
     public async Task ExecuteSqlAsync(string sql)
     {
-        var builder = new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = _schema };
+        var builder = new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = _schema, Pooling = false };
         await using var connection = new NpgsqlConnection(builder.ConnectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(sql, connection);

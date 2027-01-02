@@ -47,6 +47,23 @@ public sealed partial class KubernetesBrowserServiceTests
         Assert.Equal(1, cluster.DeleteCalls);
         Assert.Empty(leases.Items);
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CreateErrorSurvivesUnavailableCleanupCheck(bool cancelled)
+    {
+        Exception original = cancelled ? new OperationCanceledException() : new HttpRequestException();
+        var leases = new MemoryLeaseStore();
+        var cluster = new RecordingBrowserCluster { Create = _ => throw original };
+        var service = Service(leases, cluster, new RecordingArtifacts(), new RecordingBrowserSessionLock { Offline = true });
+
+        var observed = await Record.ExceptionAsync(() => service.EnsureAsync(new(Session()), IPAddress.Loopback));
+
+        Assert.Same(original, observed);
+        Assert.Equal(0, cluster.DeleteCalls);
+        Assert.Equal(BrowserPhase.Pending, Assert.Single(leases.Items).Value.Phase);
+    }
+
     [Fact]
     public async Task CancelledCreate_CleansPartialResourcesAndLease()
     {
@@ -110,6 +127,16 @@ public sealed partial class KubernetesBrowserServiceTests
         var service = Service(leases, new RecordingBrowserCluster(), artifacts);
 
         Assert.Null(await service.MintStateUrlsAsync("lease-1", "wrong"));
+        Assert.Null(await service.LeaseSessionAsync("lease-1", "wrong", default));
+        Assert.Equal("session-1", (await service.LeaseSessionAsync("lease-1", rawToken, default))!.Id);
+        var controller = new AgentHub.Api.Controllers.BrowserLeaseController(service)
+        {
+            ControllerContext = new() { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
+        };
+        controller.Request.Headers["X-Agent-Token"] = "session-token";
+        Assert.IsType<Microsoft.AspNetCore.Mvc.UnauthorizedResult>(await controller.Values("lease-1", null!, default));
+        controller.Request.Headers["X-Browser-Token"] = "wrong";
+        Assert.IsType<Microsoft.AspNetCore.Mvc.UnauthorizedResult>(await controller.Values("lease-1", null!, default));
         var urls = await service.MintStateUrlsAsync("lease-1", rawToken);
 
         Assert.NotNull(urls);
@@ -257,7 +284,7 @@ public sealed partial class KubernetesBrowserServiceTests
     private static KubernetesBrowserService Service(
         IBrowserLeaseStore leases, IBrowserClusterClient cluster, IArtifactStore artifacts,
         IBrowserSessionLock? sessionLock = null, IBrowserRuntimeClient? runtime = null,
-        IConfiguration? configuration = null, IAgentPodIdentityResolver? pods = null)
+        IConfiguration? configuration = null, IAgentPodIdentityResolver? pods = null, RunBlocks? blocks = null)
     {
         var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -266,7 +293,7 @@ public sealed partial class KubernetesBrowserServiceTests
             ["Browser:StartupTimeoutSeconds"] = "2"
         }).Build();
         return new KubernetesBrowserService(config, leases, new FixedSessionStore(Session()), artifacts, cluster,
-            runtime ?? new RecordingBrowserRuntime(), sessionLock ?? new RecordingBrowserSessionLock(), NullLogger<KubernetesBrowserService>.Instance, pods);
+            runtime ?? new RecordingBrowserRuntime(), sessionLock ?? new RecordingBrowserSessionLock(), NullLogger<KubernetesBrowserService>.Instance, pods, blocks);
     }
 
     private static SessionRecord Session(string id = "session-1") => new()
@@ -298,6 +325,8 @@ public sealed partial class KubernetesBrowserServiceTests
     {
         private readonly SemaphoreSlim gate = new(1, 1);
         private int concurrent;
+        public bool Offline;
+        public Task<bool> ConfirmAsync(string id) => Offline ? throw new DatabaseBusyException() : Task.FromResult(true);
         public int AcquireCalls;
         public int MaxConcurrent;
         public async Task<IAsyncDisposable> AcquireAsync(string sessionId, CancellationToken ct = default)
@@ -318,17 +347,17 @@ public sealed partial class KubernetesBrowserServiceTests
         public string? PodIp { get; private set; }
         public BrowserViewport? Viewport { get; private set; }
         public Exception? Error { get; init; }
-        public Task ResizeAsync(string podIp, BrowserViewport viewport, CancellationToken ct = default)
+        public Task ResizeAsync(BrowserTarget target, BrowserViewport viewport, CancellationToken ct = default)
         {
-            PodIp = podIp;
+            PodIp = target.PodIp;
             Viewport = viewport;
             return Error is null ? Task.CompletedTask : Task.FromException(Error);
         }
-        public Task PasteAsync(string podIp, string text, CancellationToken ct = default) =>
+        public Task PasteAsync(BrowserTarget target, string text, CancellationToken ct = default) =>
             throw new NotSupportedException();
-        public Task<BrowserDialogState?> DialogAsync(string podIp, string leaseId, BrowserDialogRequest request, CancellationToken ct) =>
+        public Task<BrowserDialogState?> DialogAsync(BrowserTarget target, string leaseId, BrowserDialogRequest request, CancellationToken ct) =>
             throw new NotSupportedException();
-        public Task<string> CopyAsync(string podIp, bool cut, CancellationToken ct = default) =>
+        public Task<string> CopyAsync(BrowserTarget target, bool cut, CancellationToken ct = default) =>
             throw new NotSupportedException();
     }
 
@@ -371,6 +400,8 @@ public sealed partial class KubernetesBrowserServiceTests
             Items.Where(x => sessionIds.Contains(x.Key)).ToDictionary()); }
         public Task<IReadOnlyCollection<BrowserLease>> ListAsync(CancellationToken ct = default)
         { lock (Items) return Task.FromResult<IReadOnlyCollection<BrowserLease>>(Items.Values.ToArray()); }
+        public Task RefreshPendingAsync(string leaseId, CancellationToken ct) =>
+            Update(leaseId, x => x.Phase == BrowserPhase.Pending ? x with { UpdatedAt = DateTime.UtcNow } : x);
         public Task SetRunningAsync(string leaseId, string podIp, CancellationToken ct = default) =>
             Update(leaseId, x => x with { Phase = BrowserPhase.Running, PodIp = podIp });
         public Task SetFailedAsync(string leaseId, string failureCode, CancellationToken ct = default) =>

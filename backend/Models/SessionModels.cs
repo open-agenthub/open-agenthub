@@ -342,6 +342,9 @@ public record RepoRef
 /// <summary>Request to start a new session.</summary>
 public record CreateSessionRequest
 {
+    [JsonIgnore] public StartFileSpec[]? InitialFiles { get; init; }
+    [JsonIgnore] public bool OwnerSetsUploads { get; init; }
+    public string[]? RoutineUploadSites { get; init; }
     public bool? AutoUpdateRuntimeImages { get; init; }
     public string Title { get; init; } = "Untitled";
 
@@ -450,6 +453,9 @@ public record CreateSessionRequest
     public string? Image { get; init; }
 
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
 
     /// <summary>Run as root inside the container so tools can be installed (apt, npm -g, …).
     /// The pod stays unprivileged (no privileged mode, no hostPath, NetworkPolicies apply).</summary>
@@ -567,6 +573,9 @@ public record UpdateSessionRequest
     /// <summary>Custom container image; empty string resets to the default agent image.</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
     public bool? RunAsRoot { get; init; }
     /// <summary>Auto-approve tool permissions. Unlike the other fields this takes effect
     /// immediately — the backend evaluates it per permission request, so it can be flipped
@@ -628,6 +637,8 @@ public record UpdateSessionRequest
     public string? AccountFailover { get; init; }
     /// <summary>See <see cref="CreateSessionRequest.ScheduledBrowser"/>; null = unchanged. Applies from the next run.</summary>
     public bool? ScheduledBrowser { get; init; }
+    public string[]? ExpectedRoutineUploadSites { get; init; }
+    public string[]? RoutineUploadSites { get; init; }
     /// <summary>Replacement project assignment; null removes the assignment when supplied.</summary>
     private string? _projectId;
     [JsonIgnore]
@@ -783,6 +794,8 @@ public static class SessionDuplication
             AllowedTools = request.Policy is null ? Deserialize<List<string>>(source.AllowedToolsJson) : new List<string>(),
             Image = source.Image,
             CommitTrailer = source.CommitTrailer, RunAsRoot = source.RunAsRoot,
+            // Said, because nothing would mean the administrator's default, and a copy does what its source does.
+            RepositorySettings = source.RepositorySettings ?? (source.ReposJson is null && source.RepoUrl is null ? null : true),
             AutoApprove = source.AutoApprove,
             Cpu = request.Cpu ?? source.Cpu,
             Memory = request.Memory ?? source.Memory,
@@ -824,10 +837,48 @@ public static class SessionDuplication
 public sealed record SessionInterruptionInfo(string State, int Attempts, DateTime InterruptedAt,
     DateTime? NextAttemptAt, string? Reason);
 
+/// <summary>An MCP server the runtime left out or gave another name, and why.</summary>
+/// <param name="As">For <c>renamed</c>: what the server is called in the session, because
+/// <paramref name="Other"/> has its name already (docs/mcp-server-names.md).</param>
+public record RuntimeMcpProblem(string Name, string Reason, string? As = null, string? Other = null);
+
+/// <summary>What the runtime did with the repository's agent settings at this start: files it left out, files that stay
+/// because of local changes, and files that are not from the repository. Empty lists mean there was nothing.</summary>
+/// <param name="NotAllowed">What the repository allows for Cursor and the session does not (docs/cursor-permissions.md).
+/// Also in a session that uses the repository's settings.</param>
+/// <param name="SetAside">For a changed file that was renamed for the same reason: the command that undoes it.</param>
+public record RepositorySettingsReport(string[] LeftOut, string[] Present, string[] Own, string[]? NotAllowed = null, string[]? SetAside = null);
+
+/// <summary>A session an agent has started, with what it has to know about the texts it gave.</summary>
+public sealed record SpawnedSessionInfo : SessionInfo
+{
+    [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+    public SpawnedSessionInfo(SessionInfo session) : base(session) { }
+    public string? Note { get; init; }
+}
+
 public record SessionInfo
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignalNotice { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public StartProblem? StartProblem
+    {
+        get => Interruption is { State: "gaveUp" } stopped && Phase == Services.SessionStatus.Paused
+            ? StartProblem.RecoveryStopped(stopped.InterruptedAt) : field;
+        init;
+    }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WaitingForFiles? WaitingForFiles { get; init; }
+    public string[]? RoutineUploadSites { get; init; }
     /// <summary>Display only. Never used as the model to launch.</summary>
     public string? ReportedModel { get; init; }
+    public RuntimeMcpProblem[] RuntimeMcpProblems { get; init; } = [];
+    /// <summary>"extension-missing", "setup-token-refused": what this start has to tell (docs/claude-setup-token.md).</summary>
+    public string[] RuntimeNotices { get; init; } = [];
+    /// <summary>Null until the runtime of this start has answered. One that does not know the setting never does.</summary>
+    public RepositorySettingsReport? RepositorySettingsReport { get; init; }
     public SessionInterruptionInfo? Interruption { get; init; }
     public long ExecutionGeneration { get; init; }
     public bool ProviderSwitchPending { get; init; }
@@ -858,6 +909,7 @@ public record SessionInfo
     public string? SaveWarning { get; init; }
     public DateTime? WarningSaveTime { get; init; }
     public bool MaintenanceInProgress { get; init; }
+    public string? StoppedBy { get; init; }
     public required string Phase { get; init; }       // Pending | Running | Paused | Succeeded | Failed | Scheduled
     public string? PodIp { get; init; }
     public DateTime CreatedAt { get; init; }
@@ -916,6 +968,12 @@ public record SessionInfo
     /// <summary>Custom image of the session (null = default agent image).</summary>
     public string? Image { get; init; }
     public bool? CommitTrailer { get; init; }
+    /// <summary>Whether the repository's own agent settings start with the session
+    /// (docs/project-agent-settings.md): false leaves them out, null is "as before", which uses them.</summary>
+    public bool? RepositorySettings { get; init; }
+    /// <summary>Only in the answer to a creation: why a child session leaves them out although it did not ask for that, so
+    /// that the agent that started it can tell its owner.</summary>
+    public string? RepositorySettingsReason { get; init; }
     public bool RunAsRoot { get; init; }
     /// <summary>Runs of this scheduled session may use the integrated browser.</summary>
     public bool ScheduledBrowser { get; init; }
@@ -932,6 +990,10 @@ public record SessionInfo
     /// <summary>The running pod was started with other resources than <see cref="Resources"/>;
     /// they apply at its next start, or now through apply-resources.</summary>
     public bool ResourcesPendingRestart { get; init; }
+    /// <summary>The choice about the repository's agent settings was changed and applies at the next start.</summary>
+    public bool RepositorySettingsPendingRestart { get; init; }
+    /// <summary>They were to be left out, and the runtime never said that it did: it may not know the choice.</summary>
+    public bool RepositorySettingsUnanswered { get; init; }
     /// <summary>The running pod started with other secret variables than the session has now
     /// (a grant, a revoke, a new value or a rename since its start): they reach the agent at its
     /// next start, or now through apply-resources. Files are not counted; they update live (#255).</summary>
@@ -940,6 +1002,12 @@ public record SessionInfo
     /// schedule stays suspended, so no run starts with half of each project, until the move is
     /// retried (docs/session-organization.md).</summary>
     public bool ScheduleMoveUnfinished { get; init; }
+    /// <summary>"missing": the cluster has no schedule for this routine, so it never runs. "unknown": it did not
+    /// answer. Null when all is well (docs/missing-schedules.md).</summary>
+    public string? ScheduleState { get; init; }
+    /// <summary>With a missing schedule: "lost" when the API sources that came with the routine were never stored, so
+    /// that it has to be created anew; "unknown" when the hub cannot tell.</summary>
+    public string? ScheduleSources { get; init; }
     /// <summary>This scheduled session's next run would start with other secret variables than
     /// its variable copy holds: an update of its template failed and is retried at the next sync
     /// or through apply-resources (#301).</summary>

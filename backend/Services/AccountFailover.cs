@@ -35,7 +35,7 @@ public interface IAccountFailover
 /// </summary>
 public sealed class AccountFailover : IAccountFailover
 {
-    public const string ExhaustedEvent = "account-exhausted";
+    public const string ExhaustedEvent = AccountEvents.Exhausted;
     public const string SwitchedEvent = "account-switched";
 
     /// <summary>How long a report without a reset time keeps the account out of the rotation.</summary>
@@ -51,11 +51,13 @@ public sealed class AccountFailover : IAccountFailover
     private readonly ISessionMessageDelivery? _delivery;
     private readonly TimeSpan _defaultExhaustedFor;
     private readonly Func<DateTime> _now;
+    private readonly AccountNotices? _notices;
 
     public AccountFailover(ISessionService sessions, IEnumerable<INotifier> notifiers, IConfiguration configuration,
         ILogger<AccountFailover> log, ISessionMessageStore? messages = null, ISessionMessageDelivery? delivery = null,
-        Func<DateTime>? now = null)
+        Func<DateTime>? now = null, AccountNotices? notices = null)
     {
+        _notices = notices;
         _sessions = sessions;
         _notifiers = notifiers;
         _log = log;
@@ -88,16 +90,16 @@ public sealed class AccountFailover : IAccountFailover
         }
         _log.LogInformation("Session {Id}: {Agent} account {Account} is at its usage limit until {Until} ({Source})",
             session.Id, session.Agent, accountId, until, report.Source ?? "unknown");
-        var limit = $"{session.Agent} account \"{marked.Label}\" hit its usage limit (resets {until:HH:mm} UTC)";
+        var limit = $"{session.Agent} account \"{marked.Label}\" hit its usage limit (resets {Reset(until, now)} UTC)";
 
         var alternative = await AlternativeAsync(session, accountId, ct);
         if (alternative is not AlternativeFound found)
         {
-            await NotifyAsync(session, ExhaustedEvent, $"{limit}; {((NoAlternative)alternative).Why}.", ct);
+            await TellAPersonAsync(session, accountId, $"{limit}; {((NoAlternative)alternative).Why}.", ct);
             return new AccountFailoverOutcome(accountId, until, ((NoAlternative)alternative).Action);
         }
 
-        var reason = $"Switched to account \"{found.Account.Label}\" because \"{marked.Label}\" hit its usage limit (resets {until:HH:mm} UTC)";
+        var reason = $"Switched to account \"{found.Account.Label}\" because \"{marked.Label}\" hit its usage limit (resets {Reset(until, now)} UTC)";
         try
         {
             await _sessions.SwitchSessionCredentialAsync(session.Owner, session.Id, found.Account.Id, reason, ct);
@@ -107,7 +109,7 @@ public sealed class AccountFailover : IAccountFailover
             // The pod is gone, or finished between the report and the push: the mark stands and
             // the next start avoids the account; nothing to switch any more.
             _log.LogWarning(e, "Session {Id} could not be moved to {Agent} account {Account}", session.Id, session.Agent, found.Account.Id);
-            await NotifyAsync(session, ExhaustedEvent, $"{limit}; switching to \"{found.Account.Label}\" failed: {e.Message}", ct);
+            await TellAPersonAsync(session, accountId, $"{limit}; switching to \"{found.Account.Label}\" failed: {e.Message}", ct);
             return new AccountFailoverOutcome(accountId, until, AccountFailoverOutcome.SwitchFailed);
         }
         _log.LogInformation("Session {Id} moved from {Agent} account {From} to {To} after a usage limit",
@@ -117,6 +119,13 @@ public sealed class AccountFailover : IAccountFailover
         await NotifyAsync(session, SwitchedEvent, $"{reason}.", ct);
         return new AccountFailoverOutcome(accountId, until, AccountFailoverOutcome.Switched, found.Account.Id);
     }
+
+    /// <summary>A weekly limit ends on another day, where a time alone would say "today".</summary>
+    private static string Reset(DateTime until, DateTime now) =>
+        until.ToString(until.Date == now.Date ? "HH:mm" : "MMM d, HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+
+    private Task TellAPersonAsync(SessionRecord session, string accountId, string message, CancellationToken ct) =>
+        _notices is null ? NotifyAsync(session, ExhaustedEvent, message, ct) : _notices.TellLimitAsync(session, accountId, message, ct);
 
     private abstract record Alternative;
     private sealed record AlternativeFound(ProviderAccountInfo Account, SessionInfo Session) : Alternative;
@@ -146,7 +155,7 @@ public sealed class AccountFailover : IAccountFailover
     /// </summary>
     public static ProviderAccountInfo? PickAlternative(IReadOnlyList<ProviderAccountInfo> accounts, string currentId) =>
         accounts
-            .Where(a => a.Id != currentId && !a.IsExhausted)
+            .Where(a => a.Id != currentId && !a.IsExhausted && !(a.Kind == ClaudeSetupToken.Kind && a.NeedsLogin))
             .OrderByDescending(a => a.IsDefault)
             .ThenBy(a => a.LastUsedAt ?? DateTime.MinValue)
             .FirstOrDefault();

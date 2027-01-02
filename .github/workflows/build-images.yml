@@ -55,7 +55,7 @@ jobs:
             context: ./agent-runtime
             dockerfile: ./agent-runtime/opencode/Dockerfile
           - name: browser
-            context: ./browser-runtime
+            context: .
             dockerfile: ./browser-runtime/Dockerfile
     steps:
       - uses: actions/checkout@v7

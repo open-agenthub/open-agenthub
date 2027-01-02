@@ -59,7 +59,9 @@ public sealed class NetworkPortService : INetworkSessionCleanup
 
     public bool Enabled => _options.Enabled;
 
-    public async Task<PortRequestOutcome> RequestAsync(SessionRecord session, PortRequestInput input, CancellationToken ct = default)
+    /// <summary>Applies the session network policy and requests a decision when the port needs one.</summary>
+    /// <param name="prepare">Prepares the reason for people. Passed in, because the session service needs this one.</param>
+    public async Task<PortRequestOutcome> RequestAsync(SessionRecord session, PortRequestInput input, Func<string, Task<string>> prepare, CancellationToken ct = default)
     {
         if (!_options.Enabled)
             return PortRequestOutcome.Decided("deny", "Network port requests are disabled on this instance.");
@@ -78,13 +80,22 @@ public sealed class NetworkPortService : INetworkSessionCleanup
             return PortRequestOutcome.Decided("allow");
         }
 
+        // Before the cut, and before the first copy exists: the web app and the chats show the same text.
+        string? reason;
+        try { reason = string.IsNullOrWhiteSpace(input.Reason) ? null : await prepare(input.Reason); }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            _log.LogWarning(e, "The reason of a port request of session {Id} could not be prepared", session.Id);
+            throw new AgentHub.Api.Services.TextUnavailableException(e);
+        }
+
         var request = new PermissionRequest
         {
             Id = Guid.NewGuid().ToString("n")[..12],
             SessionId = session.Id,
             Owner = session.Owner,
             Tool = tool,
-            Summary = Truncate(input.Reason)
+            Summary = Truncate(reason)
         };
         await _permissions.CreateAsync(request, ct);
         await PermissionRelay.TryPostAsync(_notifiers, request, ct);
