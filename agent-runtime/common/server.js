@@ -1874,6 +1874,7 @@ function createCommonServer(options = {}) {
       return;
     }
 
+    if (lastSize) signInPrivacy.resize(lastSize.cols, lastSize.rows);
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
       // The program's environment can be a copy from before the wait for files, which added them to the task.
