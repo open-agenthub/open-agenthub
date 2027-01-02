@@ -177,6 +177,30 @@ their value directly.
 Setting `value` and sending the events ourselves was rejected: frameworks that watch the value
 setter drop such an event, and undo in the field is lost.
 
+### Pictures of a long page
+
+`browser_screenshot` with `fullPage` returns a long page in parts, one per call (#1204). A part is at most 2000 pixels high,
+and the answer says "Part 1 of 5 of the page." `part` asks for another one. A page that fits into one part is as before.
+
+Measured with the pinned versions, a local mock model and a tool that returns a PNG: Claude Code and OpenCode make a picture
+smaller until its longer side has 2000 pixels, Codex 2048. Of a page of 1280 x 9000 pixels the model got 284 x 1997, which
+nobody can read, and no error. OpenClaw sends every size as it is, and there the limit of a model provider can be hit.
+Pictures of 1280 x 1900 arrive unchanged in all four. Cursor was not measured, because it needs an account.
+
+- Two parts overlap by 100 pixels, so that a line cut at the end of one is whole in the next.
+- The number of parts is the one of now. Nothing is remembered between two calls, so a page that has grown has more parts,
+  and one that loads more while it is scrolled has those that exist at that moment. A part behind the end is an error with
+  the number of parts.
+- An element that stays in place while the page scrolls, such as a header, is in the picture once, where the person's view
+  has it.
+- The line of text has only the two numbers, nothing of the page.
+- An agent that was started before the parts existed does not ask for one, and gets the whole page as before.
+
+- *Rejected: making the picture smaller here.* The programs of the agents do that already, and it is why nobody can read it.
+- *Rejected: an error that advises the view.* The agent cannot scroll, so it would only ever see the top.
+- *Rejected: all parts in one answer.* A long page would fill the context of the agent without being asked.
+- The price: there is no small overview of a long page any more.
+
 ### Where page actions run
 
 The browser supervisor runs page tools against the same visible window as the viewer.

@@ -23,7 +23,7 @@ test('real browser: a picture covers a value the page shows as text', {
   let taken = 0;
   const session = new BrowserSession({
     start: async () => ({ cdpEndpoint: endpoint }),
-    takePicture: (page, take, fullPage) => takeCovered(pageText, page, async type => { taken++; await meanwhile(taken); return take(type); }, fullPage)
+    takePicture: (page, take, fullPage, clip) => takeCovered(pageText, page, async type => { taken++; await meanwhile(taken); return take(type); }, fullPage, clip)
   }, chromium);
   cleanup.push(() => session.drop());
   await session.start();

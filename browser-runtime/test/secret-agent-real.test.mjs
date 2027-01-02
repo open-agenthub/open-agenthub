@@ -103,6 +103,27 @@ test('real browser: the agent types a secret by its name and never sees the valu
     await page.evaluate(() => { document.querySelector('p').textContent = ''; });
   });
 
+  await t.test('a part of a long page covers the value at its place in the part (#1204)', async () => {
+    const page = supervisor.context.pages()[0];
+    await page.evaluate(value => {
+      const box = document.createElement('div');
+      box.id = 'long';
+      box.innerHTML = `<div style="height:3000px"></div><b style="color:#f00">${value}</b><div style="height:2000px"></div>`;
+      document.body.append(box);
+    }, VALUE);
+    const at = Math.round(await page.evaluate(() => document.querySelector('#long b').getBoundingClientRect().y + scrollY)) - 1900;
+    const { data, part, parts } = await session.screenshot('png', true, 2);
+    assert.deepEqual([part, parts], [2, 3]);
+    const { width, size, data: pixels } = await readPng(Buffer.from(data, 'base64'));
+    const pixel = (x, y) => [...pixels.subarray(y * (width * size + 1) + 1 + x * size).subarray(0, 3)];
+    assert.deepEqual([pixel(20, at + 5), pixel(20, at - 20), pixel(20, at + 50)], [[128, 128, 128], [255, 255, 255], [255, 255, 255]]);
+    for (let y = 0; y < 2000; y++) for (let x = 0; x < width; x++) {
+      const [red, green] = pixel(x, y);
+      assert.ok(red - green < 9, `a rest of the value at ${x},${y}`);
+    }
+    await page.evaluate(() => document.querySelector('#long').remove());
+  });
+
   await t.test('the content of a filled field is in no snapshot or screenshot at the minimum length', async () => {
     secret = { text: '47110000', anyField: true };
     for (const html of ['<input id="field" type="password" aria-label="Password">', '<input id="field" aria-label="Password">',

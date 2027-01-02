@@ -62,7 +62,7 @@ const layouts = {
 
 for (const scale of [1, 1.5, 2]) {
   test(`real browser: no part of a value is left in a picture of any layout, scale ${scale}`, {
-    skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 120_000,
+    skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 240_000,
   }, async t => {
     const cleanup = [];
     t.after(async () => { for (const step of cleanup.reverse()) await step(); });
@@ -100,15 +100,22 @@ for (const scale of [1, 1.5, 2]) {
       await page.goto('https://top.example/');
       if (layout[1]) await page.evaluate(layout[1]);
       if (layout[3]) await page.frames()[1].evaluate(layout[3]);
-      for (const fullPage of [false, true]) {
-        const take = () => page.screenshot({ fullPage });
-        const open = await count(await take());
-        const covered = await count(await takeCovered(pageText, page, take, fullPage));
+      const height = await page.evaluate(() => document.documentElement.scrollHeight);
+      // Cut in the middle of lines as well.
+      const parts = Array.from({ length: Math.ceil(height / 244) }, (_, index) => ({ x: 0, y: index * 244, width: 5000, height: 300 }));
+      for (const [mode, clips] of Object.entries({ view: [undefined], 'whole page': [undefined], parts })) {
+        const fullPage = mode !== 'view';
+        const [open, covered] = [{ red: 0, grey: 0 }, { red: 0, grey: 0 }];
+        for (const clip of clips) {
+          const take = () => page.screenshot({ fullPage, clip });
+          for (const [sum, picture] of [[open, await take()], [covered, await takeCovered(pageText, page, take, fullPage, clip)]])
+            for (const [kind, pixels] of Object.entries(await count(picture))) sum[kind] += pixels;
+        }
         assert.ok(open.red > 500 * scale, `${name}: the value is in the picture (${open.red})`);
-        assert.equal(covered.red, 0, `${name}, ${fullPage ? 'whole page' : 'view'}`);
+        assert.equal(covered.red, 0, `${name}, ${mode}`);
         // A turned place needs the box around it, and in a large element the whole line is covered.
         const most = layout[5] ?? (name.includes('SVG') ? 25_000 : 50_000);
-        assert.ok(covered.grey < most * scale * scale, `${name}: only the place is covered (${covered.grey})`);
+        assert.ok(covered.grey < most * scale * scale * (mode === 'parts' ? 1.5 : 1), `${name}: only the place is covered (${covered.grey})`);
       }
     }
   });

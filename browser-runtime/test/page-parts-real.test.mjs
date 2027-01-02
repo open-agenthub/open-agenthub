@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from 'playwright-core';
+import { BrowserSession } from '../../agent-runtime/browser/session.mjs';
+import { readPng } from '../png.mjs';
+import { launchBrowser } from './launch-browser.mjs';
+
+const lines = count => Array.from({ length: count }, (_, at) => `<p style="height:20px;margin:0;color:hsl(${at * 7} 80% 40%)">line ${at}</p>`).join('');
+const page = content => `<!doctype html><body style="margin:0">${content}`;
+
+for (const scale of [1, 1.25, 1.5, 2]) {
+  test(`real browser: the parts of a long page are together the whole page, scale ${scale}`, {
+    skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 120_000,
+  }, async t => {
+    const cleanup = [];
+    t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+    const endpoint = await launchBrowser(t, cleanup, undefined, ['--window-size=800,600', `--force-device-scale-factor=${scale}`]);
+    const session = new BrowserSession({ start: async () => ({ cdpEndpoint: endpoint }) }, chromium);
+    cleanup.push(() => session.drop());
+    await session.start();
+    const show = html => session.page.setContent(html);
+    const shot = async (part, format) => {
+      const { data, ...rest } = await session.screenshot(format, true, part);
+      return { ...rest, image: data && rest.mimeType === 'image/png' ? await readPng(Buffer.from(data, 'base64')) : undefined };
+    };
+
+    await show(page('<div style="position:fixed;top:0;left:400px;width:80px;height:40px;background:#00f"></div>' + lines(300)));
+    const scrolled = await session.page.evaluate(() => { scrollTo(0, 800); return scrollY; });
+    const { image: whole, parts: none } = await shot();
+    assert.equal(none, undefined, 'who does not ask for parts gets the whole page');
+    const { parts } = await shot(1);
+    assert.equal(parts, Math.ceil((6000 * scale - 100) / 1900));
+    let end = 0;
+    for (let part = 1; part <= parts; part++) {
+      const { image, parts: now } = await shot(part);
+      assert.equal(now, parts);
+      // Chromium drops the scrollbar. The picture of the whole page is cut by its width, a part is not.
+      assert.ok(image.width >= whole.width && image.width - whole.width <= 15 * scale + 1, `${image.width} and ${whole.width}`);
+      assert.ok(image.height <= 2000, `${image.height}`);
+      const start = part === 1 ? 0 : Math.floor(Math.floor(1900 / scale / 4) * 4 * (part - 1) * scale);
+      assert.ok(part === 1 || end - start >= 90, `part ${part} begins ${end - start} pixels before the end of the one before`);
+      for (let y = 0; y < image.height; y++) {
+        const [line, expected] = [[image, y], [whole, start + y]].map(([{ width, size, data }, at]) => data.subarray(at * (width * size + 1) + 1).subarray(0, whole.width * whole.size));
+        assert.ok(line.equals(expected), `part ${part}, line ${y}`);
+      }
+      end = start + image.height;
+    }
+    assert.equal(end, whole.height);
+    assert.deepEqual(await shot(parts + 1), { part: parts + 1, parts, image: undefined });
+    assert.equal((await shot(2, 'jpeg')).mimeType, 'image/jpeg');
+    assert.equal(await session.page.evaluate(() => scrollY), scrolled, 'the person still sees the same place');
+
+    // The number is the one of now.
+    await show(page(lines(600)));
+    assert.equal((await shot(1)).parts, Math.ceil((12000 * scale - 100) / 1900));
+
+    await show(page(lines(30)));
+    const short = await session.screenshot('png', true, 1);
+    assert.deepEqual(short, await session.screenshot('png', true), 'a short page is as before');
+    assert.deepEqual(await shot(2), { part: 2, parts: 1, image: undefined });
+  });
+}

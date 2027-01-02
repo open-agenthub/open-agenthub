@@ -343,7 +343,7 @@ export class BrowserSupervisor {
     this.uploads = new BrowserUploads(options.dataDirectory && join(options.dataDirectory, 'uploads'));
     this.downloads = new BrowserDownloads(this, options.downloadDirectory);
     this.pageTools = new PageTools(this.cdpUrl, this.pageText.read, this.downloads,
-      (page, take, fullPage) => takeCovered(this.pageText, page, take, fullPage));
+      (page, take, fullPage, clip) => takeCovered(this.pageText, page, take, fullPage, clip));
     this.preparationUrl = options.preparationUrl ?? (process.env.AGENTHUB_BROWSER_PREPARATION_URL ||
       (this.callbackUrl ? this.callbackUrl + '/values' : ''));
     this.process = options.launcher;

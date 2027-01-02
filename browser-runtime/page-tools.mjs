@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { BrowserSession } from '../agent-runtime/browser/session.mjs';
 
-function run(session, { action, url, ref, transferId, text, submit, format, fullPage, tab, index }) {
+function run(session, { action, url, ref, transferId, text, submit, format, fullPage, part, tab, index }) {
   const validUrl = value => typeof value === 'string' && value.length <= 4096;
   const validRef = typeof ref === 'string' && ref.length <= 64 && /^e\d+-\d+$/.test(ref);
   switch (action) {
@@ -18,8 +18,10 @@ function run(session, { action, url, ref, transferId, text, submit, format, full
         return session.type(ref, text, submit);
       break;
     case 'screenshot':
-      if (['png', 'jpeg'].includes(format) && typeof fullPage === 'boolean')
-        return session.screenshot(format, fullPage);
+      if (['png', 'jpeg'].includes(format) && typeof fullPage === 'boolean' &&
+          // An agent started before the parts existed does not ask for one. It gets the whole page, as it expects.
+          (part === undefined || (Number.isInteger(part) && part >= 1 && part <= 10_000)))
+        return session.screenshot(format, fullPage, part);
       break;
     case 'tabs':
       if (['list', 'select', 'new', 'close'].includes(tab) && (url === undefined || validUrl(url)) &&

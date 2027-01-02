@@ -308,7 +308,7 @@ const close = parts => Promise.all(parts.map(({ session }) => session.detach().c
 
 /** Takes the picture with every value covered, or refuses. The page can change meanwhile, so it is looked at before and
  * after, and a picture counts only if everything found afterwards was in the same place before. */
-export async function takeCovered(pageText, page, take, fullPage = false) {
+export async function takeCovered(pageText, page, take, fullPage = false, clip = undefined) {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const revision = pageText.revision;
     if (!pageText.active) {
@@ -353,7 +353,7 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
     if (failure) throw failure;
     if (moved || revision !== pageText.revision) continue;
     if (!after) break;
-    try { return await next(() => paint(picture, before, after, pageText, fullPage)); }
+    try { return await next(() => paint(picture, before, after, pageText, fullPage, clip)); }
     catch (error) {
       if (error.message === TOO_LARGE) throw new Error(TOO_LARGE);
       break;
@@ -372,11 +372,14 @@ const next = work => {
 
 // From here on nothing touches the page. But a page can notice on its clock that the machine is busy, so the picture is
 // taken apart and put together again also when there is nothing to cover, and when it will be refused.
-async function paint(picture, before, after, pageText, fullPage) {
+async function paint(picture, before, after, pageText, fullPage, clip) {
   const until = performance.now() + SEARCH_MS;
   const covered = await places(before, after, pageText, until, fullPage).catch(() => undefined);
   const image = await readPng(picture);
-  for (const [left, top, right, bottom] of covered ?? []) fillGrey(image, [left - MARGIN, top - MARGIN, right + MARGIN, bottom + MARGIN]);
+  // The places are those in the whole page, the picture can be a part of it.
+  const above = (clip?.y ?? 0) * before.ratio;
+  for (const [left, top, right, bottom] of covered ?? [])
+    fillGrey(image, [left - MARGIN, top - above - MARGIN, right + MARGIN, bottom - above + MARGIN]);
   let file = await writePng(image);
   // PNG is large for photos. Half the size can still be read, and a model makes a large picture smaller anyway.
   for (let step = 0; file.length > MAX_BYTES; step++) {
