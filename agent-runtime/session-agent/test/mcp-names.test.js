@@ -115,6 +115,7 @@ test('only servers are passed on: the rest is named once, and a server that asks
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const run = (agent, document) => {
     const [input, output, report] = ['in.json', `${agent}.json`, `${agent}.report`].map(name => path.join(folder, name));
+    for (const old of [output, report]) fs.rmSync(old, { force: true });
     fs.writeFileSync(input, JSON.stringify(document));
     const env = { AGENTHUB_MCP_REPORT_FILE: report };
     names.main(input, { agent, output, env });
@@ -134,6 +135,15 @@ test('only servers are passed on: the rest is named once, and a server that asks
     assert.match(text, /- approvalMode, hooks, inputs, permissions: not used\./);
     assert.match(text, /- asks: not connected, it needs a value from "inputs"/);
     assert.ok(!JSON.stringify([written, report, text]).includes(secret));
+  }
+  // In a name as well: of the server, of a header or a variable, and of a field inside a field.
+  for (const agent of ['claude', 'codex', 'cursor', 'opencode', 'openclaw']) {
+    const { written, report } = run(agent, { mcpServers: { good: entry('good'), '${input:name}': entry('x'),
+      header: { url: 'https://a.example', headers: { '${input:header}': 'a' } }, variable: { command: 'x', env: { '${input:variable}': 'a' } },
+      nested: { command: 'x', more: [{ '${input:deep}': 1 }] } } });
+    assert.deepEqual(Object.keys(written.mcpServers), ['good'], agent);
+    assert.deepEqual(report.map(line => line.reason), ['input', 'input', 'input', 'input']);
+    assert.match(report[0].name, /input:name/);
   }
   // An editor's file with another name for the list: nothing to start, and it says why.
   const other = run('empty', { servers: { a: entry('a') } });
