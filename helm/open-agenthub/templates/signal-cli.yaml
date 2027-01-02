@@ -49,7 +49,7 @@ spec:
         - name: keep-account
           image: {{ .Values.chat.signal.image | quote }}
           # /run must belong to the service's user. The start program would take it over as root otherwise, which
-          # allowPrivilegeEscalation forbids, and then ends with "/run belongs to uid 0 instead of 1000".
+          # allowPrivilegeEscalation forbids, and then ends with "/run/test of writability: Permission denied".
           command: ["/bin/sh", "-c", {{ printf "mkdir -p -m 0755 /scratch/run\n%s" (.Files.Get "files/keep-signal-account.sh") | toJson }}]
           securityContext:
             runAsNonRoot: true
