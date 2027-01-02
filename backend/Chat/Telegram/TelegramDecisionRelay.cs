@@ -61,12 +61,12 @@ public sealed class TelegramDecisionRelay(TelegramOptions opts, TelegramClient t
     public static string Text(string sessionId, ChatTitle title, DecisionRequest r) =>
         ChatFormatting.Header(sessionId, title) + "\n" + Body(r);
 
-    internal static string Body(DecisionRequest r)
+    internal static string Body(DecisionRequest r, string replyHint = ReplyHint)
     {
         var lines = new List<string> { $"❓ {DecisionRelayText.Urgency(r)}Decision needed: {r.Question}" };
         if (DecisionRelayText.Context(r) is { } context) lines.Add(context);
         for (var i = 0; i < r.Options.Count; i++) lines.Add($"{i + 1}. {r.Options[i]}");
-        if (DecisionRelayText.Hint(r, ReplyHint) is { } hint) lines.Add(hint);
+        if (DecisionRelayText.Hint(r, replyHint) is { } hint) lines.Add(hint);
         return string.Join("\n", lines);
     }
 

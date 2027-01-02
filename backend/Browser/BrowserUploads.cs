@@ -93,7 +93,7 @@ public sealed class BrowserUploads(BrowserUploadStore store, IBrowserRuntimeClie
         var link = configuration["FrontendOrigin"]?.TrimEnd('/');
         var notice = "A website upload needs your approval. Open the session in AgentHub.";
         if (!string.IsNullOrEmpty(link)) notice += $" {link}/s/{session.Id}";
-        await Task.WhenAll(notifiers.Where(n => n is not Ee.Sharing.SharedTelegramRelay)
+        await Task.WhenAll(notifiers.Where(n => n is not Ee.Sharing.SharedChatRelay)
             .Select(n => n.NotifyAsync(session, "question", notice, ct)));
         return new { id, state = "pending" };
     }

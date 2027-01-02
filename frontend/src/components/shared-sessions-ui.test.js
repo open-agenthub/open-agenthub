@@ -10,7 +10,7 @@ import { needsYou } from '../lib/status.js'
 import { detectAlerts } from '../lib/desktop-notify.js'
 
 enableAutoUnmount(afterEach)
-vi.mock('../api.js', () => ({ api: { chatMe: vi.fn(), setSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
+vi.mock('../api.js', () => ({ api: { sharedChats: vi.fn(), setSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
 
 // #407/#410: what /api/sessions/shared returns for a parent shared with the viewer and the child
 // its agent started — the child inherits the parent's role and names it as its parent.
@@ -136,10 +136,10 @@ describe('shared sessions on home', () => {
 })
 
 it('offers a message switch only for a direct subscription and refreshes after saving', async () => {
-  api.chatMe.mockResolvedValueOnce({ telegram: { configured: true, linked: false } })
+  api.sharedChats.mockResolvedValueOnce([{ chat: 'telegram', problem: 'unlinked' }, { chat: 'slack', problem: 'unconfirmed' }])
   const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true }, child, own] } })
   await flushPromises()
-  expect(view.text()).toContain('Link a private Telegram chat first')
+  expect(view.findAll('[data-shared-chats]').map(l => l.text())).toEqual([expect.stringContaining('Link one in Settings'), expect.stringContaining('Slack: no messages, because your email address is not confirmed')])
   expect(view.findAll('[role=switch]')).toHaveLength(1)
   const control = view.get('[role=switch]')
   expect(control.attributes('aria-checked')).toBe('true')

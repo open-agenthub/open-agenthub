@@ -418,20 +418,31 @@ The list is an ARIA `listbox` of `option`s owned by an input with `role="combobo
 screen reader announces the row the arrow keys reach. Options cancel `mousedown`, otherwise the
 input's blur would close the list before the click landed.
 
-## Private Telegram copies for direct Collaborators (#949)
+## Private chat copies for direct Collaborators (#949)
 
-A direct Collaborator can turn **Send me messages** off for one session without
-changing its owner's notifications. Existing and new direct shares start on.
-Delivery also requires a private Telegram chat linked to that account, enabled
-notifications and current write access. Group and project grants require a
-separate opt-in design because one grant can cover many sessions. A Viewer
-or a link never qualifies.
+A direct Collaborator gets questions, decisions, results and failures of the session in their own chats: the
+private Telegram chat linked to the account and the bot's direct message in Slack. With both, they get both.
+Existing and new direct shares start on. One switch, **Send me messages**, turns all chats off for one session
+without changing its owner's notifications. Rejected: a switch for each chat. Somebody who wants quiet would have
+to find each one.
 
-The first delivery explains the share and offers a way to turn messages off.
+Who switched a chat off for their own sessions gets nothing there. The access rule is the one of the terminal:
+current write access. Group and project grants require a separate opt-in design because one grant can cover many
+sessions. A Viewer or a link never qualifies.
+
+Slack copies go only to the direct message, never to the channel a person chose for their own sessions and never
+to the fallback channel. Others can read those, and the owner shared the session with one person. Slack knows a
+person by the email address alone, so that address has to be confirmed; [confirmed
+addresses](confirmed-addresses.md#copies-of-shared-sessions) has the rule. Home says in which chats messages
+arrive and why not in the others. Without that line a missing message would look like an error.
+
+The first message in each chat explains the share and offers a way to turn messages off.
 Copies name the owner. Results and failures are informational. A decision can
-be answered by a button or a reply to that exact copy. A command approval
+be answered by a button or a reply to that exact copy, in Slack in its thread. A command approval
 only identifies who must act. A message sent before removal stays in the chat,
 but its buttons and replies stop working. Sharing again creates a fresh grant.
+
+An update sends nothing about what happened before it: copies start with the next event.
 
 Keep the owner's chat binding separate. Reusing it for recipients would let an
 unrelated message or a pinned chat select somebody else's session. A receipt
