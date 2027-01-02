@@ -154,7 +154,7 @@ function startScript(clone, value, extra = {}) {
   fs.rmSync(termination, { force: true });
   const run = require('node:child_process').spawnSync('bash', ['-c', `set -Eeuo pipefail
     trap 'echo overwritten > "$TERMINATION_MESSAGE_PATH"' ERR
-    if ! node "$SCRIPT"; then exit 1; fi; echo started`], { encoding: 'utf8', env: { ...env, AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value,
+    if ! node "$SCRIPT"; then exit 1; fi; echo started`], { encoding: 'utf8', env: { ...env, HOME: path.dirname(clone), AGENTHUB_WORKDIR: clone, AGENTHUB_PROJECT_SETTINGS: value,
     TERMINATION_MESSAGE_PATH: termination, AGENTHUB_PROJECT_SETTINGS_REPORT: path.join(clone, '../report.json'),
     SCRIPT: require.resolve('../../common/project-settings'), ...extra } });
   return { status: run.status, started: /started/.test(run.stdout), reason: fs.existsSync(termination) ? fs.readFileSync(termination, 'utf8') : '' };
@@ -178,7 +178,8 @@ test('a start that cannot leave the settings out ends with a reason and what to 
 
 test('a repository that Git cannot use is a failure, not a folder without one', t => {
   const problems = {
-    'another owner': [() => {}, { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }, /dubious ownership/],
+    // The empty one takes back a "*" from /etc/gitconfig, with which Git trusts every owner.
+    'another owner': [clone => write(clone, '../.gitconfig', '[safe]\n\tdirectory =\n'), { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' }, /dubious ownership/],
     'damaged configuration': [clone => write(clone, '.git/config', '[broken'), {}, /bad config/],
     'no HEAD': [clone => fs.rmSync(path.join(clone, '.git/HEAD')), {}, /not a git repository/]
   };

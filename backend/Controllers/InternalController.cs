@@ -1685,8 +1685,8 @@ public sealed class InternalController : AgentResponseController
             : new Dictionary<string, string>();
         var messages = taken.Select(m => new AgentMessageInfo(
             m.Id, m.FromSessionId,
-            m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
-            m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
+            TypedText.Name(m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId))),
+            TypedText.Body(m.Body), m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
         return Ok(new { messages });
     }
 

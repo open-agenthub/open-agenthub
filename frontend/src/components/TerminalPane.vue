@@ -63,7 +63,7 @@ const UNVERIFIED_FILE_GAP_MS = 1200
 // Bracketed paste preserves multiline prompts as one edit instead of executing each line.
 // Strip terminal controls from pasted text so it cannot close its own paste envelope.
 function bracketed(text) {
-  return '\x1b[200~' + String(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '') + '\x1b[201~'
+  return '\x1b[200~' + String(text).replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '') + '\x1b[201~'
 }
 
 // Whether the runtime of this connection answers a guarded input, and who waits for that answer. It can be
