@@ -354,7 +354,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                 cost_usd              = session_usage.cost_usd              + EXCLUDED.cost_usd,
                 estimated_cost_usd    = session_usage.estimated_cost_usd    + EXCLUDED.estimated_cost_usd,
                 auth_mode             = COALESCE(EXCLUDED.auth_mode, session_usage.auth_mode),
-                billing               = EXCLUDED.billing,
+                billing               = COALESCE(NULLIF(EXCLUDED.billing, 'unknown'), session_usage.billing, 'unknown'),
                 api_cost_usd          = session_usage.api_cost_usd          + EXCLUDED.api_cost_usd,
                 cost_reported         = session_usage.cost_reported OR EXCLUDED.cost_reported,
                 usage_source          = EXCLUDED.usage_source,
@@ -441,7 +441,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                 cost_usd                  = cost_usd              + @cost,
                 api_cost_usd              = api_cost_usd          + @api,
                 cost_reported             = cost_reported OR @reported,
-                billing                   = @billing,
+                billing                   = COALESCE(NULLIF(@billing, 'unknown'), billing, 'unknown'),
                 usage_source              = @source,
                 rep_generation            = @generation,
                 rep_input_tokens          = @rin,
@@ -535,19 +535,20 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
     private static async Task<(string? Owner, string? AuthMode, string? Billing)> ResolveSessionAsync(
         NpgsqlConnection conn, NpgsqlTransaction tx, string sessionId, CancellationToken ct)
     {
-        await using var cmd = new NpgsqlCommand("SELECT owner, auth_mode, usage_billing FROM sessions WHERE id = @id FOR SHARE", conn, tx);
-        cmd.Parameters.AddWithValue("id", sessionId);
-        await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct))
+        var session = await ReadAsync("SELECT owner, auth_mode, usage_billing FROM sessions WHERE id = @id FOR SHARE");
+        if (session.Owner is not null) return session;
+
+        // Once the session is gone only the accounting row can classify late telemetry.
+        return await ReadAsync("SELECT owner, auth_mode, billing FROM session_usage WHERE session_id = @id FOR UPDATE");
+
+        async Task<(string? Owner, string? AuthMode, string? Billing)> ReadAsync(string sql)
         {
-            // A deleted session can still have an accounting row that moves with its owner.
-            await r.CloseAsync();
-            await using var retained = new NpgsqlCommand("SELECT owner FROM session_usage WHERE session_id = @id FOR UPDATE", conn, tx);
-            retained.Parameters.AddWithValue("id", sessionId);
-            return (await retained.ExecuteScalarAsync(ct) as string, null, null);
+            await using var cmd = new NpgsqlCommand(sql, conn, tx);
+            cmd.Parameters.AddWithValue("id", sessionId);
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            if (!await r.ReadAsync(ct)) return (null, null, null);
+            return (r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2));
         }
-        return (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1),
-            r.IsDBNull(2) ? null : r.GetString(2));
     }
 
     private const string SelectBase = """

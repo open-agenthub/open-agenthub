@@ -72,10 +72,17 @@ public sealed class ChatDeliveries(ILogger<ChatDeliveries> log, IHostApplication
         }
     }
 
-    /// <summary>Waits for everything reported so far.</summary>
-    public Task DrainAsync()
+    /// <summary>Waits until nothing is left, also of what the deliveries themselves add.</summary>
+    public async Task DrainAsync()
     {
-        lock (_waiting) return Task.WhenAll(_running);
+        while (true)
+        {
+            Task[] running;
+            lock (_waiting) running = [.. _running];
+            if (running.Length == 0) return;
+            await Task.WhenAll(running);
+            await Task.Yield();
+        }
     }
 
     public Task StartAsync(CancellationToken ct)

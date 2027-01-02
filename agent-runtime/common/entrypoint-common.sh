@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# A start without a watcher must never signal a PID left by a previous start.
+rm -f /tmp/agenthub-auth-watcher.pid
+
 # A step that fails here ends the container before the session agent exists to say why, and
 # without a termination message the session list shows only Kubernetes' "Error" (#244).
 # BASH_COMMAND is the command as written, before expansion, so no secret value reaches it. -E

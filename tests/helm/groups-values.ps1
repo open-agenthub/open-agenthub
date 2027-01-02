@@ -27,6 +27,12 @@ Assert-Contains $default.Text 'Ee__Groups__UserinfoEndpoint: ""'
 Assert-Contains $default.Text 'Ee__Groups__MaxStaleMinutes: "60"'
 Assert-Contains $default.Text 'Ee__Groups__ShareVisibility: "all"'
 
+# --- Addresses managed by the organisation (docs/confirmed-addresses.md): only when the operator says so. ---
+Assert-Contains $default.Text 'Oidc__EmailsManaged: "false"'
+$managed = Render @('--set', 'oidc.emailsManaged=true')
+if ($managed.Code -ne 0) { throw "helm template failed: $($managed.Text)" }
+Assert-Contains $managed.Text 'Oidc__EmailsManaged: "true"'
+
 # --- Share visibility (#754): only the user's own groups, and a typo fails the render. ---
 $member = Render @('--set', 'ee.groups.shareVisibility=member')
 if ($member.Code -ne 0) { throw "helm template failed: $($member.Text)" }

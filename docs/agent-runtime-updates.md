@@ -194,7 +194,7 @@ distribution as a precaution.* Its `fd` 8.6 lacks an option OpenClaw uses (`--no
 **OpenCode is held back for the same kind of reason.** Its approval gate is a plugin hooked into
 `tool.execute.before`, and the credential watcher reads `auth.json` in the 1.18.x layout. A newer
 CLI that still installs and prints its version proves neither. Before raising
-`OPENCODE_VERSION`, check eight things against the new release. `tests/OpenCodeGateProof` checks most of 1, 2, 4, 5, 7 and 8 in a few
+`OPENCODE_VERSION`, check nine things against the new release. `tests/OpenCodeGateProof` checks 9 and most of 1, 2, 4, 5, 7 and 8 in a few
 minutes, `tests/McpNamesProof` the rest of 2. Compare the sources of both tags as well (`git diff <old> <new> -- packages/opencode/src
 packages/core/src packages/tui/src`): `opencode/config-files.mjs` and `permission-rules.mjs` repeat OpenCode's own file order and rules.
 
@@ -243,6 +243,12 @@ packages/core/src packages/tui/src`): `opencode/config-files.mjs` and `permissio
    convenience: a repository's file comes after the person's and can allow the tool again. The boundary
    is the hub's rules. *Rejected: `permission: "allow"` in the managed config.* It comes last and undoes every
    `deny`.
+9. **The task of an unattended run reaches the model exactly as written.** `opencode/run-task.sh` hands it over on
+   standard input. As an argument, `opencode run` puts a text with a space in quotation marks and escapes those
+   inside it, and an argument that is a number ends the program: a task "42" never started (#1080). *Rejected:
+   splitting the task at its spaces,* which avoids the marks, but every number in it is then an argument of its own
+   and "fix 3 bugs" crashes. *Rejected: a file or a here-document.* Both can leave the task on a disk. The Linux
+   limit for a task stays 128 KiB, because the hub hands it to the pod in one variable.
 
 The image also chooses the OpenCode binary itself rather than leaving it to the package's
 `postinstall`. That script probes the *build* machine for AVX2. On a runner that has AVX2 it

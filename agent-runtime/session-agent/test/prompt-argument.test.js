@@ -30,7 +30,13 @@ for (const agent of AGENTS) {
     for (const task of TASKS) {
       for (const env of environments(task)) {
         const resumes = env.AGENTHUB_RESUME === '1';
-        const { args } = driver.buildCommand({ ...env }, true);
+        const { args, taskOnStdin } = driver.buildCommand({ ...env }, true);
+        // Only OpenCode's unattended runs; opencode-driver.test.js looks at what reaches the program.
+        assert.equal(taskOnStdin === true, agent === 'opencode' && env.AGENTHUB_MODE !== 'interactive');
+        if (taskOnStdin) {
+          assertTaskIsText(driver, env, true);
+          continue;
+        }
         // An interactive resume already holds the task.
         if (resumes && env.AGENTHUB_MODE === 'interactive') {
           assert.ok(!args.includes('--') && !args.some(arg => arg.startsWith('--prompt=')), args.join(' '));
@@ -79,6 +85,19 @@ test('a driver that does not separate the first message is refused', () => {
   for (const build of [task => ['--', task], task => [`--prompt=${task}`], task => ['--message', task], () => ['-p']]) {
     assertTaskIsText(driver(build), {}, false);
   }
+});
+
+test('a task on standard input is not an argument too, and an unattended run without its task is refused', () => {
+  const command = (args, more) => ({ name: 'sample', buildCommand: env => ({ cmd: 'sample', args: args(env.AGENTHUB_PROMPT), ...more }) });
+  for (const args of [task => ['--', task], task => [`--prompt=${task}`], task => [task]]) {
+    assert.throws(() => assertTaskIsText(command(args, { taskOnStdin: true }), {}, false), /as an argument and on standard input/);
+  }
+  for (const mode of ['autonomous', 'scheduled']) {
+    assertTaskIsText(command(() => ['run'], { taskOnStdin: true }), { AGENTHUB_MODE: mode }, false);
+    assert.throws(() => assertTaskIsText(command(() => ['run']), { AGENTHUB_MODE: mode, AGENTHUB_PROMPT: 'go' }, false), /does not pass the task on/);
+  }
+  // An interactive resume holds the task already.
+  assertTaskIsText(command(() => ['--continue']), { AGENTHUB_MODE: 'interactive' }, true);
 });
 
 test('the word the check uses is new every time, so no option of the person can contain it', () => {

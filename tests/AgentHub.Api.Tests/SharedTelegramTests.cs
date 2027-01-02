@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using AgentHub.Api.Chat.Telegram;
 using AgentHub.Api.Ee.Sharing;
+using AgentHub.Api.Ee.Slack;
 using AgentHub.Api.Models;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -41,7 +42,7 @@ public partial class SharedTelegramTests
         Assert.Equal(result.AnsweredBy == copies[0].Target.Recipient ? "Yes" : "Other", result.Answer);
         Assert.Contains(result.AnsweredBy, copies.Select(c => c.Target.Recipient));
         Assert.Equal("telegram", result.AnsweredVia);
-        await Task.WhenAll(a.Relay.DrainAsync(), b.Relay.DrainAsync());
+        await Task.WhenAll(a.Drain(), b.Drain());
         var edits = bot.Calls.Where(c => c.Method == "editMessageText").ToList();
         Assert.Equal(2, edits.Count);
         Assert.All(edits, c =>
@@ -77,7 +78,7 @@ public partial class SharedTelegramTests
         await a.Handle(second);
         Assert.Equal(DecisionRequest.Pending, (await a.Requests.GetAsync(request.Id))!.Status);
         await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web");
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.DoesNotContain(bot.Calls, c => c.Method == "editMessageText");
         await new AccountPurgeStore(db.Configuration, NullLogger<AccountPurgeStore>.Instance).PurgeAsync("two", []);
         Assert.Empty(await a.Store.ReceiptsAsync(request.Id, null, null, Ct));
@@ -95,7 +96,7 @@ public partial class SharedTelegramTests
         await a.Relay.CompleteAsync(session, "Done", Ct);
         await a.Relay.ApprovalAsync(session, Ct);
         await a.Ask();
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.Equal(6, bot.Calls.Count);
         Assert.All(bot.Calls, c =>
         {
@@ -107,7 +108,7 @@ public partial class SharedTelegramTests
 
         ((Sessions)a.Cluster).StoreOffline = true;
         await a.Relay.CompleteAsync(session, "Later", Ct);
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.All(bot.Calls.Skip(6), c => { Assert.Contains("owner\n🤖 #s\n", c.Text); Assert.Contains("Later", c.Text); });
         Assert.Equal(8, bot.Calls.Count);
     }
@@ -122,15 +123,15 @@ public partial class SharedTelegramTests
         var copies = await a.Store.ReceiptsAsync(request.Id, null, null, Ct);
         await a.Handle(copies[0], button: "off");
         await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web");
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.Contains("by owner", Assert.Single(bot.Calls, c => c.Method == "editMessageText").Text);
         var session = (await db.Sessions.GetByIdAsync("s"))!;
         await a.Relay.ApprovalAsync(session, Ct);
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.Contains("An approval is waiting for owner.", bot.Calls.Last().Text);
         Assert.DoesNotContain("perm:", bot.Calls.Last().Body);
         await a.Relay.NotifyAsync(session, "failed", "Result private-value");
-        await a.Relay.DrainAsync();
+        await a.Drain();
         Assert.Contains("Result", bot.Calls.Last().Text);
         Assert.DoesNotContain("private-value", bot.Calls.Last().Text);
         Assert.DoesNotContain("shared this session", bot.Calls.Last().Text);
@@ -159,7 +160,7 @@ public partial class SharedTelegramTests
         var copy = (await a.Store.ReceiptsAsync(request.Id, null, null, Ct)).First();
         ((Sessions)a.Cluster).Offline = true;
         await a.Relay.CompleteAsync((await db.Sessions.GetByIdAsync("s"))!, "Result", Ct);
-        await a.Relay.DrainAsync();
+        await a.Drain();
         await a.Handle(copy);
         Assert.Contains("try again", bot.Calls.Last().Text);
         Assert.Equal(DecisionRequest.Pending, (await a.Requests.GetAsync(request.Id))!.Status);
@@ -196,7 +197,7 @@ public partial class SharedTelegramTests
                 Assert.False(bot.Slow.Task.IsCompleted);
             }
             finally { bot.Slow.TrySetResult(); }
-            await a.Relay.DrainAsync();
+            await a.Drain();
             Assert.Equal(agent == AgentKind.Cursor ? 1 : 4, bot.Count);
         }
     }
@@ -218,7 +219,7 @@ public partial class SharedTelegramTests
                 new(DecisionRequest.Answered, "original", null, "owner", "web", "display"), deadline.Token);
         }
         finally { bot.Slow.TrySetResult(); }
-        await first.Relay.DrainAsync().WaitAsync(deadline.Token);
+        await first.Drain().WaitAsync(deadline.Token);
         Assert.Contains("display", bot.LateEdit);
         Assert.DoesNotContain("original", bot.LateEdit);
     }
@@ -245,7 +246,7 @@ public partial class SharedTelegramTests
             deadline.Token.ThrowIfCancellationRequested();
         }
         finally { bot.Slow.TrySetResult(); }
-        await replica.Relay.DrainAsync();
+        await replica.Drain();
     }
 
     private sealed class OwnerObserver : IDecisionObserver
@@ -299,7 +300,7 @@ public partial class SharedTelegramTests
         await a.Handle(copy, text: "Other");
         Assert.Contains("buttons", bot.Calls.Last().Text);
         await a.Handle(copy);
-        await a.Relay.DrainAsync();
+        await a.Drain();
         await a.Handle(copy);
         await db.Shares.DeleteDirectAsync("owner", "s", copy.Target.Recipient);
         await a.Handle(copy);
@@ -360,7 +361,8 @@ public partial class SharedTelegramTests
 
     private sealed class Replica
     {
-        public readonly SharedTelegramRelay Relay;
+        public readonly SharedChatRelay Relay;
+        public readonly Func<Task> Drain;
         public readonly SharedChatStore Store;
         public readonly DecisionRequestService Decisions;
         public readonly PostgresDecisionRequestStore Requests;
@@ -368,20 +370,34 @@ public partial class SharedTelegramTests
         private readonly TelegramUpdateService _updates;
         public readonly ISessionService Cluster = DispatchProxy.Create<ISessionService, Sessions>();
 
-        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681)
+        public readonly SharedSlackChat Slack;
+        private readonly SlackSocketModeService _socket;
+
+        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681, HttpMessageHandler? slack = null, bool managed = false)
         {
+            var configuration = db.Configuration;
+            configuration["Oidc:EmailsManaged"] = managed.ToString();
             _db = db;
             var options = new TelegramOptions { Enabled = true, BotToken = "stand-in" };
             var license = new FakeEnterpriseLicense(true);
             var access = new SessionAccessService(db.Shares, license);
-            Requests = new(db.Configuration);
-            Store = new(db.Configuration, access);
+            Requests = new(configuration);
+            Store = new(configuration, access);
             var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
-            Relay = new(Store, options, telegram, Cluster,
-                Requests, license, NullLogger<SharedTelegramRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster), pods,
+            var users = new UserDirectory(db.Configuration);
+            var slackOptions = new SlackOptions { Enabled = slack is not null, BotToken = "stand-in", AppToken = "stand-in" };
+            var client = new SlackClient(new Factory(slack ?? bot), slackOptions, NullLogger<SlackClient>.Instance);
+            Slack = new(slackOptions, client, users, configuration) { Remember = TimeSpan.Zero };
+            var deliveries = new ChatDeliveries(NullLogger<ChatDeliveries>.Instance);
+            Relay = new(Store, [new SharedTelegramChat(options, telegram, users), Slack], Cluster,
+                Requests, license, NullLogger<SharedChatRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster), deliveries, pods,
                 new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString(), ["FrontendOrigin"] = "https://example.com" });
             Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);
-            db.BeforeDrop.Add(Relay.DrainAsync);
+            Drain = deliveries.DrainAsync;
+            db.BeforeDrop.Add(Drain);
+            _socket = new(slackOptions, license, client, new SlackThreadStore(db.Configuration), null!, Cluster, users, null!, new WorkingIndicator(),
+                pods!, new SlackSenderGate(client, users, access), db.Configuration, NullLogger<SlackSocketModeService>.Instance,
+                Decisions, Requests, sharedQuestions: Relay);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,
                 Decisions, Requests, shared: Relay);
@@ -389,26 +405,37 @@ public partial class SharedTelegramTests
 
         public async Task AskQuestion(string message, string? ownerMessage = null)
         {
-            var prompt = new SharedTelegramRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
+            var prompt = new SharedChatRelay.Prompt(Guid.NewGuid(), new("launch-a", 1));
             await _db.Sessions.AskAsync("s", prompt.Id, Ct);
             if (ownerMessage is not null) await prompt.RecordAsync("1", ownerMessage);
             await Relay.AskAsync((await _db.Sessions.GetByIdAsync("s"))!, message, prompt);
-            await Relay.DrainAsync();
+            await Drain();
         }
 
         public async Task<DecisionRequest> Ask(bool allowText = true)
         {
             var request = await Decisions.CreateAsync((await _db.Sessions.GetByIdAsync("s"))!,
                 new("Continue private-value?", ["Yes", "No"], allowText, null, null, null));
-            await Relay.DrainAsync();
+            await Drain();
             return request;
+        }
+
+        /// <summary>A press in Slack, or with text a reply in the thread of the copy.</summary>
+        public Task HandleSlack(SharedReceipt receipt, string sender, string? text = null, string button = "0", string? thread = null)
+        {
+            var channel = receipt.Target.Chat;
+            return _socket.HandleEnvelopeAsync(text is null
+                ? JsonSerializer.SerializeToElement(new { type = "interactive", payload = new { type = "block_actions", user = new { id = sender },
+                    container = new { channel_id = channel, message_ts = receipt.Message }, actions = new[] { new { action_id = "shared:" + button } } } })
+                : JsonSerializer.SerializeToElement(new { type = "events_api", payload = new { @event = new { type = "message", user = sender, text,
+                    channel, thread_ts = thread ?? receipt.Message, parent_user_id = "UBOT" } } }), Ct);
         }
 
         public Task Handle(SharedReceipt receipt, string? text = null, string button = "0", long? sender = null)
         {
             var chat = new { id = long.Parse(receipt.Target.Chat), type = "private" };
             var from = new { id = sender ?? chat.id };
-            var original = new { chat, message_id = long.Parse(receipt.Message), text = SharedTelegramRelay.Prefix + "owner" };
+            var original = new { chat, message_id = long.Parse(receipt.Message), text = SharedChatRelay.Prefix + "owner" };
             string raw = text is null
                 ? JsonSerializer.Serialize(new { callback_query = new { id = "cb", from, message = original, data = "shared:" + button } })
                 : JsonSerializer.Serialize(new { message = new { chat, from, text, reply_to_message = original } });
