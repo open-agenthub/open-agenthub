@@ -4,7 +4,8 @@
 
 All three relays open a session's thread (Slack) or binding (Telegram, Signal) on exactly one
 occasion: a `"question"` event. `"finished"` and `"failed"` are posted *into* an existing
-thread and dropped when there is none; a reply from chat is routed by thread, so without one
+thread and dropped when there is none, and so is an account that needs a person
+(`docs/account-limits.md`, "What a chat says"); a reply from chat is routed by thread, so without one
 it finds no session. The backend is provider-neutral about this — `InternalController.Notify`
 fans the event out for any session that authenticates with its callback token.
 
@@ -238,7 +239,7 @@ three seconds. Tied to the hook's request, the delivery ended with it and the ch
 answer. The hub now answers the hook at once and delivers from a queue in memory
 (`backend/Chat/ChatDeliveries.cs`), one message at a time for each session and chat, in the order they
 were reported. At most 20 wait for one session and chat and 500 in all; more are dropped with a line in the
-log. Before every part after the first the relay asks again whether the chat is still linked and the session
+log. Messages about a provider account take the same queue (`AccountEvents`). Before every part after the first the relay asks again whether the chat is still linked and the session
 still exists.
 
 What a report means is fixed when the hub accepts it, because its delivery can meet a newer prompt. Every

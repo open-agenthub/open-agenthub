@@ -404,7 +404,7 @@ public sealed class ClaudeLoginRefreshTests
         DateTimeOffset At(DateOnly day) => new(day.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
         var sent = new Messages();
         Task Pass(DateOnly day) => new ClaudeLoginRefresher(rig.Repository, rig.Endpoint, rig.Locks, rig.Pusher, new ClaudeLoginRefreshOptions(),
-            NullLogger<ClaudeLoginRefresher>.Instance, new ClaudeSetupTokenExpiry(rig.Repository, System.Reflection.DispatchProxy.Create<ISessionStore, OneSession>(), [sent])).RefreshDueAsync(At(day), default);
+            NullLogger<ClaudeLoginRefresher>.Instance, new AccountNotices(rig.Repository, System.Reflection.DispatchProxy.Create<ISessionStore, OneSession>(), [sent])).RefreshDueAsync(At(day), default);
 
         // Nobody runs on it: not told, and not marked as told either.
         await Pass(end.AddDays(-7));
@@ -425,6 +425,65 @@ public sealed class ClaudeLoginRefreshTests
         await Pass(end.AddYears(1).AddDays(1));
         Assert.Contains("ended on 2028-06-20", sent.Texts[1]);
         Assert.Empty(rig.Endpoint.Redeemed);
+    }
+
+    // #1120: two sessions on one account, and only the second one has a conversation.
+    [Fact]
+    public async Task ARefusedSignIn_IsToldOnce_InTheConversationThatExists()
+    {
+        var rig = new Rig();
+        var id = rig.Add(File("at-1", "rt-1", Now.AddMinutes(5)));
+        foreach (var session in new[] { "s1", "s2" }) rig.Sessions.Add((id, new ProviderLoginSession(session, "10.0.0.1", "t")));
+        rig.Endpoint.Next = _ => new ClaudeRefreshResult(ClaudeRefreshStatus.Rejected, null, "invalid_grant");
+        Messages webhook = new();
+        Chat telegram = new("s2"), signal = new();
+        var refresher = new ClaudeLoginRefresher(rig.Repository, rig.Endpoint, rig.Locks, rig.Pusher, new ClaudeLoginRefreshOptions(),
+            NullLogger<ClaudeLoginRefresher>.Instance, Notices(rig, webhook, telegram, signal));
+
+        await refresher.RefreshDueAsync(Now, default);
+        await refresher.RefreshDueAsync(Now.AddMinutes(5), default);
+
+        Assert.Contains("no longer accepts the sign-in", Assert.Single(webhook.Texts));
+        Assert.Equal("s2", Assert.Single(telegram.Told));
+        Assert.Empty(signal.Told);
+    }
+
+    [Fact]
+    public async Task ALimit_IsToldOncePerAccount_AndAgainForTheNextLimit()
+    {
+        var rig = new Rig();
+        var id = rig.Add(File("at-1", "rt-1", Now.AddHours(5)));
+        foreach (var session in new[] { "s1", "s2" }) rig.Sessions.Add((id, new ProviderLoginSession(session, "10.0.0.1", "t")));
+        Messages webhook = new();
+        Chat chat = new("s1", "s2");
+        var notices = Notices(rig, webhook, chat);
+        async Task Report(string session, DateTime until)
+        {
+            rig.Mutate(set => ProviderAccountSecret.MarkExhausted(set, id, until, "five_hour"));
+            await notices.TellLimitAsync(new SessionRecord { Id = session, Owner = "owner", Title = "t", Agent = AgentKind.Claude, CallbackToken = "t" }, id, "limit", default);
+        }
+
+        // Each session on the account reports the limit, and one of them again after a restart.
+        foreach (var session in new[] { "s2", "s1", "s2" }) await Report(session, DateTime.UtcNow.AddHours(1));
+        Assert.Equal(["s2"], chat.Told);
+        Assert.Equal(3, webhook.Texts.Count);
+
+        rig.Mutate(set => set.Find(id)!.ExhaustedUntil = DateTime.UtcNow.AddMinutes(-1));
+        await Report("s1", DateTime.UtcNow.AddHours(1));
+        Assert.Equal(["s2", "s1"], chat.Told);
+        rig.Mutate(set => ProviderAccountSecret.ClearExhausted(set, id));
+        await Report("s1", DateTime.UtcNow.AddHours(1));
+        Assert.Equal(3, chat.Told.Count);
+    }
+
+    private static AccountNotices Notices(Rig rig, params AgentHub.Api.Notifications.INotifier[] notifiers) =>
+        new(rig.Repository, System.Reflection.DispatchProxy.Create<ISessionStore, OneSession>(), notifiers);
+
+    private sealed class Chat(params string[] conversations) : AgentHub.Api.Notifications.IAccountChat
+    {
+        public List<string> Told { get; } = [];
+        public Task<bool> HasConversationAsync(SessionRecord session, CancellationToken ct) => Task.FromResult(conversations.Contains(session.Id));
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) { Told.Add(s.Id); return Task.CompletedTask; }
     }
 
     public class OneSession : System.Reflection.DispatchProxy

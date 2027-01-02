@@ -306,7 +306,7 @@ public sealed class RemoteController : AgentResponseController
         catch (Exception error) when (error is Npgsql.NpgsqlException or TimeoutException or OperationCanceledException)
         {
             HttpContext.RequestServices.GetRequiredService<ILogger<RemoteController>>()
-                .LogWarning("Could not record the API action on session {SessionId}", id);
+                .LogWarning("Could not record an API action on a session");
         }
     }
 

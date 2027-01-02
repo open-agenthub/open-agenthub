@@ -81,7 +81,7 @@ public class SessionStartMarkerTests
         var start = scene.Service.ResumeSessionAsync("owner", "sid");
         await arrived.Task.WaitAsync(Soon);
         // The connection with the lifecycle lock is gone.
-        Assert.Equal(1L, await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)"));
+        Assert.Equal(1L, await scene.Database.TerminateLockHolderAsync("sid", 1));
 
         var busy = await Assert.ThrowsAsync<HandoverBusyException>(scene.HandOverAsync);
         Assert.Equal("sid", Assert.Single(busy.Sessions).Id);
@@ -243,7 +243,7 @@ public class SessionStartMarkerTests
         scene.Rig.HoldCreate = (arrived, release);
         var first = scene.Service.ResumeSessionAsync("owner", "sid");
         await arrived.Task.WaitAsync(Soon);
-        await scene.SqlAsync("SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = hashtextextended('sid', 1)");
+        Assert.Equal(1L, await scene.Database.TerminateLockHolderAsync("sid", 1));
 
         // This backend knows that its first start is still at work, whatever became of the connection. Another one does not.
         await Assert.ThrowsAsync<InvalidOperationException>(() => scene.Service.ResumeSessionAsync("owner", "sid"));

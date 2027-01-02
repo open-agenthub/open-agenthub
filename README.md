@@ -297,7 +297,9 @@ key. Register the following in your provider:
 
 Register a public OIDC client with Authorization Code Flow and PKCE method `S256`.
 Configure the provider to issue JWT access tokens for this application's audience and to
-include a stable `preferred_username` claim. If it requires a dedicated API scope, add
+include a stable `preferred_username` claim. Add `email` and `email_verified` to the access token
+if people should be found by address or use Slack, and require confirmed addresses where people can
+register or change them themselves ([docs/confirmed-addresses.md](docs/confirmed-addresses.md)). If it requires a dedicated API scope, add
 that scope to `oidc.scope` alongside `openid profile email`. The browser also always requests
 `offline_access` to renew sessions after idle periods; allow it and issue refresh tokens for
 this public client. Providers must return JWT access tokens, publish discovery and signing keys,

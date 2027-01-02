@@ -91,7 +91,7 @@ public sealed class LocalPod : IAgentPodIdentityResolver
 public static class TelegramSessionScenario
 {
     public static readonly string[] Paths = ["question", "finished", "failed", "session-expired", "permission",
-        "expired", "decided", "callback", "callback-expired", "sessions", "use-hash", "use-bang-hash", "use-empty", "use-bang-empty", "use", "status", "new", "delivery-error", "indicator", "fallback", "forum", "new-fallback", "use-unknown", "use-ambiguous", "use-other", "long-title"];
+        "expired", "decided", "callback", "callback-expired", "sessions", "use-hash", "use-bang-hash", "use-empty", "use-bang-empty", "use", "status", "new", "delivery-error", "indicator", "account-exhausted", "fallback", "forum", "new-fallback", "use-unknown", "use-ambiguous", "use-other", "long-title"];
 
     public static async Task<List<WireMessage>> RunAsync(string path, string connectionString, bool verify = true)
     {
@@ -197,6 +197,16 @@ public static class TelegramSessionScenario
                 case "question": case "finished": case "failed": case "session-expired":
                     await notifier.NotifyAsync(new SessionRecord { Id = "ab121234", Owner = "owner", Title = lookup.Title!, CallbackToken = "unused" }, path,
                         path == "question" ? new string('z', 8100) : "complete"); break;
+                case "account-exhausted":
+                    // A switch that worked says nothing, and a session without a conversation gets none for this.
+                    var told = new SessionRecord { Id = "ab121234", Owner = "owner", Title = lookup.Title!, CallbackToken = "unused" };
+                    var silent = new SessionRecord { Id = "cc121234", Owner = "owner", Title = lookup.Title!, CallbackToken = "unused" };
+                    if (!await notifier.HasConversationAsync(told, default) || await notifier.HasConversationAsync(silent, default)) throw new Exception("Wrong conversation");
+                    await notifier.NotifyAsync(silent, path, "limit");
+                    await notifier.NotifyAsync(told, "account-switched", "moved");
+                    await notifier.NotifyAsync(told, path, "limit");
+                    if (wire.Count != 1 || !wire[0].Body.GetProperty("text").GetString()!.EndsWith("\n⚠️ limit")) throw new Exception("Expected one message");
+                    break;
                 case "permission": case "fallback": case "long-title":
                     await PermissionRelay.TryPostAsync([editor], req, default); break;
                 case "expired": await editor.MarkExpiredAsync(req); break;

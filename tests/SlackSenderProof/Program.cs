@@ -233,7 +233,7 @@ try
     foreach (var (user, decision) in new[]
              {
                  ("U_MALLORY", "allow"), ("U_MALLORY", "allowAlways"), ("U_MALLORY", "deny"),
-                 ("U_VIC", "allow"), ("U_STRANGER", "deny")
+                 ("U_VIC", "allow"), ("U_STRANGER", "deny"), ("U_BOB", "allowAlways")
              })
     {
         var mark = calls.Count;
@@ -271,9 +271,11 @@ try
     Expect(ephemerals.Count(e => Prop(e.Body, "user") == "U_VIC") == 1, "viewer is told once");
     Expect(ephemerals.Count(e => Prop(e.Body, "user") == "U_STRANGER" && Prop(e.Body, "text") == SlackSenderGate.UnlinkedNotice) == 1,
         "unlinked user is told once how linking works");
-    Expect(ephemerals.All(e => Prop(e.Body, "user") is "U_MALLORY" or "U_VIC" or "U_STRANGER"), "owner and collaborator get no refusal");
+    Expect(ephemerals.All(e => Prop(e.Body, "user") is "U_MALLORY" or "U_VIC" or "U_STRANGER" or "U_BOB"), "owner gets no refusal");
+    Expect(ephemerals.Count(e => Prop(e.Body, "user") == "U_BOB" &&
+        Prop(e.Body, "text")?.Contains("owner") == true) == 2, "both clicks privately direct the collaborator to the owner");
     Expect(decisionsAfterRefused.All(d => d is null), "refused clicks leave req-1 pending");
-    Expect(req1 == "allow" && req2 == "deny", "owner's allow and collaborator's deny are recorded");
+    Expect(req1 == "allow" && req2 is null, "owner decided req-1 and req-2 still awaits the owner");
     Expect(!await permissions.IsAlwaysAllowedAsync("s-channel", "Bash (req-1)"), "refused allowAlways added no rule");
     Expect(all.Count(c => c.Method == "chat.update" && Prop(c.Body, "text")!.Contains("Bash (req-1)")) == 1,
         "req-1's prompt is rewritten once (by the owner's click), not by the late refused click");

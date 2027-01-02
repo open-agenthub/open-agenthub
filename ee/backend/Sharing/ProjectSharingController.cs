@@ -67,7 +67,7 @@ public sealed class ProjectSharingController(IProjectSharingService sharing) : C
             var ownGroups = await groups.GetGroupsAsync(Owner, ct);
             return Ok(new
             {
-                users = people.Select(person => new { username = person.Owner, displayName = person.DisplayName }),
+                users = people.Select(person => ShareRecipientView.Of(person, identifier)),
                 groups = ownGroups
                     .Where(group => identifier.Length == 0 || group.Contains(identifier, StringComparison.OrdinalIgnoreCase))
             });

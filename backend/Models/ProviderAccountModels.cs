@@ -38,6 +38,9 @@ public sealed class ProviderAccount
     public DateTime? ExhaustedUntil { get; set; }
     /// <summary>What reported the limit (a rate-limit window, the CLI line that matched).</summary>
     public string? ExhaustedReason { get; set; }
+    /// <summary>The person's chats were told about the current limit. Every session on the account reports it, and each
+    /// one again after a restart.</summary>
+    public bool LimitTold { get; set; }
     /// <summary>When the hub last renewed the login's tokens itself (docs/provider-accounts.md,
     /// "The hub owns each login"). Keeps a provider whose tokens live shorter than the refresh
     /// margin from being refreshed on every pass.</summary>

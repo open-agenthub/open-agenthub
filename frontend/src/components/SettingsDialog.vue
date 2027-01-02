@@ -325,8 +325,18 @@ const mcpSnippet = computed(() =>
           When a session waits for your input, you get a Slack thread and can answer from there.
           By default we message you directly, resolved from your account email<span v-if="slack.email"> ({{ slack.email }})</span>.
           <span :class="slack.connected ? 'ok-text' : 'muted'">
-            {{ slack.connected ? '✓ connected' : 'not connected — no matching Slack user, set a channel below' }}
+            {{ slack.connected ? '✓ connected' : slack.emailProblem === 'unconfirmed' ? 'not connected' : 'not connected — no matching Slack user, set a channel below' }}
           </span>
+        </p>
+        <p v-if="slack.emailProblem === 'shared'" class="note" data-slack-email-problem>
+          <strong>Another AgentHub account has the same email address.</strong>
+          So Slack cannot tell who you are, and your replies in Slack are not accepted. You still get the
+          messages. Ask your administrator which account should keep the address.
+        </p>
+        <p v-else-if="slack.emailProblem" class="note" data-slack-email-problem>
+          <strong>Your sign-in provider reports your email address as not confirmed.</strong>
+          So there are no direct messages, and your replies in Slack are not accepted. Confirm the address
+          there, then sign in to AgentHub again. With a channel below you still get the messages.
         </p>
         <label class="check">
           <input type="checkbox" v-model="slack.enabled" /> Send me Slack notifications

@@ -19,6 +19,8 @@ const report = (leftOut, present = []) => ({ leftOut, present, own: [] })
 const SESSIONS = {
   leftout: { ...base, repositorySettingsReport: report(['.mcp.json', '.claude/settings.json', '.claude/skills/release/SKILL.md', 'packages/shop/.codex/config.toml']) },
   kept: { ...base, repositorySettingsReport: report(['.mcp.json'], ['.claude/settings.json']) },
+  cursor: { ...base, agent: 'Cursor', mode: 'Autonomous', repositorySettings: true, repositorySettingsReport: { ...report([]), notAllowed: ['Shell(git push)', 'Shell(npm run release:*)', 'Bash(docker compose up:*)', 'Mcp(linear:*)', 'Write(packages/a-rather-long-folder-name/generated/**/*.ts)'], setAside: ['mv -i -- .claude/settings.json.agenthub-set-aside .claude/settings.json'] } },
+  opencode: { ...base, agent: 'OpenCode', repositorySettings: true },
   noanswer: { ...base, repositorySettingsUnanswered: true }, outdated: { ...base, repositorySettingsUnanswered: true, outdatedImage: true },
   routine: { ...base, mode: 'Scheduled', phase: 'Scheduled', schedule: '0 6 * * 1-5', timeZone: 'Etc/UTC', prompt: 'Check the shop' },
   failed: { ...base, phase: 'Failed', canResume: true, failureReason: 'The session did not start, because the agent settings of the repository could not be left out. Start it again, or edit the session and allow the repository\'s agent settings. Reason: fatal: Unable to create \'/workspace/repo/.git/index.lock\': File exists.' }
@@ -69,7 +71,8 @@ const CASES = {
   'new-task-picked': { path: '/', go: page => pickRepository(page), check: async (page, name) => say(await page.locator('[data-repository-settings]').isChecked(), name + ': on for a listed repository') },
   'new-task-pasted': { path: '/', go: page => pickRepository(page, { paste: true }), check: async (page, name) => say(!await page.locator('[data-repository-settings]').isChecked(), name + ': off for another address') },
   'session-left-out': { session: 'leftout', path: '/s/s1', go: openMenu, check: async (page, name) => say(await page.locator('[data-session-problems]').count() === 0 && await page.locator('[data-repository-settings-note]').isVisible(), name + ': in the menu and not a problem') },
-  'session-outdated': { session: 'outdated', path: '/s/s1', go: openProblems }, edit: { session: 'leftout', path: '/s/s1', go: openEdit }, 'edit-routine': { session: 'routine', path: '/s/s1', go: openEdit }, 'session-kept': { session: 'kept', path: '/s/s1', go: openProblems },
+  'session-cursor': { session: 'cursor', path: '/s/s1', go: openMenu, check: async (page, name) => say(await page.locator('[data-session-problems]').count() === 0 && await page.locator('[data-repository-commands-note]').isVisible(), name + ': in the menu and not a problem') },
+  'edit-opencode': { session: 'opencode', path: '/s/s1', go: openEdit }, 'session-outdated': { session: 'outdated', path: '/s/s1', go: openProblems }, edit: { session: 'leftout', path: '/s/s1', go: openEdit }, 'edit-routine': { session: 'routine', path: '/s/s1', go: openEdit }, 'session-kept': { session: 'kept', path: '/s/s1', go: openProblems },
   'session-no-answer': { session: 'noanswer', path: '/s/s1', go: openProblems }, 'session-failed': { session: 'failed', path: '/s/s1', go: openProblems },
   webhooks: { path: '/settings/webhooks', go: async page => { const box = page.locator('[data-repository-settings]'); await box.waitFor(); await box.scrollIntoViewIfNeeded(); return box } }
 }
