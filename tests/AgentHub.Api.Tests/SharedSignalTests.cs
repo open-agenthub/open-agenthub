@@ -289,6 +289,21 @@ public partial class SharedTelegramTests
         Assert.True(line.Text.Length < 400, line.Text);
         Assert.DoesNotContain("private", line.Text);
         Assert.Equal(2, signal.Sent.Count - before); // one for each person
+
+        // The line is a message of the session too: it takes no answer, is not closed once more, and can turn the messages off.
+        await a.HandleSignal(NumberOne, "1", line.Id);
+        Assert.Equal("This message does not accept replies.", signal.Sent.Last().Text);
+        before = signal.Sent.Count;
+        await With(db, signal).Relay.ResolvedAsync((await a.Requests.GetAsync(request.Id))!, Ct);
+        await a.Drain();
+        Assert.Equal(before, signal.Sent.Count);
+        await a.HandleSignal(NumberTwo, "!off", line.Id); // sent to somebody else
+        Assert.Equal(Invalid, signal.Sent.Last().Text);
+        await a.HandleSignal(NumberOne, "!off", line.Id);
+        Assert.Equal("Messages turned off.", signal.Sent.Last().Text);
+        before = signal.To(NumberOne).Count;
+        await a.Ask();
+        Assert.Equal(before, signal.To(NumberOne).Count);
     }
 
     [PostgreSqlFact]
@@ -305,7 +320,10 @@ public partial class SharedTelegramTests
         Assert.EndsWith("Quote this message to answer.", signal.Sent.Last().Text);
         await a.Relay.RetireAsync(session, Ct);
         await a.Drain();
-        Assert.Equal("📨 Shared by owner\nThis question is closed.", Assert.Single(signal.Sent.Skip(parts)).Text);
+        var closed = Assert.Single(signal.Sent.Skip(parts));
+        Assert.Equal("📨 Shared by owner\nThis question is closed.", closed.Text);
+        await a.HandleSignal(NumberOne, "a late answer", closed.Id);
+        Assert.Equal("This message does not accept replies.", signal.Sent.Last().Text);
 
         // One that only points to AgentHub asked for nothing in the chat, so nothing has to be closed there.
         var prompt = new SharedChatRelay.Prompt(Guid.NewGuid());

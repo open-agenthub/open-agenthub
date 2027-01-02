@@ -398,7 +398,8 @@ Signal has neither buttons nor edits:
 - A copy is answered by quoting it. A number chooses an option, other text is an answer in the person's own words. The
   quote is looked up before the commands of the chat, so whatever quotes a copy never reaches the sender's own
   session, and a copy never becomes the chat's current session.
-- Quoting with `!off` turns the messages off. Rejected: "off" alone. It can be the answer to "on or off?", which would
+- Quoting with `!off` turns the messages off, also when the closing line below is quoted. The short replies to a person's
+  own message ("Answer accepted.") are not recorded: they name no session, and the message before them does. Rejected: "off" alone. It can be the answer to "on or off?", which would
   then be lost while the messages stop. `!off` without a quote gets a hint.
 - What became of a question follows as one short line for each person, for decisions and for questions that could be
   answered in the chat. Whoever answered there gets no second line, and a copy that only points to AgentHub gets none.

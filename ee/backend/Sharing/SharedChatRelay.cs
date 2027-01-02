@@ -39,7 +39,8 @@ public interface ISharedChat
     /// <summary>Whether the conversation is still this person's and, for an answer, whether the sender is them.</summary>
     Task<bool> ReachesAsync(SharedTarget target, string? sender, CancellationToken ct);
     Task<string?> SendAsync(SharedTarget target, string text, int? options, string? first, Func<Task<bool>> current, CancellationToken ct);
-    Task EditAsync(SharedTarget target, string message, string text, Func<Task<bool>> current, CancellationToken ct);
+    /// <summary>Called only when <see cref="Edits"/>.</summary>
+    Task EditAsync(SharedTarget target, string message, string text, Func<Task<bool>> current, CancellationToken ct) => throw new NotSupportedException();
     /// <summary>Why this person gets nothing here, as a code for the page. Null when they do.</summary>
     Task<string?> ProblemAsync(string person, CancellationToken ct);
 }
@@ -203,7 +204,10 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         // A line that repeats is noise where an edit would have changed nothing: once for all parts and hubs.
         if (!chat.Edits && (known || !await CurrentAsync(receipt.Target, ct) || !await store.TellAsync(receipt, ct))) return;
         var shown = Prefix + await sessions.MaskSessionSecretsAsync(receipt.Target.Session, text, ct);
-        await chat.EditAsync(receipt.Target, receipt.Message, chat.Encode(shown), () => CurrentAsync(receipt.Target, ct), ct);
+        if (chat.Edits) await chat.EditAsync(receipt.Target, receipt.Message, chat.Encode(shown), () => CurrentAsync(receipt.Target, ct), ct);
+        // Recorded without its question: it can be quoted to turn messages off, but not to answer, and is never closed itself.
+        else if (await chat.SendAsync(receipt.Target, chat.Encode(shown), null, null, () => CurrentAsync(receipt.Target, ct), ct) is { } line)
+            await store.RecordAsync(receipt.Target, line, null, ct);
     }
 
     public const string Invalid = "This message is no longer valid.";

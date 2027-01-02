@@ -146,6 +146,12 @@ if (licenceKey) {
   receive({ reaction: { emoji: '👍', targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: to(mark, ALICE)[0].id, isRemove: false } }); await quiet()
   same('the owner can', (await agent('GET', `permission/${waiting.id}`)).decision, 'allow')
 
+  asked = await decide('Closed by alice?'); mark = requests.length
+  same('alice answers in the web app', await call('POST', `/api/decisions/${asked}/answer`, { option: 0 }), 200); await quiet()
+  const line = to(mark, BOB)[0]; mark = requests.length; quote(BOB, '!off', line.id); await quiet()
+  same('the closing line can be quoted with "!off" too', to(mark, BOB).map(m => m.text), ['Messages turned off.'])
+  sql("UPDATE session_shares SET send_messages=true WHERE recipient_owner='bob'")
+
   asked = await decide('On or off?'); const last = to(mark, BOB)[0]
   quote(BOB, 'off', last.id); await quiet(); same('"off" is an answer', state(asked), 'answered off bob signal')
   mark = requests.length; quote(BOB, '!off', last.id); await quiet(); same('"!off" is the switch', to(mark, BOB).map(m => m.text), ['Messages turned off.'])

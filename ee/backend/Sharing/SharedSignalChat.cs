@@ -37,11 +37,6 @@ public sealed class SharedSignalChat(SignalOptions options, SignalClient signal,
     public async Task<string?> SendAsync(SharedTarget target, string text, int? options, string? first, Func<Task<bool>> current, CancellationToken ct) =>
         await current() ? await signal.SendAsync(target.Chat, text, ct) : null;
 
-    public async Task EditAsync(SharedTarget target, string message, string text, Func<Task<bool>> current, CancellationToken ct)
-    {
-        if (await current()) await signal.SendAsync(target.Chat, text, ct);
-    }
-
     public async Task<string?> ProblemAsync(string person, CancellationToken ct) => await users.GetAsync(person, ct) switch
     {
         { SignalNumber: null } or { SignalVerified: false } or null => "unverified",
