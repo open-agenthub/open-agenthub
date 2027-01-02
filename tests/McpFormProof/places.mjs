@@ -9,7 +9,7 @@ const out = process.argv[4] + '/shots'
 fs.mkdirSync(out, { recursive: true })
 let stopFrontend, browser, page
 const step = text => console.log('PASS ' + text)
-const KEPT = '{"inputs":[],  "mcpServers":{"docs":{"url":"https://docs.example.com/mcp","x-own":{"n":null}}}}'
+const KEPT = '{"inputs":[],  "mcpServers":{"docs":{"url":"https://docs.example.com/mcp","x-own":{"n":null}},"old":{"url":"${DOCS_URL}/mcp"},"odd":{}}}'
 const PASTED = '{"mcpServers":{"issues":{"command":"npx","args":["-y","@example/issues"],"env":{"TOKEN":"YOUR_KEY"}}}}'
 const session = { id: 's1', title: 'Fix the checkout', owner: 'dev', mode: 'Interactive', uiMode: 'terminal', phase: 'Stopped', agent: 'Claude', authMode: 'Subscription', repos: [], createdAt: '2026-12-31T08:00:00Z', canResume: true,
   cpu: '500m', memory: '1Gi', browser: { state: 'Stopped' }, mcpServerIds: [], allowedTools: [], secretGrants: [], secretIds: [], effectiveSecrets: [], mcpConfigJson: KEPT, hasMcp: true }
@@ -35,6 +35,11 @@ try {
       await page.locator(selector).first().evaluate(box => box.scrollIntoView({ block: 'start' }))
       await page.waitForTimeout(200)
       await page.screenshot({ path: `${out}/${name}-${width}.png` })
+      await page.emulateMedia({ colorScheme: 'dark' }); await page.waitForSelector('html[data-theme=dark]')
+      // Buttons fade into their new colour; a picture at once shows them almost invisible.
+      await page.waitForTimeout(600)
+      await page.screenshot({ path: `${out}/${name}-${width}-dark.png` })
+      await page.emulateMedia({ colorScheme: 'light' })
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' scrolls sideways')
       const small = await page.locator(selector).first().evaluate(box => [...box.querySelectorAll('button, .tick, input:not([type=checkbox]), textarea')].filter(e => e.offsetParent && !e.closest('[data-glossary]')).map(e => [e.textContent.trim().slice(0, 20) || e.id, Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < (matchMedia('(pointer: coarse)').matches ? 44 : 24)))
       assert.deepEqual(small, [], `${name} ${width}: too small`)
@@ -71,7 +76,7 @@ try {
     await page.locator('[data-submit]').click()
     await page.waitForTimeout(500)
     assert.deepEqual(sent.map(body => body.mcpConfigJson), [KEPT])
-    step(`${width} Edit session: what was only looked at is sent back as it was`)
+    step(`${width} Edit session: what was only looked at is sent back as it was, also servers the form would refuse as new`)
 
     await page.goto('http://127.0.0.1:5173/')
     await page.waitForTimeout(700)

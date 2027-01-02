@@ -24,7 +24,14 @@ It reacts to the `input` event of a paste. At the `paste` event the text is not 
 
 The form has fields for the address or the command, and for headers or variables. Everything else in an entry is kept
 and named, and can be changed as JSON. An entry that was only looked at is sent back as the text it was. Changing
-the view or the kind of server keeps what was typed. An entry that fits no form opens as JSON.
+the view or the kind of server keeps what was typed. An entry that fits no form opens as JSON, and so
+does one the form would write in another way, like `{}`.
+
+**A stored entry nobody changed is not judged.** It may be from before the form, or right for one agent only. Edit session
+saves all of a session's servers together, so a strict form held up even a new title. What is new or changed is checked.
+
+**An address may hold `${NAME}`**, as some agents replace it. Codex, Cursor and OpenClaw leave the server out where that makes the
+address unreadable for them, and the form says so as a note, not as an error.
 
 Dropping unknown fields was rejected: another agent may understand them.
 
