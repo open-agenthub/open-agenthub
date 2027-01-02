@@ -75,10 +75,11 @@ public sealed partial class SignalClient
         }
     }
 
-    // signal-cli-rest-api answers with a string ("timestamp":"1752900000001"), in every version checked (0.93 to 0.102),
-    // while the envelopes it delivers have numbers. TryGetInt64 throws on a string, which made every message look failed.
+    // signal-cli-rest-api answers with {"timestamp":"1752900000001"} up to 0.100 and with a list of these from 0.101. One
+    // recipient gives one entry. The time is a string in both, while the envelopes it delivers have numbers. TryGetInt64 throws on a string, which made every message look failed.
     private static string? SentTimestamp(JsonElement answer)
     {
+        if (answer.ValueKind == JsonValueKind.Array && answer.GetArrayLength() == 1) answer = answer[0];
         if (answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("timestamp", out var ts)) return null;
         var text = ts.ValueKind switch { JsonValueKind.String => ts.GetString(), JsonValueKind.Number => ts.GetRawText(), _ => null };
         return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var timestamp)
