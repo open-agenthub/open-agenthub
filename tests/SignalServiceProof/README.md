@@ -20,12 +20,10 @@ PSQL="psql -h 127.0.0.1 -U postgres -d <the same database>" \
   node tests/SignalServiceProof/proof.mjs /tmp/hub/AgentHub.Api.dll ./signal-cli-rest-api
 ```
 
-<<<<<<< HEAD
-`receiving.mjs <signal-cli-rest-api> <on-start|manual>` counts which messages arrive with two backends, after a restart of
-the backend and after one of signal-cli. It needs no hub, and a program from 0.102.
-=======
 With the copies: build the hub with `tests/EnterpriseGroupsProof/build-test-backend.sh /tmp/hub` and add
 `/tmp/hub/licence-key.pem` as third argument.
->>>>>>> origin/main
+
+`receiving.mjs <signal-cli-rest-api> <on-start|manual>` counts which messages arrive with two backends, after a restart of
+the backend and after one of signal-cli. It needs no hub, and a program from 0.102.
 
 Not covered: Signal itself, and the delivery of an answer into a terminal, which needs a pod.
