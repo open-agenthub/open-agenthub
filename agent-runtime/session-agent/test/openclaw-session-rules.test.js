@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { apply, toolNames } = require('../../openclaw/session-rules');
+const { apply, behindLinks, toolNames } = require('../../openclaw/session-rules');
 const { writeConfig } = require('../../openclaw/mcp-config');
 const ENGINES_OFF = { 'claude-cli': { command: '/bin/false' }, 'google-gemini-cli': { command: '/bin/false' } };
 const PLUGIN = path.join(__dirname, '../../openclaw/session-context/index.mjs');
@@ -160,6 +160,22 @@ test('the entrypoint and the sign-in limit the session before they start OpenCla
     const first = lines.findIndex(line => /(?:^|[|(!;]\s*|exec\s+)openclaw\s|^(?:if ! )?apply_default_model/.test(line));
     assert.ok(limit >= 0 && first > limit, `${name}: ${limit} ${first}`);
   }
+});
+
+test('a listed program that is a link runs, and one file with many programs stays refused', t => {
+  const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'links-'))), home = path.join(top, 'home'), bin = path.join(top, 'bin'), lib = path.join(top, 'lib');
+  t.after(() => fs.rmSync(top, { recursive: true, force: true }));
+  for (const dir of [home, bin, lib]) fs.mkdirSync(dir);
+  const file = (dir, name) => fs.writeFileSync(path.join(dir, name), ''), link = (to, name) => fs.symlinkSync(to, path.join(bin, name));
+  file(lib, 'npm-cli.js'); link('../lib/npm-cli.js', 'npm'); file(bin, 'python3.11'); link('python3.11', 'python3'); link('python3', 'python');
+  file(bin, 'busybox'); link('busybox', 'touch'); link('busybox', 'sh'); file(home, 'mine'); link(path.join(home, 'mine'), 'mine'); file(bin, 'git'); link('nowhere', 'gone'); fs.symlinkSync(path.join(bin, 'busybox'), path.join(top, 'alternative')); link('../alternative', 'vi');
+  file(lib, 'two'); link('../lib/two', 'one'); link('../lib/two', 'other'); fs.symlinkSync(bin, path.join(top, 'also'));
+  // /tmp is a folder of the agent, so this test says where programs may be.
+  const of = (...commands) => { const { behind, refused } = behindLinks(commands.map(name => path.join(bin, name)), [bin], [home]); return [behind.map(real => path.relative(top, real)), refused.map(([name, real]) => [name, path.relative(top, real)])]; };
+  assert.deepEqual(of('npm'), [['lib/npm-cli.js'], []]); assert.deepEqual(of('python3'), [['bin/python3.11'], []]); assert.deepEqual(of('git', 'gone', 'not-there'), [[], []]);
+  assert.deepEqual(of('touch'), [[], [['touch', 'bin/busybox']]]); assert.deepEqual(of('vi'), [[], [['vi', 'bin/busybox']]], 'through a second link'); assert.deepEqual(of('mine'), [[], [['mine', 'home/mine']]]);
+  assert.deepEqual(of('one'), [[], [['one', 'lib/two']]]); assert.deepEqual(of('one', 'other'), [['lib/two', 'lib/two'], []], 'all its names are listed');
+  assert.deepEqual(behindLinks([path.join(top, 'also/git'), path.join(top, 'also/touch'), '**/x'], [bin], [home]), { behind: [path.join(bin, 'git')], refused: [['touch', path.join(bin, 'busybox')]] });
 });
 
 test('a changed file with the rules is set again three times, not through a link, and then no command runs', async t => {
