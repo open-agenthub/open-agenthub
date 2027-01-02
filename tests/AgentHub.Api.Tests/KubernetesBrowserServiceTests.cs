@@ -267,7 +267,7 @@ public sealed partial class KubernetesBrowserServiceTests
     private static KubernetesBrowserService Service(
         IBrowserLeaseStore leases, IBrowserClusterClient cluster, IArtifactStore artifacts,
         IBrowserSessionLock? sessionLock = null, IBrowserRuntimeClient? runtime = null,
-        IConfiguration? configuration = null, IAgentPodIdentityResolver? pods = null)
+        IConfiguration? configuration = null, IAgentPodIdentityResolver? pods = null, RunBlocks? blocks = null)
     {
         var config = configuration ?? new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -276,7 +276,7 @@ public sealed partial class KubernetesBrowserServiceTests
             ["Browser:StartupTimeoutSeconds"] = "2"
         }).Build();
         return new KubernetesBrowserService(config, leases, new FixedSessionStore(Session()), artifacts, cluster,
-            runtime ?? new RecordingBrowserRuntime(), sessionLock ?? new RecordingBrowserSessionLock(), NullLogger<KubernetesBrowserService>.Instance, pods);
+            runtime ?? new RecordingBrowserRuntime(), sessionLock ?? new RecordingBrowserSessionLock(), NullLogger<KubernetesBrowserService>.Instance, pods, blocks);
     }
 
     private static SessionRecord Session(string id = "session-1") => new()

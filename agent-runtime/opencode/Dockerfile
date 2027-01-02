@@ -12,7 +12,7 @@ FROM node:26-bookworm-slim
 # tool.execute.before firing for every tool call and the credential watcher on the auth.json
 # layout, so update-agent-runtimes.yml reports a newer version instead of applying it — see
 # docs/agent-runtime-updates.md for what to check by hand.
-ARG OPENCODE_VERSION=1.18.35
+ARG OPENCODE_VERSION=1.19.6
 ARG GH_VERSION=2.108.0
 ARG GLAB_VERSION=1.141.0
 # Set by BuildKit per target platform (amd64, arm64); gh and glab use the same names.

@@ -1519,6 +1519,7 @@ function createCommonServer(options = {}) {
   // answers included: the pod waits for the last one before it exits. A repeated report has no second effect.
   // Once it reports its end, no "Running" may follow: neither a repeated one nor one the hub still works on.
   let ending = false;
+  let hubFailed = false;
   // The answer of an unattended run whose transcript ends with the skill reminder's turn (#1090).
   let runSummary = null;
   let runningReport = Promise.resolve();
@@ -1543,9 +1544,15 @@ function createCommonServer(options = {}) {
       body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
         ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
       ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
-    }).catch(() => null).then(response => {
-      const lost = !response || [502, 503, 504].includes(response.status);
+    }).catch(() => null).then(async response => {
+      let lost = !response || [502, 503, 504].includes(response.status);
+      // A run whose browser was blocked failed for the hub, whatever the agent's exit code says. The hub answers 200
+      // only then, so one that broke off is asked for again, and counts as failed if no whole answer follows.
+      if (run && done && response?.status === 200) {
+        try { hubFailed = (await response.json())?.status === 'Failed'; } catch { lost = hubFailed = true; }
+      }
       if (run && lost && now() + 5000 < deadline) setTimeoutImpl(() => postStatus(status, done, reason, deadline), 5000);
+      else if (hubFailed) done?.(true);
       else done?.();
     });
   }
@@ -1678,8 +1685,8 @@ function createCommonServer(options = {}) {
       // Read once: a repeated report says the same, and the note goes away with the first.
       if (exitCode === 0 && mode !== 'interactive') runSummary = reminderTurn.runSummary(env, fs);
       reminderTurn.forget(env, fs);
-      const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', () =>
-        setTimeoutImpl(() => processLike.exit(exitCode || 0), mode === 'interactive' ? 1500 : 200), failureReason);
+      const report = () => postStatus(exitCode === 0 ? 'Succeeded' : 'Failed', failed =>
+        setTimeoutImpl(() => processLike.exit(exitCode || (failed ? 1 : 0)), mode === 'interactive' ? 1500 : 200), failureReason);
       if (exitCode === 0) return report();
       // Whoever can read the session list must see nothing a scrollback reader could not. The
       // sign-in filter is flushed first, so a code drawn just before the exit is already known;
