@@ -222,6 +222,9 @@ site, counts from the next request on. The session's messages are masked with th
 - A picture can still contain a value that is drawn: in a canvas, an image, a video, a PDF or other plug-in content, or by
   letters a style sheet replaces or reorders, or a copy of the letters that a style draws elsewhere. So can one in a
   spelling the comparison does not know, or in an SVG copy from another file. The web app says so.
+- Around text with a very thick outline a rim can stay, or the tips of pointed corners. Measured with letters of 30 pixels:
+  nothing that matters up to an outline of 4, a thin rim at 8, and at 20 a rim that hints at which letters are tall. The
+  letters cannot be read.
 - The agent can write a guess into a page and see from the grey box, or from masked text, that it is the value. It has to
   guess the whole value.
 - A value that is there only for a moment while the picture is taken, and gone when the page is searched again, is not noticed.

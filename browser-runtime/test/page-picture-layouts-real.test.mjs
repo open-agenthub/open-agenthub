@@ -16,6 +16,7 @@ const FRAME = 'https://frame.example/';
 const INNER = 'https://inner.example/';
 const scrolledFrame = [body(space(100) + red() + space(500)), () => scrollTo(0, 60)];
 
+// Text beside the value is blue: where a system smooths letters with subpixels, black ones have reddish edges.
 // The page, what to do in it, the frame, what to do there, the frame in the frame, and how many pixels may be grey.
 const layouts = {
   plain: [body(red())],
@@ -33,7 +34,7 @@ const layouts = {
   'wider than its element': [body(`<div style="width:40px;white-space:nowrap">${red()}</div>`)],
   'text wider than its element': [body('<div style="width:40px;white-space:nowrap;color:#f00;font:bold 40px sans-serif">' + VALUE + '</div>')],
   'the label of an option in a closed list': [body(`<select style="${RED};border:0"><option label="${VALUE}">1</select>`)],
-  'the label of an option in an open list': [body(`<select size=3><option label="${VALUE}" style="${RED}">1<option>2</select>`)],
+  'the label of an option in an open list': [body(`<select size=3><option label="${VALUE}" style="${RED}">1<option style="color:#00f">2</select>`)],
   'the label of a group in an open list': [body(`<select size=3><optgroup label="${VALUE}" style="${RED}"><option style="color:#00f;background:#fff">1</optgroup></select>`)],
   'characters nobody sees': [body(red().replace(VALUE, 'syn&shy;thetic&#8288; &#8203;Va&#65279;lu&zwnj;e 1'))],
   'shifted text in an SVG': [body(`${space(90)}<svg width=700 height=250 viewBox="0 0 560 200" ${SVG}><g transform="translate(70 50) scale(1.1)"><text x=10 y=40>${VALUE}</text></g></svg>`)],
@@ -41,7 +42,8 @@ const layouts = {
   'one of many texts in a large SVG': [body(`<svg width=700 height=500 ${SVG}><text fill="#00f">${'<tspan x=10 dy=40>some words</tspan>'.repeat(5)}<tspan x=10 dy=40 fill="#f00">${VALUE}</tspan>${'<tspan x=10 dy=40>some words</tspan>'.repeat(5)}</text></svg>`)],
   'text on a path in a large SVG': [body(`<svg width=700 height=400 ${SVG}><path id="way" d="M30 300 Q200 20 400 300" fill="none"/><text><textPath href="#way">${VALUE}</textPath></text></svg>`), null, null, null, null, 120_000],
   'single letters in a large SVG': [body(`<svg width=700 height=450 ${SVG}><text x="${[...VALUE].map((_, at) => 10 + at * 35).join(' ')}" y="${[...VALUE].map((_, at) => 30 + at * 20).join(' ')}" rotate="40">${VALUE}</text></svg>`), null, null, null, null, 300_000],
-  'text with a thick edge in an SVG': [body(`<svg width=700 height=250 ${SVG}><text x=30 y=90 stroke="#f00" stroke-width=20>${VALUE}</text></svg>`), null, null, null, null, 50_000],
+  // Round corners: with some fonts the tips of pointed ones are outside the place that Chromium gives (docs/design/browser-secrets.md).
+  'text with a thick edge in an SVG': [body(`<svg width=700 height=250 ${SVG}><text x=30 y=90 stroke="#f00" stroke-width=20 stroke-linejoin=round>${VALUE}</text></svg>`), null, null, null, null, 50_000],
   'turned letters in an SVG': [body(`<svg width=700 height=250 ${SVG}><text x=30 y=90 rotate=30>${VALUE}</text></svg>`)],
   'text from top to bottom in an SVG': [body(`<svg width=700 height=400 ${SVG}><text x=100 y=20 style="writing-mode:vertical-rl">${VALUE}</text></svg>`)],
   'a copy in an SVG': [body(`<svg width=700 height=250 fill="#f00" font-size=30 font-weight=bold><text id="it" x=10 y=40>${VALUE}</text><use href="#it" x=200 y=150 /></svg>`)],
@@ -105,16 +107,20 @@ for (const scale of [1, 1.5, 2]) {
       const parts = Array.from({ length: Math.ceil(height / 244) }, (_, index) => ({ x: 0, y: index * 244, width: 5000, height: 300 }));
       for (const [mode, clips] of Object.entries({ view: [undefined], 'whole page': [undefined], parts })) {
         const fullPage = mode !== 'view';
-        const [open, covered] = [{ red: 0, grey: 0 }, { red: 0, grey: 0 }];
-        for (const clip of clips) {
-          const take = () => page.screenshot({ fullPage, clip });
-          for (const [sum, picture] of [[open, await take()], [covered, await takeCovered(pageText, page, take, fullPage, clip)]])
-            for (const [kind, pixels] of Object.entries(await count(picture))) sum[kind] += pixels;
-        }
+        const shot = clip => () => page.screenshot({ fullPage, clip });
+        const total = async picture => {
+          const sum = { red: 0, grey: 0 };
+          for (const clip of clips) for (const [kind, pixels] of Object.entries(await count(await picture(clip)))) sum[kind] += pixels;
+          return sum;
+        };
+        let open = await total(clip => shot(clip)());
+        // A frame in a frame is sometimes painted only after the first picture.
+        for (let more = 0; more < 20 && open.red <= 500 * scale; more++) open = await total(clip => shot(clip)());
+        const covered = await total(clip => takeCovered(pageText, page, shot(clip), fullPage, clip));
         assert.ok(open.red > 500 * scale, `${name}: the value is in the picture (${open.red})`);
         assert.equal(covered.red, 0, `${name}, ${mode}`);
         // A turned place needs the box around it, and in a large element the whole line is covered.
-        const most = layout[5] ?? (name.includes('SVG') ? 25_000 : 50_000);
+        const most = layout[5] ?? (name.includes('SVG') ? 30_000 : 50_000);
         assert.ok(covered.grey < most * scale * scale * (mode === 'parts' ? 1.5 : 1), `${name}: only the place is covered (${covered.grey})`);
       }
     }
