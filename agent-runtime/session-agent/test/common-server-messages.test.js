@@ -823,3 +823,19 @@ test('an answer is not typed while the CLI leaves the keys to the prompt (#1210)
     assert.deepEqual(await hubFrame(world, socket, 'Green', 1), { accepted: true });
   }
 });
+
+test('the wheel and the pointer do not hold a reply, a click does (#1210)', async () => {
+  const cases = { 'the wheel': ['\x1b[<64;10;5M', '\x1b[<65;10;5M\x1b[<65;10;5M'], 'the pointer': ['\x1b[<35;10;5M', '\x1b[<51;11;5M'],
+    'the wheel in the older form': ['\x1b[M`*%', '\x1b[MC*%'] };
+  for (const [name, reports] of Object.entries(cases)) {
+    const world = await finishedTurn();
+    for (const report of reports) world.type(report);
+    assert.deepEqual(world.harness.terminals[0].writes, reports, 'the CLI still gets them');
+    assert.deepEqual(await hubReply(world, 'from the phone'), { accepted: true }, name);
+  }
+  for (const report of ['\x1b[<0;10;5M', '\x1b[<0;10;5m', '\x1b[<32;10;5M', '\x1b[M *%', '\x1b[<35;10;5Mx', '\x1b[<64;10;5M\x1b[<0;10;5M']) {
+    const world = await finishedTurn();
+    world.type(report);
+    assert.deepEqual(await hubReply(world, 'from the phone'), REFUSED, JSON.stringify(report));
+  }
+});

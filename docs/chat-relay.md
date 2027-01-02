@@ -428,7 +428,8 @@ What frees the prompt (`agent-runtime/common/prompt-tracker.js`):
   Exceptions count as left there until the report: an unknown command, and a text whose last word starts with `@` or
   `$`, because the Enter can take an entry of the list it opens.
 - **What leaves nothing there does not count**: keys that answer a dialog, the page's buttons for a menu (`menu: true`),
-  and a recorded command from the page's composer. Otherwise somebody who chose a model in the web app and went away
+  a recorded command from the page's composer, and the wheel and moves of the pointer, which Claude Code and OpenCode
+  have reported. A click counts, because it can take an entry of a list. Otherwise somebody who chose a model in the web app and went away
   would be refused hours later. Commands that do leave text are marked `fillsPrompt` in
   `agent-runtime/<agent>/slash-commands.js`; measure them again when a list is recorded anew.
 

@@ -95,6 +95,18 @@ function renderScreen(output, size, Terminal) {
   });
 }
 
+// Claude Code and OpenCode have xterm report every move of the pointer over the terminal. A move without a button and the
+// wheel leave nothing in the prompt; counted as keys, they would hold messages until somebody sends one there. A click counts:
+// it can take an entry of a list. Bits of the button: 64 is the wheel, 32 a move, 3 no button.
+const MOUSE_REPORTS = /^(?:\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[M[\s\S]{3})+$/;
+function isPointerMove(data) {
+  if (!MOUSE_REPORTS.test(data)) return false;
+  return [...data.matchAll(/\x1b\[(?:<(\d+);|M([\s\S]))/g)].every(([, sgr, plain]) => {
+    const button = sgr === undefined ? plain.charCodeAt(0) - 32 : Number(sgr);
+    return (button & 64) !== 0 || (button & 35) === 35;
+  });
+}
+
 /** The last non-empty line of `text`, or its end, as the screen would show it once typed. */
 function shownTail(text) {
   const lines = text.split('\n').map(line => line.trim()).filter(Boolean);
@@ -464,7 +476,7 @@ function createNextTurnDelivery(options) {
     agentOutput() { lastOutput = now(); },
     /** `idle` is what the server knows besides the hooks: a turn that was interrupted ends without one. */
     personInput(data, { leavesPrompt = false, idle = false } = {}) {
-      if (isTerminalReply(data)) return;
+      if (isTerminalReply(data) || isPointerMove(data)) return;
       lastPersonInput = now();
       if (typing && !typedSubmitted) keysDuringTyping = true;
       if (leavesPrompt) return;
