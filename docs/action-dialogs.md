@@ -11,6 +11,5 @@ focus Keep. Closing returns focus to the menu trigger because its item is
 hidden by then.
 
 An omitted or null colour in a project patch already means leave it alone.
-An explicit clearColor flag removes the marker without changing the meaning
-of an older client's rename request. A hub that ignores this flag returns
-the unchanged colour, so the dialog can explain that it needs an update.
+As in session edits, an empty string clears the field. This keeps older
+rename requests working and requires no separate flag.

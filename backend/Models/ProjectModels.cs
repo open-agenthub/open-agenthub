@@ -59,6 +59,7 @@ public sealed record CreateProjectRequest(string Name, string? Color, List<strin
 }
 
 /// <summary>A partial project update; every null field is left as it is.</summary>
+/// <param name="Color">An empty string clears the marker. Null keeps it.</param>
 /// <param name="SecretIds">Replaces the secret selection; null = unchanged, empty = none.</param>
 /// <param name="McpServerIds">Replaces the MCP servers of the project; null = unchanged, empty = none.</param>
 /// <param name="SecretsVersion">The <see cref="ProjectInfo.SecretsVersion"/> the new selection was made from. Refused
@@ -67,8 +68,6 @@ public sealed record CreateProjectRequest(string Name, string? Color, List<strin
 public sealed record UpdateProjectRequest(string? Name, string? Color, int? SortOrder, List<string>? SecretIds = null,
     List<string>? McpServerIds = null, string? SecretsVersion = null, string? McpVersion = null, bool? AgentControls = null)
 {
-    /// <summary>A null color alone leaves the existing color unchanged on a partial update.</summary>
-    public bool ClearColor { get; init; }
     /// <summary>What is stored for <see cref="McpServerIds"/>, resolved by the controller. Not read from a request:
     /// a name is only ever the library's.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

@@ -84,7 +84,7 @@ try {
       await dialog.getByRole('button', {name:'Clear'}).click()
       await dialog.locator('[type=submit]').click()
       await dialog.waitFor({state:'hidden'})
-      assert.deepEqual(writes.at(-1), { clearColor: true })
+      assert.deepEqual(writes.at(-1), { color: '' })
       await action('Delete project')
       await dialog.waitFor()
       assert.equal(await focused(), 'Keep')

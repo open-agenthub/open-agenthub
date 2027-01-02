@@ -409,7 +409,7 @@ function remove(id) {
   const session = sessions.value.find(item => item.id === id)
   deleteDialog.value.open({
     title: `Delete session “${session?.title || id}”?`, action: 'Delete session', cancel: 'Keep', danger: true,
-    message: 'Any running work stops. The conversation and files are deleted. Child sessions stay.' +
+    message: 'Any running work stops. The conversation and files are deleted. Any running child sessions keep running.' +
       (session?.mode === 'Scheduled' ? ' The schedule is removed.' : ''),
     run: async () => {
       await api.deleteSession(id)

@@ -85,8 +85,7 @@ function rename(project) {
 function recolor(project) {
   actionDialog.value.open({ title: `Color for “${project.name}”`, field: 'color', initial: project.color, action: 'Save color',
     run: async color => {
-      const updated = await api.updateProject(project.id, color ? { color } : { clearColor: true })
-      if (!color && updated?.color) throw new Error('Update AgentHub before clearing the project color.')
+      await api.updateProject(project.id, { color })
       await changed()
     } })
 }
