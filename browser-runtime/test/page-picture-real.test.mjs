@@ -335,14 +335,17 @@ test('real browser: a picture covers a value the page shows as text', {
     const slow = async type => { await new Promise(resolve => setTimeout(resolve, 900)); return shot(type); };
     await assert.rejects(takeCovered(pageText, page, slow, true, undefined, 400), { name: 'TimeoutError' });
     const seen = [];
+    let where;
     const picture = await takeCovered(pageText, page, async type => {
       seen.push(await styles());
       for (let wait = 0; wait < 100 && await styles() > 1; wait++) await new Promise(resolve => setTimeout(resolve, 50));
       seen.push(await styles());
+      // Now, because the text can wrap elsewhere once the scrollbar is back.
+      where = await place('#it');
       return shot(type);
     }, true);
     assert.deepEqual(seen, [2, 1], 'one of two styles is gone, before the picture');
-    await isCovered({ data: picture.toString('base64') }, await place('#it'));
+    await isCovered({ data: picture.toString('base64') }, where);
     assert.equal(await styles(), 0);
   });
 
