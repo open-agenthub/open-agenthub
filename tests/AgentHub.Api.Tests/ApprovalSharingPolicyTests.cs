@@ -292,6 +292,23 @@ public sealed class ApprovalSharingPolicyTests
         }
     }
 
+    [PostgreSqlFact]
+    public async Task WebPermissionWaitsForTheOwnerEvenWhenSharedForWriting()
+    {
+        await using var rig = await Rig.CreateAsync();
+        await rig.Db.AddUserAsync("bob");
+        await rig.Db.Shares.UpsertDirectAsync("alice", "s1", "bob", ShareRole.Collaborator);
+        var id = await rig.FileAsync("Bash");
+        var owner = rig.Web.HttpContext.User;
+        rig.Web.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "bob")], "test"));
+        Assert.IsType<NotFoundResult>(await rig.Web.PendingPermissions("s1", default));
+        Assert.IsType<NotFoundResult>(await rig.Web.DecidePermission("s1", id, new("allowAlways"), default));
+        Assert.Equal("pending", await rig.PollAsync(id));
+        Assert.False(await rig.Permissions.IsAlwaysAllowedAsync("s1", "Bash"));
+        rig.Web.HttpContext.User = owner;
+        Assert.Equal("deny", Decision(await rig.Web.DecidePermission("s1", id, new("deny"), default)));
+    }
+
     /// <summary>Both controllers over the real stores, policy included.</summary>
     private sealed class Rig : IAsyncDisposable
     {
@@ -332,7 +349,7 @@ public sealed class ApprovalSharingPolicyTests
 
         protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
         {
-            nameof(ISessionService.GetSessionAsync) => Task.FromResult<SessionInfo?>(Info),
+            nameof(ISessionService.GetSessionAsync) => Task.FromResult<SessionInfo?>(Equals(args![0], Info.Owner) ? Info : null),
             nameof(ISessionService.UpdateSessionAsync) => Task.FromResult(Info),
             _ => throw new NotSupportedException(method.Name)
         };

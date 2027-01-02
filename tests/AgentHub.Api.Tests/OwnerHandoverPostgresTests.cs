@@ -732,7 +732,7 @@ public class OwnerHandoverPostgresTests
         {
             if (++steps != 5) return;
             // As when the process ends: the server drops the connection that holds the gate.
-            Assert.Equal(1, await db.ScalarAsync($"SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ExclusiveLock' AND ((classid::bigint << 32) | objid::bigint) = {PostgresSessionExpiryLock.HandoverGateKey}"));
+            Assert.Equal(1, await db.ScalarAsync($"SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND locktype = 'advisory' AND mode = 'ExclusiveLock' AND ((classid::bigint << 32) | objid::bigint) = {PostgresSessionExpiryLock.HandoverGateKey}"));
         });
         var token = (await service.PreviewAsync("root", From, To, false, default)).Token!;
         await Assert.ThrowsAnyAsync<NpgsqlException>(() => service.ApplyAsync("root", token, default));

@@ -24,6 +24,7 @@ import RuntimeMcpNote from './RuntimeMcpNote.vue'
 import ProjectMcpNote from './ProjectMcpNote.vue'
 import SecretRestartNote from './SecretRestartNote.vue'
 import SessionStartupFailure from './SessionStartupFailure.vue'
+import RepositoryCommandsNote from './RepositoryCommandsNote.vue'
 import RepositorySettingsNote from './RepositorySettingsNote.vue'
 import { couldNotLeaveOut, repositorySettingsState } from '../lib/repository-settings.js'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
@@ -1403,6 +1404,7 @@ function interruptWorkspaceAgent() {
           </details>
         </div>
         <div class="settings-info">
+          <RepositoryCommandsNote v-if="managesSession" :session="session" />
           <RepositorySettingsNote v-if="managesSession" ref="settingsInfo" menu :session="session" @restarted="emit('runtime-updated')" />
         </div>
         <button type="button" class="menu-item" data-message-queue aria-haspopup="dialog" @click="openQueue">

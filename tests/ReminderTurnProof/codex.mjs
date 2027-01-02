@@ -58,7 +58,7 @@ const hub = http.createServer(async (request, response) => {
 })
 const hubPort = await listen(hub)
 
-let releaseReminder
+let releaseReminder, releaseBusy, held = false
 let reminderRequested = false
 const model = http.createServer(async (request, response) => {
   const raw = await body(request)
@@ -81,6 +81,7 @@ const model = http.createServer(async (request, response) => {
   let item = say('Title')
   if (!title) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
+    if (scenario === (outputs ? 'busyanswer' : 'busytool') && !held) { held = true; await new Promise(resolve => { releaseBusy = resolve }) }
     if (person) item = say('ANSWER TO THE PERSON')
     else if (fleet) item = say('ANSWER TO THE AGENT')
     else if (reminder) {
@@ -139,7 +140,7 @@ const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} codex`
 const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} ${flags}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CODEX_HOME: codexHome, TMPDIR: tmp, TERM: 'xterm-256color', CODEX_API_KEY: 'synthetic',
-    AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-codex',
+    ...(scenario.startsWith('busy') ? { AGENTHUB_SKILL_REMINDER: '0' } : {}), AGENTHUB_MODE: unattended ? 'autonomous' : 'interactive', AGENTHUB_PORT: String(hubPort), AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-codex',
     ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-codex', AGENTHUB_CALLBACK_TOKEN: 'job-token-codex', CODEX_BIN: process.env.CODEX_BIN || 'codex' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => {
@@ -158,7 +159,8 @@ try {
   await wait(1500)
   if (/Use existing model/.test(screen)) { cli.stdin.write('2'); await wait(1500) }
   await type('please do the work')
-  await until(() => reminderRequested || userStops().length >= 2, 40000)
+  await until(() => reminderRequested || held || userStops().length >= 2, 40000)
+  if (scenario.startsWith('busy')) { await wait(300); log('person types'); await type('PERSON has a question'); await wait(1500); releaseBusy(); await wait(4000) }
   if (scenario.startsWith('person')) { await wait(500); log('person types'); await type('PERSON has a question'); await wait(1500); releaseReminder() }
   await wait((scenario === 'personmid' ? 7000 : 3000) + Number(process.env.REMINDER_MS || 0))
   }

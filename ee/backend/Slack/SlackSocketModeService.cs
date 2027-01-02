@@ -85,8 +85,8 @@ public sealed class SlackSocketModeService : BackgroundService
         while (!stoppingToken.IsCancellationRequested)
         {
             try { await RunOnceAsync(stoppingToken); }
-            catch (OperationCanceledException) { break; }
-            catch (Exception ex) { _log.LogWarning(ex, "Slack Socket Mode connection dropped; reconnecting in 5s"); }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken)) { _log.LogWarning(ex, "Slack Socket Mode connection dropped; reconnecting in 5s"); }
             try { await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken); } catch { break; }
         }
     }
@@ -137,7 +137,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleEventAsync(JsonElement root, CancellationToken ct)
     {
         try { await HandleEventCoreAsync(root, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { _log.LogWarning(ex, "Handling a Slack event failed; continuing"); }
     }
 
@@ -236,7 +236,7 @@ public sealed class SlackSocketModeService : BackgroundService
 
         try
         {
-            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct);
+            Func<Task>? begin = _completions is null ? null : () => _completions.BeginAsync(thread.SessionId, thread.Owner, "slack", ct, textReply);
             var handled = _shared is null ? (bool?)null :
                 await _shared.OwnerAnswerAsync(info.Agent, thread.SessionId, thread.Owner, writer, podIp, textReply,
                     null, begin, async message =>
@@ -392,7 +392,7 @@ public sealed class SlackSocketModeService : BackgroundService
     private async Task HandleInteractiveAsync(JsonElement root, CancellationToken ct)
     {
         try { await HandleInteractiveCoreAsync(root, ct); }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { _log.LogWarning(ex, "Handling a Slack interaction failed; continuing"); }
     }
 
@@ -427,18 +427,22 @@ public sealed class SlackSocketModeService : BackgroundService
         var ts = container.ValueKind == JsonValueKind.Object && container.TryGetProperty("message_ts", out var mts)
             ? mts.GetString() : null;
 
-        // A click only carries the request id; the request names its session and owner, and
-        // the clicker must be allowed to write to that session before anything is decided —
-        // or even reported, since "Already decided" would rewrite the owner's prompt.
+        // A refusal must leave the owner's buttons intact, including on a late click.
         var threadTs = container.ValueKind == JsonValueKind.Object && container.TryGetProperty("thread_ts", out var tts)
             ? tts.GetString() : null;
         PermissionRequest? request;
         try
         {
             request = await _permissions.GetAsync(reqId, ct: ct);
-            if (request is null || !request.MatchesPrompt("slack", channel, ts) ||
-                await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel, threadTs, ct) is null)
+            if (request is null || !request.MatchesPrompt("slack", channel, ts)) return;
+            var principal = await AllowedPrincipalAsync(slackUserId, request.Owner, request.SessionId, channel, threadTs, ct);
+            if (principal is null) return;
+            if (principal != request.Owner)
+            {
+                await NotifyDecisionAsync(channel, slackUserId, threadTs,
+                    "Only the session owner can allow or deny this request.", ct);
                 return;
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

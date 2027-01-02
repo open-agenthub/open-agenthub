@@ -12,6 +12,12 @@
 // fleetlate the message arrives during the reminder's turn and continues that one
 // personmid a person writes while the reminder's turn still has a tool call to make
 // failed    the model fails before it has answered at all (#1114)
+// busytool  a person writes into an ordinary turn that still has a tool call to make (#1121)
+// busyanswer the same while the turn's last answer is being written
+// busytwo   like busyanswer with two messages, one after the other
+// busyagent like busyanswer, but a message of another agent arrives (PRIORITY=1: with priority)
+// busytask  like busyanswer, but a background command ends
+// busymixed a background command ends, then a person writes
 // skill     the agent opens a skill in the reminder's turn before it answers
 // unattended  an autonomous run (claude -p): which text is the last one of the run
 // priority  another agent's priority message is appended to the reminder's turn by the fleet mod
@@ -41,6 +47,9 @@ const hub = http.createServer(async (request, response) => {
   response.setHeader('content-type', 'application/json')
   if (request.url === '/record') {
     events.push(data)
+    // What a Stop hook could read at this moment about a prompt that still waits.
+    if (data.hook_event_name === 'Stop' && data.transcript_path) log('queue', fs.readFileSync(data.transcript_path, 'utf8').split('\n').filter(Boolean)
+      .map(line => JSON.parse(line)).filter(row => row.type === 'queue-operation').map(row => row.operation + (row.content === undefined ? '' : row.content === personText ? ' (the message as written)' : ' ' + JSON.stringify(row.content.slice(0, 120)) + ' ' + row.content.length)).join(', ') || 'empty')
     log('hook ', data.hook_event_name, JSON.stringify({ stop_hook_active: data.stop_hook_active, type: data.notification_type,
       last: data.last_assistant_message, prompt: data.prompt, error: data.error, prompt_id: data.prompt_id, tasks: data.background_tasks?.length }))
     return response.end('{}')
@@ -71,7 +80,7 @@ const hub = http.createServer(async (request, response) => {
 })
 const hubPort = await listen(hub)
 
-let releaseReminder
+let releaseReminder, releaseBusy, held = false
 let reminderRequested = false
 const model = http.createServer(async (request, response) => {
   const raw = await body(request)
@@ -92,8 +101,11 @@ const model = http.createServer(async (request, response) => {
   if (!side) {
     const person = asked.includes('PERSON'), fleet = asked.includes('FLEET')
     kind = [reminder && 'reminder', person && 'person', fleet && 'fleet', asked.includes('tool_result') && 'tool_result'].filter(Boolean).join('+') || 'prompt'
+    if (scenario === (asked.includes('tool_result') && scenario !== 'busytool' ? scenario : 'busytool') && !held) { held = true; await new Promise(resolve => { releaseBusy = resolve }) }
     if (scenario === 'failed') { log('model', kind, '-> 400'); response.statusCode = 400; response.setHeader('content-type', 'application/json')
       return response.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'MODEL FAILED' } })) }
+    // How long the answer to the person takes. The "done" notice of the turn before it waits three seconds.
+    if (person && scenario === 'busyanswer') await wait(Number(process.env.PERSON_MS || 0))
     if (person) blocks = [{ type: 'text', text: 'ANSWER TO THE PERSON' }]
     else if (fleet) blocks = [{ type: 'text', text: 'ANSWER TO THE AGENT' }]
     else if (reminder && asked.includes('tool_result')) blocks = [{ type: 'text', text: 'Nothing new for the library.' }]
@@ -107,7 +119,7 @@ const model = http.createServer(async (request, response) => {
       else if (['personmid', 'priority'].includes(scenario)) blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'sleep 4', description: 'Wait' } }]
       else blocks = [{ type: 'text', text: scenario === 'question' ? 'Shall I save it as a skill?' : 'Nothing new for the library.' }]
     } else if (asked.includes('tool_result')) blocks = [{ type: 'text', text: reminderRequested ? 'Nothing new for the library.' : 'THE REAL ANSWER' }]
-    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: { command: 'touch made-by-agent', description: 'Create a file' } }]
+    else blocks = [{ type: 'tool_use', id: 'toolu_' + Date.now(), name: 'Bash', input: ['busytask', 'busymixed'].includes(scenario) && !held ? { command: 'sleep 2', description: 'Wait', run_in_background: true } : { command: 'touch made-by-agent', description: 'Create a file' } }]
   }
   if (!side) log('model', kind, '->', blocks[0].text || blocks[0].name)
   const message = { id: 'msg_' + Date.now(), type: 'message', role: 'assistant', model: data.model, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 1 } }
@@ -133,6 +145,10 @@ const tmp = path.join(home, 'tmp')
 fs.mkdirSync(work); fs.mkdirSync(tmp)
 fs.mkdirSync(path.join(home, 'skills', 'proof-skill'), { recursive: true })
 fs.writeFileSync(path.join(home, 'skills', 'proof-skill', 'SKILL.md'), '---\nname: proof-skill\ndescription: Proof\n---\nSKILL TEXT\n')
+// A 1x1 picture, as a file sent from chat arrives in the workspace.
+const picture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+for (const name of ['PERSON-photo.png', 'second one.png']) fs.writeFileSync(path.join(work, name), picture)
+fs.writeFileSync(path.join(work, 'report.pdf'), '%PDF-1.4\n%%EOF\n')
 const key = 'sk-ant-api03-' + 'x'.repeat(80)
 fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark',
   // The CLI's own setting; a minute by default.
@@ -165,22 +181,52 @@ const launcher = job ? `node ${path.join(import.meta.dirname, 'run.cjs')} claude
 const cli = spawn('script', ['-qfc', `stty cols 120 rows 40; exec ${launcher} --settings ${settingsFile} --plugin-dir ${mod} --allowedTools Bash,Skill${scenario === 'unattended' ? " -p 'please do the work'" : ''}`, '/dev/null'], {
   cwd: work, detached: true, stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...inherited, HOME: home, CLAUDE_CONFIG_DIR: home, TMPDIR: tmp, TERM: 'xterm-256color', ANTHROPIC_API_KEY: key,
-    ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
+    ANTHROPIC_BASE_URL: `http://127.0.0.1:${modelPort}`, ...(scenario.startsWith('busy') ? { AGENTHUB_SKILL_REMINDER: '0' } : {}), AGENTHUB_MODE: scenario === 'unattended' ? 'autonomous' : 'interactive', AGENTHUB_MOD_TOKEN: 'mod', AGENTHUB_PORT: String(hubPort),
     AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${hubPort}`, AGENTHUB_CALLBACK_TOKEN: 'proof-token-claude',
     ...(job ? { AGENTHUB_CALLBACK_URL: process.env.FORWARD + '/internal/sessions/job-claude', AGENTHUB_CALLBACK_TOKEN: 'job-token-claude', AGENTHUB_CLAUDE_SESSION_ID: sessionId,
       // The session agent looks for the transcript where a pod has it, in $HOME/.claude.
       CLAUDE_CONFIG_DIR: undefined, CLAUDE_BIN: process.env.CLAUDE_BIN || 'claude' } : {}) } })
 let screen = ''
 cli.stdout.on('data', data => { screen += data })
-const type = async text => { cli.stdin.write(text); await wait(400); cli.stdin.write('\r') }
+// With FORWARD a message comes from Telegram, and the hub notes it before it is typed. CHAT=first: the prompt
+// of the running turn, and what waits was typed in the web. CHAT=both: both. Otherwise the one that waits.
+// VIA=slack: the Slack thread instead. Files are in the workspace already, so the hub only notes that message.
+const fromChat = async text => {
+  if (!process.env.FORWARD) return
+  const post = (route, sent) => fetch(process.env.FORWARD + route, { method: 'POST', body: sent })
+  const slack = process.env.VIA === 'slack'
+  if (text.startsWith('/')) await post(`/__begin/s-claude/${slack ? 'slack' : 'telegram'}`, text)
+  else if (slack) await post('/__slack/envelope', JSON.stringify({ event: { type: 'message', user: 'U_ALICE', channel: 'C0PROOF', ts: '1700000001.000001', thread_ts: '1700000000.000100', text } }))
+  else await post('/__tg/update', JSON.stringify({ message: { chat: { id: 5 }, message_id: 100, message_thread_id: 11, text } }))
+  await wait(2500)
+}
+// PERSON_TEXT=lines|long: whether the waiting row holds the message as it was written.
+const personText = { lines: 'PERSON has a question\nwith a second line\n\nand ünïcode 😀', long: 'PERSON ' + 'word '.repeat(500).trim(),
+  image: path.join(work, 'PERSON-photo.png') + ' PERSON what is this?', photo: path.join(work, 'PERSON-photo.png'), pdf: path.join(work, 'report.pdf') + ' PERSON please read',
+  images: path.join(work, 'PERSON-photo.png') + ' ' + path.join(work, 'second one.png').replaceAll(' ', '\\ ') + ' PERSON compare' }[process.env.PERSON_TEXT] || 'PERSON has a question'
+const type = async text => { cli.stdin.write(process.env.PASTE ? '\x1b[200~' + text + '\x1b[201~' : text); await wait(400); cli.stdin.write('\r') }
 
 try {
   if (scenario === 'unattended') await new Promise(resolve => cli.on('exit', resolve))
   else {
   await until(() => /\? for shortcuts|❯/.test(screen), 40000)
   await wait(2500)
+  if (process.env.CHAT) await fromChat('please do the work')
   await type('please do the work')
-  await until(() => reminderRequested || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  await until(() => reminderRequested || held || scenario === 'failed' || events.filter(event => event.hook_event_name === 'Stop').length >= 2, 40000)
+  if (scenario.startsWith('busy')) {
+    await wait(300)
+    if (process.env.CHAT !== 'first') await fromChat(personText)
+    if (scenario === 'busyagent') inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: process.env.PRIORITY === '1', interrupt: false })
+    else if (scenario === 'busymixed') { await wait(4000); log('person types'); await type(personText) }
+    else if (scenario !== 'busytask') { log('person types'); await type(personText) }
+    // TWICE=1: the same message once more.
+    if (process.env.TWICE) { await wait(600); await type(personText) }
+    if (scenario === 'busytwo') { await wait(500); await type('PERSON asks again') }
+    if (scenario === 'busytask' || scenario === 'busyagent') await wait(4000)
+    await wait(1500)
+    releaseBusy()
+  }
   if (scenario === 'priority') {
     await wait(300)
     inbox.push({ id: 'm-1', from: 'child-1', fromTitle: 'Worker', body: 'FLEET please report', priority: true, interrupt: false })

@@ -86,12 +86,8 @@ public sealed class KubernetesForwardedPeerGuard : BackgroundService, IForwarded
                 // cut answer carry other exceptions and still end below. The list keeps its own time.
                 catch (HttpRequestException e) when (e.InnerException is EndOfStreamException) { }
             }
-            catch (k8s.Autorest.HttpOperationException) { Invalidate(); }
-            catch (HttpRequestException) { Invalidate(); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { break; }
-            catch (OperationCanceledException) { Invalidate(); }
-            catch (k8s.KubernetesException) { Invalidate(); }
-            catch (IOException) { Invalidate(); }
+            catch (Exception e) when (Services.BackgroundPass.GoesOn(e, stoppingToken)) { Invalidate(); }
             // An unavailable or stale inventory must not turn workloads into trusted proxies.
             if (stoppingToken.IsCancellationRequested) break;
             await Task.Delay(TimeSpan.FromMilliseconds(250), stoppingToken);

@@ -844,7 +844,18 @@ public record RuntimeMcpProblem(string Name, string Reason, string? As = null, s
 
 /// <summary>What the runtime did with the repository's agent settings at this start: files it left out, files that stay
 /// because of local changes, and files that are not from the repository. Empty lists mean there was nothing.</summary>
-public record RepositorySettingsReport(string[] LeftOut, string[] Present, string[] Own);
+/// <param name="NotAllowed">What the repository allows for Cursor and the session does not (docs/cursor-permissions.md).
+/// Also in a session that uses the repository's settings.</param>
+/// <param name="SetAside">For a changed file that was renamed for the same reason: the command that undoes it.</param>
+public record RepositorySettingsReport(string[] LeftOut, string[] Present, string[] Own, string[]? NotAllowed = null, string[]? SetAside = null);
+
+/// <summary>A session an agent has started, with what it has to know about the texts it gave.</summary>
+public sealed record SpawnedSessionInfo : SessionInfo
+{
+    [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+    public SpawnedSessionInfo(SessionInfo session) : base(session) { }
+    public string? Note { get; init; }
+}
 
 public record SessionInfo
 {

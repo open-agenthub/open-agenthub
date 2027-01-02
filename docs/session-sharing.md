@@ -390,6 +390,8 @@ stopped sessions.
 
 ## Choosing a recipient (#470)
 
+Which email addresses find a person: [confirmed-addresses.md](confirmed-addresses.md).
+
 Both share dialogs — the session's and the project's — take the recipient from one combobox
 (`RecipientPicker.vue`). Picking a suggestion, by click or with the arrow keys and Enter, *selects*
 that account: the input shows the person with a tick, a status line names the username, and the

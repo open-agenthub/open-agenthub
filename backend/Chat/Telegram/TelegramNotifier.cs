@@ -9,7 +9,7 @@ namespace AgentHub.Api.Chat.Telegram;
 /// long), on finished/failed a closing line. Replies are handled by the
 /// Telegram poll service. Community feature — no license required.
 /// </summary>
-public sealed class TelegramNotifier : ICompletionObserver
+public sealed class TelegramNotifier : ICompletionObserver, IAccountChat
 {
     public bool Enabled => _opts.CanRun;
     public string Platform => "telegram";
@@ -61,6 +61,17 @@ public sealed class TelegramNotifier : ICompletionObserver
             await _bindings.RecordMessageAsync(Platform, chat, mid, s.Id, ct);
     }
 
+    public async Task<bool> HasConversationAsync(SessionRecord s, CancellationToken ct)
+    {
+        if (!_opts.CanRun) return false;
+        try
+        {
+            return await _bindings.GetAsync(Platform, s.Id, ct) is { } binding && binding.Owner == s.Owner
+                && await _users.IsTelegramTargetAsync(s.Owner, binding.ChatId, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Telegram lookup failed for session {Id}", s.Id); return false; }
+    }
+
     public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) =>
         NotifyAsync(s, eventType, message, ct, null);
 
@@ -109,6 +120,14 @@ public sealed class TelegramNotifier : ICompletionObserver
                 if (chatId is not null)
                     foreach (var chunk in ChatFormatting.SessionMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), $"🏁 {eventType} — {message}"))
                         await _tg.SendMessageAsync(chatId, chunk, threadId, null, ct);
+                return;
+            }
+            if (AccountEvents.NeedPerson(eventType))
+            {
+                if (binding is null) return; // never a reason to open a conversation
+                var sent = await _tg.SendMessageAsync(binding.ChatId,
+                    ChatFormatting.SessionMessages(s.Id, await _titles.ForChatAsync(s.Owner, s.Title, ct), $"⚠️ {message}")[0], binding.ThreadId, null, ct);
+                if (sent is not null) await _bindings.RecordMessageAsync("telegram", binding.ChatId, sent, s.Id, ct);
                 return;
             }
             if (eventType != "question") return;

@@ -120,10 +120,7 @@ public sealed class TranscriptHistoryTrimService(TranscriptHistoryTrim trim, ICo
         {
             try { await trim.RunAsync(stoppingToken); }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { return; }
-            // A failed pass must not end the service; the next interval tries again.
-            catch (Exception ex) when (ex is IOException or HttpRequestException or InvalidOperationException
-                or Npgsql.NpgsqlException or Amazon.Runtime.AmazonServiceException or Amazon.Runtime.AmazonClientException
-                or k8s.Autorest.HttpOperationException or TimeoutException)
+            catch (Exception ex) when (BackgroundPass.GoesOn(ex, stoppingToken))
             { log.LogWarning(ex, "Transcript history pass failed; retrying at the next interval"); }
             try { await Task.Delay(Interval, stoppingToken); } catch (OperationCanceledException) { return; }
         }
