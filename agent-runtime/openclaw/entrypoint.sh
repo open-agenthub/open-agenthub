@@ -21,8 +21,7 @@ mkdir -p "$OPENCLAW_AGENT_DIR"
 chmod 700 "$OPENCLAW_AGENT_DIR"
 
 # AgentHub-managed Secret/watch file (also excluded from state tar via authFilename).
-# OpenClaw runtime loads credentials from OPENCLAW_AGENT_DIR (SQLite store_json);
-# sync-auth-profiles.js bridges that store and this JSON file.
+# OpenClaw keeps its sign-in in state/openclaw.sqlite; sign-in.js goes between that and this JSON file.
 export OPENCLAW_AUTH_FILE="$OPENCLAW_STATE_DIR/auth-profiles.json"
 export NO_OPEN_BROWSER=1
 # Also covers a gateway started later by the agent, regardless of restored config.
@@ -73,6 +72,8 @@ rm -f "$OPENCLAW_AUTH_FILE" \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-wal \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-shm
+# OpenClaw's own places for sign-ins, and copies of an imported one that an interrupted start left behind.
+node "$RUNTIME/openclaw/sign-in.js" clean
 case "${AGENTHUB_AUTH_MODE:-}" in
 apikey)
   if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${CURSOR_API_KEY:-}" ]; then
@@ -120,21 +121,15 @@ subscription)
   if [ -f /secrets/openclaw/auth-profiles.json ]; then
     cp /secrets/openclaw/auth-profiles.json "$OPENCLAW_AUTH_FILE"
     chmod 600 "$OPENCLAW_AUTH_FILE"
-    node "$RUNTIME/openclaw/sync-auth-profiles.js" import
-    # Normalize to export's pretty-printed form before hashing so the watcher's
-    # first poll (which re-exports) does not spuriously re-upload.
-    node "$RUNTIME/openclaw/sync-auth-profiles.js" export
+    # Imported in the session's terminal, before OpenClaw starts (sign-in.sh).
+    install -m 600 "$OPENCLAW_AUTH_FILE" "${AGENTHUB_OPENCLAW_PENDING_SIGN_IN:-/tmp/agenthub-openclaw-sign-in.json}"
     AUTH_BASELINE_SHA256="$(node -e '
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.argv[1])).digest("hex"));
 ' "$OPENCLAW_AUTH_FILE")"
     AUTH_EXPECT_CREATE=0
-    echo "[entrypoint] OpenClaw login restored from secret into agents/${OPENCLAW_AGENT_ID}/agent."
-    # A restored login already names its provider, so the model can be chosen here. Without this
-    # a returning subscription session came up on openai/gpt-5.5 holding an Anthropic token and
-    # failed on its first turn exactly like a fresh one.
-    apply_default_model || true
+    echo "[entrypoint] OpenClaw login restored from secret; it is handed over at the start of the CLI."
   fi
 
   if [ -n "${AGENTHUB_CALLBACK_URL:-}" ] && [ -n "${AGENTHUB_CALLBACK_TOKEN:-}" ]; then

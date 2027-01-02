@@ -168,10 +168,9 @@ test('OpenClaw subscription login runs inside the agent PTY before the interacti
   assert.match(script, new RegExp(
     'if \\[ ! -f "\\$\\{OPENCLAW_AUTH_FILE:-\\}" \\]; then' +
     '[\\s\\S]*?openclaw models auth add' +
-    '[\\s\\S]*?sync-auth-profiles\\.js" export' +
+    '[\\s\\S]*?sign-in\\.js" export' +
     '[\\s\\S]*?apply_default_model' +
     '[\\s\\S]*?\\nfi'));
-  assert.match(script, /sync-auth-profiles\.js" export/);
   assert.match(script, /^exec openclaw "\$@"$/m);
   const entrypoint = fs.readFileSync(path.join(runtimeDir, 'openclaw', 'entrypoint.sh'), 'utf8');
   assert.match(entrypoint, /export AGENTHUB_OPENCLAW_LOGIN=1/);
@@ -304,8 +303,7 @@ test('OpenClaw entrypoint owns state dir, auth mode, watcher, and stale-auth ord
   assert.match(entrypoint, /agents\/\*\/agent\/auth-profiles\.json/);
   assert.match(entrypoint, /agents\/\*\/agent\/openclaw-agent\.sqlite/);
   assert.match(entrypoint, /\/secrets\/openclaw\/auth-profiles\.json/);
-  assert.match(entrypoint, /sync-auth-profiles\.js" import/);
-  assert.match(entrypoint, /sync-auth-profiles\.js" export/);
+  assert.ok(entrypoint.indexOf('sign-in.js" clean') < entrypoint.indexOf('/secrets/openclaw/auth-profiles.json'));
   assert.match(entrypoint, /auth-watcher\.js/);
   assert.match(entrypoint, /AGENTHUB_OPENCLAW_AUTH_EXPECT_CREATE/);
   assert.match(entrypoint, /AGENTHUB_OPENCLAW_AUTH_BASELINE_SHA256/);
@@ -318,10 +316,6 @@ test('OpenClaw entrypoint owns state dir, auth mode, watcher, and stale-auth ord
     entrypoint.indexOf('rm -f "$OPENCLAW_AUTH_FILE"'));
   assert.ok(entrypoint.indexOf('rm -f "$OPENCLAW_AUTH_FILE"') <
     entrypoint.indexOf('/secrets/openclaw/auth-profiles.json'));
-  assert.ok(entrypoint.indexOf('sync-auth-profiles.js" import') <
-    entrypoint.indexOf('sync-auth-profiles.js" export'));
-  assert.ok(entrypoint.indexOf('sync-auth-profiles.js" export') <
-    entrypoint.indexOf('AUTH_BASELINE_SHA256="$(node -e'));
 });
 
 test('OpenClaw image installs CLI and preserves custom-image injection paths', () => {
@@ -336,17 +330,16 @@ test('OpenClaw image installs CLI and preserves custom-image injection paths', (
   assert.doesNotMatch(dockerfile, /@anthropic-ai|@openai\/codex|COPY claude|COPY codex|COPY cursor/);
 });
 
-// OpenClaw reads credentials from SQLite, so a swapped file must be imported there too — the
-// step the entrypoint and login.sh perform — or the restarted agent keeps the previous login.
-test('OpenClaw installCredential writes the hub file and imports it into the agent SQLite store', () => {
+// OpenClaw reads its sign-in from a database, so a swapped file has to be imported before the restarted CLI runs.
+test('OpenClaw installCredential leaves the new sign-in for the next start, which imports it first', () => {
   const os = require('node:os');
-  const { readStoreFromSqlite } = require('../../openclaw/sync-auth-profiles');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openclaw-install-'));
   const stateDir = path.join(root, '.openclaw');
   const agentDir = path.join(stateDir, 'agents', 'main', 'agent');
   const env = {
     HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: agentDir,
-    OPENCLAW_AUTH_FILE: path.join(stateDir, 'auth-profiles.json'), AGENTHUB_OPENCLAW_AGENT_ID: 'main'
+    OPENCLAW_AUTH_FILE: path.join(stateDir, 'auth-profiles.json'), AGENTHUB_OPENCLAW_AGENT_ID: 'main',
+    AGENTHUB_OPENCLAW_PENDING_SIGN_IN: path.join(root, 'pending.json'), AGENTHUB_MODE: 'interactive'
   };
   const body = Buffer.from(JSON.stringify({
     version: 1, profiles: { 'anthropic:work': { type: 'api_key', provider: 'anthropic', key: 'synthetic-key-swapped' } }
@@ -358,8 +351,15 @@ test('OpenClaw installCredential writes the hub file and imports it into the age
   driver.installCredential(env, body, env.OPENCLAW_AUTH_FILE);
 
   assert.equal(fs.readFileSync(env.OPENCLAW_AUTH_FILE, 'utf8'), body.toString());
-  const store = readStoreFromSqlite(path.join(agentDir, 'openclaw-agent.sqlite'));
-  assert.equal(store.profiles['anthropic:work'].key, 'synthetic-key-swapped');
+  const script = path.join(runtimeDir, 'openclaw', 'sign-in.sh');
+  assert.deepEqual(driver.buildCommand(env, false), { cmd: 'bash', args: [script, 'tui', '--local'] });
+  assert.deepEqual(driver.buildCommand({ ...env, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'go' }, false),
+    { cmd: 'bash', args: [script, 'agent', '--local', '--agent', 'main', '--message', 'go'] });
+  assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [script, 'tui', '--local', '--session', 'agent:main:main'] }), true);
+  assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [script, 'tui', '--local'] }), false);
+  // A restart in the same pod does not pay for it again.
+  fs.rmSync(env.AGENTHUB_OPENCLAW_PENDING_SIGN_IN);
+  assert.deepEqual(driver.buildCommand(env, false), { cmd: 'openclaw', args: ['tui', '--local'] });
 });
 
 // The image applies dependency-pins.json inside the shrinkwrapped OpenClaw package. A direct

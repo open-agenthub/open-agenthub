@@ -6,7 +6,10 @@ const path = require('node:path');
 const usage = require('../common/usage');
 const { escapeRegExp } = require('../common/model-switch');
 const { writeCredentialFile } = require('../common/credential-install');
-const { importToSqlite, validStore } = require('./sync-auth-profiles');
+const { leaveForStart, validStore, waiting } = require('./sign-in');
+
+const LOGIN_SCRIPT = path.join(__dirname, 'login.sh');
+const SIGN_IN_SCRIPT = path.join(__dirname, 'sign-in.sh');
 
 const API_KEY_ENVS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CURSOR_API_KEY'];
 
@@ -24,12 +27,11 @@ function validCredential(buffer) {
   }
 }
 
-// OpenClaw reads its credentials from the agent's SQLite store, not from the JSON the hub
-// manages, so a swapped file has to be imported the same way the entrypoint and login.sh do —
-// otherwise the restarted agent would keep running on the previous login.
+// OpenClaw reads its sign-in from a database of its own, not from the JSON the hub manages, and it must not run while that
+// changes. So the new one waits for the restart, whose command imports it first (sign-in.sh).
 function installCredential(env, body, target, fsImpl = fs) {
   writeCredentialFile(target, body, fsImpl);
-  importToSqlite({ ...env, OPENCLAW_AUTH_FILE: target });
+  leaveForStart(body, env);
 }
 
 function prepare(env) {
@@ -119,8 +121,9 @@ function buildCommand(env, allowResume) {
     if (prompt && !restoredResume) args.push('--message', prompt);
     const notice = restoredResume && !key
       ? { notice: 'There was no saved chat yet. Send a message to begin.' } : {};
+    if (waiting(env)) return { cmd: 'bash', args: [SIGN_IN_SCRIPT, ...args], ...notice };
     if (env.AGENTHUB_OPENCLAW_LOGIN === '1') {
-      return { cmd: 'bash', args: [path.join(__dirname, 'login.sh'), ...args], ...notice };
+      return { cmd: 'bash', args: [LOGIN_SCRIPT, ...args], ...notice };
     }
     return { cmd: 'openclaw', args, ...notice };
   }
@@ -128,20 +131,14 @@ function buildCommand(env, allowResume) {
   const args = ['agent', '--local', '--agent', agentId(env)];
   if (restoredResume && sid) args.push('--session-id', sid);
   args.push('--message', prompt);
+  if (waiting(env)) return { cmd: 'bash', args: [SIGN_IN_SCRIPT, ...args] };
   return { cmd: 'openclaw', args };
 }
 
 function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
   const args = command.args;
-  if (command.cmd === 'bash') {
-    const loginSh = path.join(__dirname, 'login.sh');
-    if (args[0] !== loginSh) return false;
-    const sessionIndex = args.indexOf('--session');
-    return sessionIndex >= 0 && typeof args[sessionIndex + 1] === 'string' &&
-      args[sessionIndex + 1].length > 0;
-  }
-  if (command.cmd !== 'openclaw') return false;
+  if (command.cmd !== 'openclaw' && !(command.cmd === 'bash' && [LOGIN_SCRIPT, SIGN_IN_SCRIPT].includes(args[0]))) return false;
   const sessionIndex = args.indexOf('--session');
   if (sessionIndex >= 0 && typeof args[sessionIndex + 1] === 'string' &&
     args[sessionIndex + 1].length > 0) {

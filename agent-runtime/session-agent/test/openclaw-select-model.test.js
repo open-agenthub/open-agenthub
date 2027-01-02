@@ -119,8 +119,8 @@ test('both auth modes apply a default model, not just ApiKey', () => {
   // The original fix only touched the ApiKey branch, which left a subscription session holding
   // an Anthropic token sitting on openai/gpt-5.5 — the failure that was actually reported.
   assert.match(entrypoint, /source "\$RUNTIME\/openclaw\/apply-default-model\.sh"/);
-  const subscription = entrypoint.slice(entrypoint.indexOf('\nsubscription)'));
-  assert.match(subscription, /apply_default_model/,
+  const restored = fs.readFileSync(path.join(runtime, 'sign-in.sh'), 'utf8');
+  assert.match(restored, /sign-in\.js" import[\s\S]*apply_default_model/,
     'a restored subscription login must still pick a model for its provider');
   assert.match(login, /apply_default_model/,
     'an interactive login must pick a model for the provider it just authenticated');
