@@ -4,6 +4,29 @@ Proposed decision for #832. Design only. No permission changes ship with this re
 The inventory is pinned to [13ad18ff](https://github.com/open-agenthub/open-agenthub/tree/13ad18ff0127701ed9e6917f30d00bfdfa91ddc1).
 Line numbers below refer to that tree.
 
+## What can each person do?
+
+Proposed rights for a signed-in person with just the role shown. Each column
+covers only the sessions shared with that person.
+
+| Action | Viewer | Collaborator | Co-owner | Creator |
+|---|---|---|---|---|
+| Read the conversation and view files | Yes | Yes | Yes | Yes |
+| Type in the terminal, upload files and answer ordinary questions | No | Yes | Yes | Yes |
+| Open a separate shell | No | No | Yes | Yes |
+| See and change attached secrets in settings | No | No | Yes | Yes |
+| See costs for shared work | No | No | Yes | Yes |
+| Approve a command once in the app | No | No | Yes | Yes |
+| Pause work, stop a run or disable future runs | No | No | Yes | Yes |
+| Restart or adjust resources within limits | No | No | Yes | Yes |
+| Invite a Viewer or Collaborator | No | No | Within scope | Yes |
+| Start a new session in this project | No | No | No | Yes |
+| Change the running account, add co-owners, transfer or delete | No | No | No | Yes |
+
+A project role covers all its sessions. A role on one session covers just that
+session. Anyone who can type in a terminal may see values available there.
+The creator's account still pays for the work.
+
 ## What granting access means
 
 The creator delegates management of one session or one project to a named person
@@ -30,11 +53,70 @@ No last-owner election. Account deletion follows the existing administrative
 transfer or deletion process. A copy receives no direct grants. Show inherited
 access before moving or copying into a shared project.
 
-**One question for the product owner.** Should named people and groups both
-require Enterprise? Recommend yes, using the existing sharing entitlement.
-Use the normal seat rules for each distinct human, without a seat per grant,
-project or group. Check entitlement on every use. Allow the creator to revoke
-even after expiry. Require confirmation to reactivate suspended grants.
+## Three decisions for the product owner
+
+1. **Edition.** Should named people and groups both require Enterprise?
+   Recommend yes, using the existing sharing entitlement. Use the normal seat
+   rules for each distinct human, without a seat per grant, project or group.
+   Check entitlement on every use. Allow the creator to revoke even after
+   expiry. Require confirmation to reactivate suspended grants.
+2. **Groups reported only at sign-in.** Is a delay of up to five minutes
+   after a token was issued acceptable? Recommend starting with locally
+   managed groups and provider groups with live checks. Offer the bounded
+   option below only if the owner accepts the delay.
+3. **New sessions.** Should project co-owners be able to create sessions on
+   their own accounts inside someone else's project? Recommend no for the
+   first release. They can start their own session outside the project and
+   share it separately. The project creator can start one inside it.
+
+### When choosing a group
+
+Show the source beside each group name. **Managed in AgentHub** is available
+immediately. Removing a member takes effect when the change is saved.
+For a provider with live membership checks, explain that the provider must
+report the change before AgentHub can act. If groups come only from sign-in
+tokens, keep those names visible but disabled for co-ownership. Explain why.
+
+> Your sign-in provider sends group membership only at sign-in. AgentHub
+> cannot check who has left. Choose a group managed in AgentHub or ask an
+> administrator to enable live membership checks.
+
+A middle option would allow a verified membership claim only until the first
+of token renewal, expiry or five minutes after the token's **issue time**.
+On renewal replace the old membership immediately, even across replicas.
+Require matching identity, a trusted issue time and a current membership
+snapshot on renewal. Replaying a token cannot extend the window. Without a
+fresh token, close connections and suspend background access too. If the
+provider repeats obsolete claims on renewal, this option cannot bound the
+delay and must stay disabled. Show the following before granting.
+
+> Membership is checked when sign-in renews. Someone who leaves may keep
+> access for up to five minutes. If membership cannot be renewed in time,
+> access stops until the person signs in again.
+
+This works with more providers but permits a departed member to reveal a
+secret during that window. It also interrupts long-lived sessions if renewal
+cannot happen silently. Prefer live checks under the stated removal rule.
+
+### Starting work in another person's project
+
+Today **even a project Collaborator using their own account cannot create a
+session in that project**. In `backend/Services/KubernetesSessionService.cs`
+1754 and 2127–2130 creation checks the project against the creating account.
+Duplication does the same at 1876. A
+project share grants access to existing and future sessions, without changing
+the project owner. Moving an existing session checks both owners too
+(`backend/Controllers/SessionOrganizationController.cs` 41–42).
+
+Keep that boundary for co-owners and explain it alongside the project actions.
+
+> You can manage the sessions here. Ask the project creator to start a new
+> one, or start one in your own project with your own account.
+
+Allowing mixed ownership would require separate rules for project secrets,
+signed-in servers, inherited access, deletion, attribution and what happens
+to the new person's session when they leave. Never silently substitute the
+project creator's account.
 
 ## Endpoint decision table
 
@@ -82,9 +164,11 @@ Enforce the same decisions server-side even with a stale client.
 |---|---|---|
 | `backend/Controllers/SessionsController.cs` 71 List · 75 PreviewSchedule · 91 Get | Limited | Return only accessible sessions and scoped fields. Preview timing without account details. |
 | `backend/Controllers/SessionsController.cs` 105 CreateWithFiles · 117 Create · 141 Created · 149 Complete | No | Personal creation and start key. A project grant does not confer the right to create a workload billed to someone else. |
-| `backend/Controllers/SessionsController.cs` 55 ClearContext · 87 ControlHistory · 236 UpdateRuntime · 250 PauseAndResumeRuntime · 315 Resume · 340 Pause | Yes | Operate this task or routine with its existing identity. Record who acted. |
-| `backend/Controllers/SessionsController.cs` 156 Update · 273 ApplyResources · 303 CreateScheduleAgain · 330 Convert | Limited | Edit safe settings and schedule within existing limits. See the change rules below. |
-| `backend/Controllers/SessionsController.cs` 198 SwitchCredential · 214 SwitchGitPats · 224 Duplicate · 404 DownloadState · 411 UploadState · 426 Delete | No | Account, repository identity, copying state and destruction stay with the creator. |
+| `backend/Controllers/SessionsController.cs` 55 ClearContext · 87 ControlHistory · 315 Resume · 340 Pause | Yes | Pause or resume a non-scheduled session. Record who acted. |
+| `backend/Controllers/SessionsController.cs` 236 UpdateRuntime · 250 PauseAndResumeRuntime · 273 ApplyResources | Limited | Restart with the approved runtime and saved resources within the creator’s quota. Keep save checks. |
+| `backend/Controllers/SessionsController.cs` 156 Update · 303 CreateScheduleAgain · 330 Convert | Limited | Edit safe settings and schedule within existing limits. See the change rules below. |
+| `backend/Controllers/SessionsController.cs` 214 SwitchGitPats | No | Selects a personal repository identity and can replace credentials in the running session. |
+| `backend/Controllers/SessionsController.cs` 198 SwitchCredential · 224 Duplicate · 404 DownloadState · 411 UploadState · 426 Delete | No | Account, repository identity, copying state and destruction stay with the creator. |
 | `backend/Controllers/SessionsController.cs` 291 ResyncSecrets | Limited | Refresh only the approved attachment set. |
 | `backend/Controllers/SessionsController.cs` 360 Transcript · 375 Conversation · 440 Messages · 466 SendMessage · 502 PushMessage | Limited | Session history and local queue only. Attribute writes to the caller. No sibling lookup. |
 | `backend/Controllers/SessionsController.cs` 530 PendingPermissions · 540 DecidePermission | Limited | See the pending request and decide once for this session. No persistent rule. |
@@ -244,6 +328,41 @@ hubs against one database, including old owner moves and deletion.
 
 ## What changes can reach the creator's account
 
+### Stopping costs while the creator is away
+
+A co-owner can **pause a session, stop the current run and disable a
+schedule** without waiting for the creator. Deletion is never required.
+Show whether work is still running and when another run could start.
+Stopping a single run leaves the schedule on. Disabling future runs leaves
+an already running job alone. Offer both actions together and report the
+outcome of each, including a job that started during the change. Neither
+action reverses charges already incurred or removes stored data.
+
+These are proposed controls. Today Pause explicitly rejects scheduled
+sessions (`backend/Services/KubernetesSessionService.cs` 2841–2842).
+Persist suspension under the lifecycle lock, suspend the scheduler and
+preserve it through edits, repair and recovery. Confirm the scheduler state
+before reporting success. Re-enabling requires a fresh grant and quota check.
+Test a simultaneous start, a failed suspension and a restart while disabled.
+
+### Restart and identity boundaries
+
+- **Runtime and resources.** Restarting or applying saved CPU and memory
+  settings can recover a stuck session without changing its account. Permit
+  the configured runtime update and restart within the creator's existing
+  limits. Check the creator's aggregate quota, installation limits and
+  available capacity again when applying, even if the actor has higher
+  limits. Never let the caller select an arbitrary image or bypass save
+  confirmation. Show disruption and possible cost changes before applying.
+  Preserve the existing refusal when a safe restart is unavailable
+  (`backend/Controllers/SessionsController.cs` 236–289).
+- **Git credentials.** SwitchGitPats selects from the creator's personal
+  repository tokens and can install them in a live pod
+  (`backend/Services/KubernetesSessionService.cs` 1331–1348). That can change
+  which repositories are reachable and whose identity writes to them.
+  Editing an attached value changes only that binding. It must never select
+  a Git login, expose the personal token list or replace the credential
+  used by the repository integration.
 - **Settings and schedules.** Allow task text, title, model within the assigned
   account, pause, resume, schedule, run controls and resources within existing
   quotas. Converting a mode or rebuilding a schedule requires the same identity,
@@ -298,6 +417,33 @@ grant, scope, attachment, old and new version IDs, time and outcome, never
 values or value hashes. Audit reveals, replacements, detachments, changes of
 access and decisions. Keep audit history available to the creator.
 
+### What follows a session when it moves
+
+A value set for a session belongs to that session. Replacing an inherited
+value creates a session attachment of its own. It still wins by name if
+the creator removes the project binding, moves the session or moves it back.
+An inherited value without a local replacement leaves with its project.
+
+Detaching locally removes any session attachment and records the name as
+excluded for this session. Keep that exclusion across project changes and
+changes to the project's binding, even if a different secret has the same
+name. Only explicit reattachment in the session clears it. Reattaching the
+project binding uses the current project's current value. Never restore an
+old local value silently.
+
+Before a move from P to Q show the creator three lists by name, never value.
+
+| Stays with the session | Comes from Q | Goes with P |
+|---|---|---|
+| Local values, including replacements, and names kept detached | Q bindings without a local value or exclusion | Inherited P bindings with no local replacement |
+
+For the same inherited name with a different source show both the departing
+and incoming binding. Check name and file path conflicts before committing.
+Require confirmation again if either project's bindings or the session
+revision changed. Test P to Q and back, removal at P, replacement, local
+detach and explicit reattachment at Q. Check the effective set in both
+the running session and its next start.
+
 **Trust boundary.** A shell can read files and environment values available
 to its process and use any reachable signed-in tools. Terminal output, saved
 state and an authenticated website can disclose information too. UI filtering
@@ -335,6 +481,21 @@ and ending external sign-ins when removing a trusted operator.
 
 ## Leaving and revocation
 
+Give each continuous membership its own ID for the person, group and
+membership source. Keep that ID on an unchanged refresh. Bind derived shares,
+chat receipts, buttons, streams and pending actions to both the grant ID
+and the issuing member's membership ID. When one member leaves, retire
+only that person's period and its derivatives. Keep the group grant and
+other members' periods intact. A returning member starts with a new ID.
+Old buttons and downstream invitations stay retired even if the group
+grant never changed. Never reassign them to a surviving independent grant.
+Test two members, one leaving and returning, with two replicas. A gap in
+verified membership must end delegated access until it can be verified again.
+
+**Guide wording for the proposed role.** If your sign-in provider never
+reports that someone left and rejoined between checks, AgentHub cannot
+tell that their membership was interrupted.
+
 1. On a committed removal, membership loss, expiry, project move, transfer or
    licence loss, invalidate the grant revision and all derived receipts,
    permissions, delegated shares and streams. Re-evaluate independent grants.
@@ -362,8 +523,8 @@ and ending external sign-ins when removing a trusted operator.
    Token claims may remain unchanged until token renewal. Five minutes is
    **not** an upper bound. For delegated management require a fresh authoritative
    check on grant use and renewable membership for open connections. Deny on
-   failure, never use stale fallback. Withhold provider group grants where
-   only old token claims are available. Background chats must also stop if
+   failure, never use stale fallback. Withhold provider group grants by default
+   where only token claims are available. Background chats must also stop if
    freshness cannot be established. Provider propagation delay remains outside
    the hub's control.
 
@@ -380,7 +541,7 @@ and ending external sign-ins when removing a trusted operator.
 4. Add scoped secret operations and audit with tests for shared sources,
    concurrent detach, old versions, requests and private catalogue separation.
 5. Add terminal, shell, browser and Files, then task and schedule management
-   with creator-only field tests on web, remote and MCP paths.
+   including durable suspension and active run stop, with creator-only field tests on web, remote and MCP paths.
 6. Add approval, decision, chat and fleet paths with two-replica claim and
    revocation tests. Keep unsupported channels denied. Complete the grant
    warning, access review and user guide, obtain independent review on a
