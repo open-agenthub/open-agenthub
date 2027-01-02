@@ -84,13 +84,15 @@ function shownIn({ nodes, layout, textBoxes }, strings) {
   });
   for (const { index, value } of [nodes.inputValue, nodes.textValue])
     index.forEach((node, position) => { if (places.has(node)) add(node, strings[value[position]], around(node)); });
+  // Into the list, not a new one each time: a page can have 200,000 elements with one id.
+  const addTo = (map, key, value) => { if (map.has(key)) map.get(key).push(value); else map.set(key, [value]); };
   const ids = new Map();
   const copies = [];
   nodes.attributes.forEach((attributes, node) => {
     const inList = ['OPTION', 'OPTGROUP'].includes(name(node));
     for (let at = 0; at < attributes.length; at += 2) {
       const [key, value] = [strings[attributes[at]], strings[attributes[at + 1]]];
-      if (key === 'id') ids.set(value, [...ids.get(value) ?? [], node]);
+      if (key === 'id') addTo(ids, value, node);
       if (name(node) === 'use' && /^(xlink:)?href$/.test(key) && value.startsWith('#')) copies.push({ node, id: value.slice(1) });
       if (places.has(node) && ['placeholder', 'alt'].includes(key)) add(node, value, around(node));
       // A closed list has a place, its options have none.
@@ -116,7 +118,7 @@ function shownIn({ nodes, layout, textBoxes }, strings) {
     return text;
   };
   const copiesOf = new Map();
-  for (const { node, id } of copies) copiesOf.set(node, [...copiesOf.get(node) ?? [], id]);
+  for (const { node, id } of copies) addTo(copiesOf, node, id);
   const texts = new Map();
   for (const { node, id } of copies) {
     if (!places.has(node)) continue;
