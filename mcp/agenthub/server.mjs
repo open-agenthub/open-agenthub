@@ -277,8 +277,9 @@ register('agent_send', {
   description: 'Send a message/task to one of your agents. "to" is a session id or a unique title '
     + '(scope the lookup with projectId); an ambiguous title fails with the candidate list. By default '
     + 'the agent reads it via its in-session agent_inbox tool. priority pushes it straight into the '
-    + 'running agent\'s prompt; interrupt also stops its current work first (implies priority). The '
-    + 'result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox).',
+    + 'running agent\'s prompt; interrupt also stops its current work first (implies priority). '
+    + 'Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. '
+    + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox).',
   inputSchema: z.object({
     to: z.string().min(1).max(256),
     message: z.string().min(1).max(4000),
