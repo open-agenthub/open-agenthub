@@ -4,6 +4,7 @@ import { chromium } from 'playwright-core';
 import { BrowserSession } from '../../agent-runtime/browser/session.mjs';
 import { takeCovered } from '../page-picture.mjs';
 import { PageText } from '../page-text.mjs';
+import { readPng } from '../png.mjs';
 import { launchBrowser } from './launch-browser.mjs';
 
 const VALUE = 'synthetic Value 1';
@@ -22,7 +23,7 @@ test('real browser: a picture covers a value the page shows as text', {
   let taken = 0;
   const session = new BrowserSession({
     start: async () => ({ cdpEndpoint: endpoint }),
-    takePicture: (page, take, fullPage) => takeCovered(pageText, page, async () => { taken++; await meanwhile(taken); return take(); }, fullPage)
+    takePicture: (page, take, fullPage) => takeCovered(pageText, page, async type => { taken++; await meanwhile(taken); return take(type); }, fullPage)
   }, chromium);
   cleanup.push(() => session.drop());
   await session.start();
@@ -73,6 +74,12 @@ test('real browser: a picture covers a value the page shows as text', {
   // Smoothed letters have a few pixels of this grey too.
   assert.ok((await grey(without)).all < 50, 'nothing typed yet: nothing is covered');
   assert.equal(taken, 1);
+  // Byte for byte as without this whole matter.
+  for (const format of ['png', 'jpeg']) {
+    const { data, mimeType } = await session.screenshot(format, true);
+    assert.equal(mimeType, `image/${format}`);
+    assert.equal(data, (await page.screenshot({ type: format, fullPage: true })).toString('base64'));
+  }
   pageText.remember(VALUE, 'login', [SITE]);
 
   for (const [name, html, selector] of [
@@ -152,6 +159,13 @@ test('real browser: a picture covers a value the page shows as text', {
     });
   }
 
+  await t.test('a value that a frame does not show hides nothing around it', async () => {
+    await show(`<iframe src="${OTHER}" style="width:400px;height:100px"></iframe><p>${'words '.repeat(300)}</p>`, `<div style="height:200px"></div><p>${VALUE}</p>`);
+    // Smoothed letters have a few pixels of the same grey, so it is compared with the page as it is.
+    const plain = await grey({ data: (await page.screenshot()).toString('base64') });
+    assert.equal((await grey(await session.screenshot())).all, plain.all);
+  });
+
   await t.test('the whole page, scrolled', async () => {
     await show(`<div style="height:1500px"></div><p id="it">${VALUE}</p><div style="height:900px"></div>`);
     await page.evaluate(() => scrollTo(0, 700));
@@ -182,8 +196,8 @@ test('real browser: a picture covers a value the page shows as text', {
 
   await t.test('a page without the value stays as it is', async () => {
     await show('<p>synthetic value 2</p><p>1</p><input value="something">');
-    const expected = (await page.screenshot()).toString('base64');
-    assert.equal((await session.screenshot()).data, expected);
+    const expected = await readPng(await page.screenshot());
+    assert.ok((await readPng(Buffer.from((await session.screenshot()).data, 'base64'))).data.equals(expected.data));
   });
 
   await t.test('a page that changes during the picture', async () => {
@@ -243,31 +257,13 @@ test('real browser: a picture covers a value the page shows as text', {
       const wrong = await seen(different, fullPage);
       const right = await seen(VALUE, fullPage);
       assert.ok(right.grey > 1000 && wrong.grey < 50, 'the two differ in the picture');
-      assert.ok(wrong.records.filter(record => record.startsWith('change')).length >= 2, 'the page does see the sheet');
-      if (!fullPage) t.diagnostic('a page sees: ' + wrong.records.map(record => record.slice(0, 40)).join(' | '));
-      // Before the sheet an observer can still report the one-pixel picture, or not, with and without a value.
-      const from = ({ records }) => records.slice(records.findIndex(record => record.startsWith('event beforetoggle')));
-      assert.deepEqual(from(right), from(wrong));
+      assert.deepEqual([right.records, wrong.records], [[], []], 'nothing is drawn in the page');
     }
     // Refusing must look the same, too.
     const many = text => `${text} `.repeat(300);
-    assert.deepEqual(await seen(many(VALUE), false).catch(async error => {
-      assert.equal(error.message, 'browser_picture_unchecked');
-      await new Promise(resolve => setTimeout(resolve, 400));
-      return page.frames()[1].evaluate(() => globalThis.seen);
-    }), (await seen(many(different), false)).records);
-  });
-
-  await t.test('the document keeps its size under the sheet', async () => {
-    for (const style of ['', 'zoom:1.5', 'zoom:0.7', 'direction:rtl', 'writing-mode:vertical-rl']) {
-      await show(`<style>html{${style}}</style><div style="width:1500px;height:1700px"><p>${VALUE}</p></div>`);
-      const size = () => page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight].join());
-      const before = await size();
-      let during;
-      meanwhile = async () => { during = await size(); };
-      await session.screenshot();
-      assert.equal(during, before, style);
-    }
+    await assert.rejects(seen(many(VALUE), false), { message: 'browser_picture_unchecked' });
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.deepEqual(await page.frames()[1].evaluate(() => globalThis.seen), []);
   });
 
   await t.test('a picture that fails keeps its own error and is not tried again', async () => {
@@ -289,17 +285,24 @@ test('real browser: a picture covers a value the page shows as text', {
     };
     for (const round of ['first', 'after a navigation']) {
       await show(`<p id="it">${VALUE}</p><iframe src="${SITE}/frame"></iframe><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
-      for (let count = 0; count < 30; count++) await session.screenshot();
-      assert.equal(await worlds(page), 2, `${round}: the page and the frame of the same site`);
-      assert.equal(await worlds(page.frames().find(item => item.url().startsWith(OTHER))), 1, `${round}: the frame of another site`);
+      for (let count = 0; count < 30; count++) await session.screenshot('png', count % 2 === 0);
+      assert.equal(await worlds(page), 1, `${round}: for the scrollbar`);
+      assert.equal(await worlds(page.frames().find(item => item.url().startsWith(OTHER))), 0, `${round}: the frame of another site`);
     }
   });
 
   await t.test('two pictures at the same time', async () => {
     await show(`<p id="it">${VALUE}</p>`);
     meanwhile = count => new Promise(resolve => setTimeout(resolve, count * 150));
-    for (const picture of await Promise.all([session.screenshot(), session.screenshot()])) await isCovered(picture, await place('#it'));
+    for (const picture of await Promise.all([session.screenshot('png', true), session.screenshot('png', true)])) await isCovered(picture, await place('#it'));
     assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+  });
+
+  await t.test('a JPEG is a PNG once a value has to be covered', async () => {
+    await show(`<p id="it">${VALUE}</p>`);
+    const picture = await session.screenshot('jpeg');
+    assert.equal(picture.mimeType, 'image/png');
+    await isCovered(picture, await place('#it'));
   });
 
   await t.test('a page that repeats the value without end is refused, and says nothing else', async () => {

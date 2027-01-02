@@ -23,6 +23,7 @@ const ACTION_ERRORS = {
   browser_text_unavailable: 'The page text could not be checked for secrets, so it is not shown. Try again.',
   browser_picture_unchecked: 'The page changed too fast, or shows too much, to cover secrets in the picture, so there is none. '
     + 'Read the text with browser_snapshot, or try again once the page is still.',
+  browser_picture_too_large: 'The picture of the whole page is too large. Take one of the view (fullPage false), or read the text with browser_snapshot.',
   browser_text_not_entered: 'The field did not take the text; nothing was typed. Take a new snapshot.',
   browser_text_unconfirmed: 'It could not be confirmed that the field holds the text. Take a new snapshot or a screenshot, and do not type again before you have looked.'
 };
@@ -188,7 +189,7 @@ register('browser_type', {
   return secret === undefined ? browser.type(ref, value, submit) : browser.typeSecret(ref, secret, submit);
 });
 register('browser_screenshot', {
-  description: 'Capture the active tab as a PNG or JPEG image.',
+  description: 'Capture the active tab as a PNG or JPEG image. After a secret was typed by name it is always a PNG.',
   inputSchema: z.object({
     format: z.enum(['png', 'jpeg']).optional().default('png'),
     fullPage: z.boolean().optional().default(false)

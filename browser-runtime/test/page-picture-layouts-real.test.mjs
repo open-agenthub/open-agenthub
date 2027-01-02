@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from 'playwright-core';
+import { takeCovered } from '../page-picture.mjs';
+import { PageText } from '../page-text.mjs';
+import { launchBrowser } from './launch-browser.mjs';
+
+const VALUE = 'synthetic Value 1';
+const red = (style = '') => `<b style="background:#f00;color:#f00;${style}">${VALUE}</b>`;
+const body = content => `<!doctype html><body style="margin:20px;background:#fff">${content}`;
+const space = height => `<div style="height:${height}px"></div>`;
+const frame = (src, style, width = 400, height = 200) => `<iframe src="${src}" style="border:5px solid;${style}" width=${width} height=${height}></iframe>`;
+const FRAME = 'https://frame.example/';
+const INNER = 'https://inner.example/';
+const scrolledFrame = [body(space(100) + red() + space(500)), () => scrollTo(0, 60)];
+
+// The page, what to do in it, the frame, what to do there, and the frame in the frame.
+const layouts = {
+  plain: [body(red())],
+  scrolled: [body(space(900) + red() + space(900)), () => scrollTo(0, 700)],
+  'scrolled sideways': [body(`<div style="width:2000px;padding-left:900px">${red()}</div>`), () => scrollTo(500, 0)],
+  'a zoomed page': [`<style>html{zoom:1.5}</style>${body(red())}`],
+  'a zoomed part': [body(`<div style="zoom:1.7">${red()}</div>`)],
+  scaled: [body(`<div style="transform:scale(1.3);transform-origin:0 0">${red()}</div>`)],
+  turned: [body(`<div style="transform:rotate(20deg);margin:100px;width:200px">${red()}</div>`)],
+  'a scrolled box': [body(`<div id="box" style="height:200px;overflow:auto">${space(300)}${red()}${space(300)}</div>`), () => document.querySelector('#box').scrollTo(0, 250)],
+  'from right to left': [`<html dir="rtl">${body(red())}`],
+  fixed: [body(red('position:fixed;bottom:10px;left:30px') + space(1500))],
+  'below an element as high as the view': [body(`<div style="height:100vh"></div>${red()}${space(900)}`), () => scrollTo(0, 300)],
+  sticky: [body(`<div style="position:sticky;top:5px">${red()}</div>${space(1500)}`), () => scrollTo(0, 300)],
+  'wider than its element': [body(`<div style="width:40px;white-space:nowrap">${red()}</div>`)],
+  'text wider than its element': [body('<div style="width:40px;white-space:nowrap;color:#f00;font:bold 40px sans-serif">' + VALUE + '</div>')],
+  'lines in a large element': [body(`<div style="transform:scale(1.1);transform-origin:0 0;color:#00f">${'word '.repeat(150)}${red()}${' word'.repeat(700)}</div>`)],
+  'a frame of the same site': [body(frame('/frame', 'margin:30px;padding:9px')), null, ...scrolledFrame],
+  'a frame of another site': [body(space(800) + frame(FRAME, 'margin:30px;padding:9px') + space(900)), () => scrollTo(0, 750), ...scrolledFrame],
+  'a scaled frame': [body(frame(FRAME, 'transform:scale(.7);transform-origin:0 0')), null, body(red())],
+  'a turned frame': [body(frame(FRAME, 'transform:rotate(15deg);margin:80px')), null, body(red())],
+  'a scaled frame of the same site': [body(frame('/frame', 'transform:scale(.7);transform-origin:0 0')), null, body(red())],
+  'a frame in a zoomed part': [body(`<div style="zoom:1.5">${frame(FRAME, '')}</div>`), null, body(red())],
+  'a frame of the same site in a zoomed part': [body(`<div style="zoom:1.5">${frame('/frame', '')}</div>`), null, body(red())],
+  'a frame in a frame': [body(frame(FRAME, 'margin:20px', 500, 350)), null, body(frame(INNER, 'margin:11px')), null, body(red())],
+  'a frame of the same site in a frame': [body(frame(FRAME, 'margin:20px', 500, 350)), null, body(frame(`${FRAME}inner`, 'margin:11px')), null, body(red())],
+  'a frame that is not shown': [body(`<div style="display:none">${frame(FRAME, '')}</div>${red()}`), null, body(red())]
+};
+
+for (const scale of [1, 1.5, 2]) {
+  test(`real browser: no part of a value is left in a picture of any layout, scale ${scale}`, {
+    skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 120_000,
+  }, async t => {
+    const cleanup = [];
+    t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+    const endpoint = await launchBrowser(t, cleanup, undefined, ['--site-per-process', '--window-size=800,600', `--force-device-scale-factor=${scale}`]);
+    const browser = await chromium.connectOverCDP(endpoint);
+    cleanup.push(() => browser.close());
+    const [context] = browser.contexts();
+    let layout;
+    await context.route('https://**/*', route => {
+      const { href } = new URL(route.request().url());
+      route.fulfill({ contentType: 'text/html', body: layout[href.startsWith(INNER) || href.endsWith('/inner') ? 4 : href.startsWith(FRAME) || href.endsWith('/frame') ? 2 : 0] });
+    });
+    const [page] = context.pages();
+    const reader = await context.newPage();
+    await page.bringToFront();
+    const count = picture => reader.evaluate(async data => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + data;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      canvas.drawImage(image, 0, 0);
+      const { data: pixels } = canvas.getImageData(0, 0, image.width, image.height);
+      const result = { red: 0, grey: 0 };
+      for (let at = 0; at < pixels.length; at += 4) {
+        // Also the faint red of a smoothed edge next to a box.
+        if (pixels[at] - pixels[at + 1] > 8 && pixels[at] - pixels[at + 2] > 8) result.red++;
+        if (pixels[at] === 128 && pixels[at + 1] === 128 && pixels[at + 2] === 128) result.grey++;
+      }
+      return result;
+    }, picture.toString('base64'));
+    const pageText = new PageText();
+    pageText.remember(VALUE, 'login', ['https://signin.example']);
+    for (const [name, spec] of Object.entries(layouts)) {
+      layout = spec;
+      await page.goto('https://top.example/');
+      if (layout[1]) await page.evaluate(layout[1]);
+      if (layout[3]) await page.frames()[1].evaluate(layout[3]);
+      for (const fullPage of [false, true]) {
+        const take = () => page.screenshot({ fullPage });
+        const open = await count(await take());
+        const covered = await count(await takeCovered(pageText, page, take, fullPage));
+        assert.ok(open.red > 500 * scale, `${name}: the value is in the picture (${open.red})`);
+        assert.equal(covered.red, 0, `${name}, ${fullPage ? 'whole page' : 'view'}`);
+        // A turned place needs the box around it, and in a large element the whole line is covered.
+        assert.ok(covered.grey < 50_000 * scale * scale, `${name}: only the place is covered (${covered.grey})`);
+      }
+    }
+  });
+}

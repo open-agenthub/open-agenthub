@@ -103,44 +103,48 @@ password. Rejected: masking on the agent's side, which would need the value ther
 A page can repeat what was typed ("You entered ..."). `page-picture.mjs` in the supervisor covers that too (#1027).
 There is one place that takes a picture of a page, `browser_screenshot`, for the view and for the whole page. Nothing
 else keeps pictures: not a download, a failed call or a file that is shown. The person's live view shows the page as it
-is, with the cover for the moment of the picture, as the field had before.
+is.
 
-1. Chromium hands over a layout snapshot of every frame: the text that is laid out, also in closed shadow roots and
-   generated content, and what fields, lists, placeholders and alternative texts show.
-2. The supervisor looks for every value typed or restored in this browser, in every frame, with the comparison used for
+1. The supervisor asks Chromium for a layout snapshot of every frame: the text that is laid out, also in closed shadow
+   roots and generated content, what fields, lists, placeholders and alternative texts show, and where all of it is. For
+   every frame it also asks where the frame is. Then it takes the picture, and asks for the same again.
+2. Only then it looks for every value typed or restored in this browser, in every frame, with the comparison used for
    text. A value on a site it was not typed for is worse, not better. Text split over several elements counts, with or
    without spaces between them.
-3. An isolated part of the page puts a transparent sheet on the top layer, with grey boxes over the elements found. In an
-   element higher than 120 pixels only the lines with the value are covered, because a picture that is one grey area
-   helps nobody. On 25 pages of our guides a covered element of up to 120 pixels is at most 12% of the view, on a
-   desktop and on a phone.
-4. After the picture Chromium is asked again. If a value is there that was not covered, or is somewhere else, there is no
-   picture. The agent gets `browser_picture_unchecked`, which says what to do instead. The same happens with more than
-   200 places in a frame, or when a search takes longer than five seconds. The error and the log name neither a value
-   nor a place.
+3. It paints grey boxes into the finished picture (`png.mjs`). In an element higher than 120 pixels only the lines with
+   the value are covered, because a picture that is one grey area helps nobody. On 25 pages of our guides an element of up
+   to 120 pixels is at most 12% of the view, on a desktop and on a phone.
+4. If a value is in the second snapshot at a place that was not covered, there is no picture. The agent gets
+   `browser_picture_unchecked`, which says what to do instead. The same happens with more than 200 places in a frame, when
+   the search takes longer than five seconds, or when a place cannot be calculated. The error and the log name neither a
+   value nor a place.
 
-A page must not learn whether something was found. It could write down guesses, and a cover would tell it which one is a
-value that was typed on another site. So once a secret was typed, **every** document gets the sheet for every picture,
-with or without boxes. The boxes cannot be reached from the page, and the sheet has the size of the document in both
-cases. Whether there is a picture is decided after all sheets are gone. Only a frame that came, went or navigated, or a
-secret typed meanwhile, leads to another attempt, at most three, never something that was found. A test watches with
-the observers and events a page has and expects the same records with and without the value. The page does see that a
-picture is taken. What remains is the time that drawing the boxes takes, which is not measured.
+A page must not learn whether something was found. So nothing is drawn in the page, and it is asked the same for every
+picture before the search begins. Another attempt is made only if a frame came, went or navigated, or a secret was typed
+meanwhile, never because something was found. The picture is also taken apart and put together again when there is
+nothing to cover or when it is refused, because a page notices on its clock that the machine is busy.
+`tests/PagePictureClockProof` measures that. What it cannot measure: a picture with a value takes the agent slightly
+longer, and so does what the agent does next.
 
-If no secret was typed, nothing is searched and there is no sheet. With one, a page of 20,000 elements took about 0.45
-instead of 0.05 seconds, and one of 10 million letters about 1.7 seconds.
+For a picture of the whole page a style sheet hides the scrollbar. Chromium drops it there anyway, and then text can wrap
+elsewhere than in the snapshots.
 
-Chromium keeps an isolated world as long as the frame, even over a navigation. With a new one for every picture the
-process of a page with one frame grew by 0.44 MB each time. So a picture takes the lowest free world, and 500 pictures of an open page leave its memory as it was
-after the first hundred. Only pictures taken at the same time need more than one.
+If no secret was typed, the picture is the same as ever, byte for byte. With one, every picture is a PNG, because a JPEG
+cannot be changed without loss and without a library. Its size is limited to 5 MB as base64, the lowest limit for one
+picture we know of a model provider. A larger one is halved in width and height, at most twice, and then the agent is
+told to take the view (`browser_picture_too_large`).
+
+Measured: a page of 20,000 elements took about 0.5 instead of 0.05 seconds, one of 10 million letters about 2 seconds.
+The largest pictures (42 million pixels) took up to 0.25 GB for a short time and never held up the live view for longer
+than 0.15 seconds. Twenty megabytes of photos, a whole page at twice the scale, took 17 instead of 9 seconds and became
+1.7 MB. Pictures are painted one after the other, so that the memory is needed only once.
 
 - *Rejected: comparing inside the page.* The page can replace the functions that compare, and a frame of another site
   would learn the value.
-- *Rejected: the overlay of the debugging protocol.* The page could not see it, but it is not in the picture either.
+- *Rejected: covering the places in the page before the picture.* The page would notice it, also by how long it takes.
+- *Rejected: the overlay of the debugging protocol.* The page cannot see it, but it is not in the picture either.
+- *Rejected: painting in an empty page of the browser.* The person would see its window.
 - *Rejected: a picture without the check when it fails.* It looks like a safe one.
-- *Rejected: painting over the finished picture.* Places would have to be converted from every frame, with its
-  scrolling, zoom and transformations. Boxes in the frame itself need none of that, and are measured against the text
-  afterwards.
 
 ## Browser access
 

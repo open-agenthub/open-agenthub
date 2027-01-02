@@ -12,4 +12,5 @@
 !agent-runtime/browser/snapshot.mjs
 !browser-runtime/page-text.mjs
 !browser-runtime/page-picture.mjs
+!browser-runtime/png.mjs
 !browser-runtime/browser-process.mjs

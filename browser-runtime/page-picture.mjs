@@ -1,20 +1,29 @@
 // Covers the values typed by name in a picture of the page (docs/design/browser-secrets.md).
 //
 // The values never go into the page: a page can replace the functions that would compare them there, and a frame of
-// another site would learn a value it was never given. Chromium hands over the text it has laid out, this process
-// compares, and the page's side only hears which characters of which nodes to cover.
+// another site would learn a value it was never given. Chromium hands over the text it has laid out and where it is.
 //
-// A page must not learn either whether something was found: it could write down guesses and watch. So every document
-// gets the same sheet at the same time, and whether there is a picture is decided after all sheets are gone.
-import { setImmediate as breathe } from 'node:timers/promises';
+// A page must not learn either whether something was found, also not from its clock. So nothing is drawn in the page.
+// The boxes are painted into the finished picture, and the search begins only when everything that the page could
+// notice is over, the same for every picture.
+import { setImmediate as breathe, setTimeout as sleep } from 'node:timers/promises';
+import { fillGrey, halve, readPng, writePng } from './png.mjs';
 
 const ATTEMPTS = 3;
 const FRAMES = ['frameattached', 'framedetached', 'framenavigated'];
 const UNCHECKED = 'browser_picture_unchecked';
+const TOO_LARGE = 'browser_picture_too_large';
+// 5 MB as base64, the lowest limit for one picture that we know of a model provider.
+const MAX_BYTES = 5 * 1024 * 1024 / 4 * 3;
+// In pixels of the picture, for smoothed edges and places between two pixels.
+const MARGIN = 2;
 // A page that repeats a value without end is refused instead of searched for minutes.
 const MATCHES = 200;
-// For one search of all frames, so that a page with endless text keeps nobody waiting.
+// For both searches of all frames, so that a page with endless text keeps nobody waiting.
 const SEARCH_MS = 5000;
+// An element up to this height is covered as a whole. In a higher one only the lines: a page that is one grey area
+// helps nobody.
+const LARGE = 120;
 
 const first = (low, high, holds) => {
   while (low < high) {
@@ -48,211 +57,196 @@ export async function stretches(text, contains, reach, until = Infinity) {
 
 // What a document shows, in order: also in closed shadow roots and generated content, and nothing that is hidden.
 // Chromium lists what fields show apart from the text it has laid out.
-function shownIn({ nodes, layout }, strings) {
+function shownIn({ nodes, layout, textBoxes }, strings) {
   const shown = [];
   const places = new Map(layout.nodeIndex.map((node, index) => [node, index]));
+  const lines = new Map();
+  textBoxes.layoutIndex.forEach((index, box) => {
+    if (!lines.has(index)) lines.set(index, []);
+    lines.get(index).push({ bounds: textBoxes.bounds[box], from: textBoxes.start[box], to: textBoxes.start[box] + textBoxes.length[box] });
+  });
   const name = node => strings[nodes.nodeName[node]] ?? '';
-  const add = (node, string, more) => { if (string) shown.push({ at: node, text: string, node: nodes.backendNodeId[node], ...more }); };
-
+  // The closest element that has a place of its own.
+  const around = node => {
+    while (node >= 0 && (nodes.nodeType[node] !== 1 || name(node).startsWith('::') || !places.has(node))) node = nodes.parentIndex[node];
+    return layout.bounds[places.get(node)];
+  };
+  const add = (at, string, element, more) => { if (string) shown.push({ at, text: string, element, ...more }); };
   layout.text.forEach((string, index) => {
-    let node = layout.nodeIndex[index];
-    const text = nodes.nodeType[node] === 3;
-    // A script cannot hold generated content, so its element is covered.
-    while (name(node).startsWith('::')) node = nodes.parentIndex[node];
-    add(node, strings[string], { index, ...text && { value: strings[nodes.nodeValue[node]] } });
+    const node = layout.nodeIndex[index];
+    add(node, strings[string], around(node), { own: layout.bounds[index], lines: lines.get(index) });
   });
   for (const { index, value } of [nodes.inputValue, nodes.textValue])
-    index.forEach((node, position) => { if (places.has(node)) add(node, strings[value[position]]); });
+    index.forEach((node, position) => { if (places.has(node)) add(node, strings[value[position]], around(node)); });
   nodes.attributes.forEach((attributes, node) => {
     if (!places.has(node)) return;
     for (let at = 0; at < attributes.length; at += 2)
-      if (['placeholder', 'alt'].includes(strings[attributes[at]])) add(node, strings[attributes[at + 1]]);
+      if (['placeholder', 'alt'].includes(strings[attributes[at]])) add(node, strings[attributes[at + 1]], around(node));
   });
   nodes.nodeName.forEach((_, node) => {
     if (nodes.nodeType[node] !== 3 || places.has(node)) return;
     let parent = nodes.parentIndex[node];
     if (name(parent) !== 'OPTION') return;
     while (parent >= 0 && name(parent) !== 'SELECT') parent = nodes.parentIndex[parent];
-    if (places.has(parent)) shown.push({ at: node, index: places.get(parent), text: strings[nodes.nodeValue[node]], node: nodes.backendNodeId[parent] });
+    if (places.has(parent)) add(node, strings[nodes.nodeValue[node]], around(parent));
   });
-  return shown.map(item => ({ index: places.get(item.at), ...item })).sort((a, b) => a.at - b.at);
+  return shown.sort((a, b) => a.at - b.at);
 }
 
-// Per document, and a frame of the same process is a document of its own.
-async function search({ documents, strings }, contains, reach, until) {
+const isInside = ([x, y, width, height], [left, top, outerWidth, outerHeight]) =>
+  x >= left - 1 && y >= top - 1 && x + width <= left + outerWidth + 1 && y + height <= top + outerHeight + 1;
+
+// The rectangles [x, y, width, height] to cover for the letters [from, to) of one piece of text.
+function rectangles({ element, own, lines }, from, to, large) {
+  const inLines = (lines ?? []).filter(line => line.from < to && line.to > from).map(({ bounds }) => bounds);
+  const text = inLines.length ? inLines : own ? [own] : [];
+  if (!element || (element[3] > large && text.length)) return text;
+  // Text can be wider than its element.
+  return [element, ...text.filter(rectangle => !isInside(rectangle, element))];
+}
+
+// Positions in a document [x, y] to positions in the view of the frame around it, both in pixels of the screen. The frame
+// can be scaled or turned there: `quad` has its four corners.
+const into = (quad, [width, height]) => ([x, y]) => [0, 1].map(axis =>
+  quad[axis] + (quad[2 + axis] - quad[axis]) * x / width + (quad[6 + axis] - quad[axis]) * y / height);
+
+const bounding = points => [Math.min, Math.max].flatMap(most => [0, 1].map(axis => most(...points.map(point => point[axis]))));
+const corners = ([x, y, width, height]) => [[x, y], [x + width, y], [x, y + height], [x + width, y + height]];
+
+// One process of the page: its main frame and the frames that live with it.
+class Part {
+  constructor(session) { this.session = session; }
+
+  async open() {
+    await this.session.send('DOM.enable');
+    const { frameTree } = await this.session.send('Page.getFrameTree');
+    this.main = frameTree.frame.id;
+  }
+
+  // Of all documents. A frame of the same process is a document of its own.
+  async documents() {
+    const { documents, strings } = await this.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
+    return documents.map(document => ({ part: this, frameId: strings[document.frameId], document, strings }));
+  }
+
+  /** The corners of a frame's content in the view of this process. Undefined if the frame is not shown, null if it is not
+   * a frame of this process. */
+  async quad(frameId) {
+    const owner = await this.session.send('DOM.getFrameOwner', { frameId }).catch(() => null);
+    if (!owner) return null;
+    try {
+      const { model } = await this.session.send('DOM.getBoxModel', { backendNodeId: owner.backendNodeId });
+      return model.content;
+    } catch (error) {
+      if (/Could not compute box model/.test(error.message)) return undefined;
+      throw error;
+    }
+  }
+}
+
+// All that is asked from the page: its texts, and where its frames are. For every frame, whatever is in it.
+async function look(parts) {
+  const documents = (await Promise.all(parts.map(part => part.documents()))).flat();
+  await Promise.all(documents.filter(({ frameId }) => frameId !== parts[0].main).map(async item => {
+    for (const part of parts) {
+      item.quad = await part.quad(item.frameId);
+      if (item.quad !== null) { item.around = part.main; return; }
+    }
+  }));
+  const { layoutViewport, cssLayoutViewport, cssVisualViewport } = await parts[0].session.send('Page.getLayoutMetrics');
+  return { documents, main: parts[0].main, ratio: layoutViewport.clientWidth / cssLayoutViewport.clientWidth, pinched: cssVisualViewport.scale !== 1 };
+}
+
+// Positions of a document in the picture, or undefined if its frame is not shown. `clip` is what the frame leaves visible.
+function placer({ documents, main, ratio }, item, fullPage) {
+  const steps = [];
+  let clip;
+  for (;;) {
+    const { document } = item;
+    const scroll = [document.scrollOffsetX ?? 0, document.scrollOffsetY ?? 0];
+    if (item.frameId === main) {
+      if (!fullPage) steps.push(([x, y]) => [x - scroll[0], y - scroll[1]]);
+      break;
+    }
+    steps.push(([x, y]) => [x - scroll[0], y - scroll[1]]);
+    if (item.quad === undefined) return undefined;
+    const view = document.layout.nodeIndex.findIndex(node => document.nodes.nodeType[node] === 9);
+    const size = document.layout.bounds[view]?.slice(2);
+    if (!item.quad || !size) throw new Error(UNCHECKED);
+    if (!size[0] || !size[1]) return undefined;
+    const quad = item.quad.map(value => value * ratio);
+    steps.push(into(quad, size));
+    clip ??= { steps: steps.length, quad };
+    // The quad is in the view of the process around the frame, so its main frame is not scrolled once more.
+    if (item.around === main) {
+      const { document: top } = documents.find(({ frameId }) => frameId === main);
+      if (fullPage) steps.push(([x, y]) => [x + (top.scrollOffsetX ?? 0), y + (top.scrollOffsetY ?? 0)]);
+      break;
+    }
+    const around = documents.find(({ frameId }) => frameId === item.around);
+    item = { ...around, document: { ...around.document, scrollOffsetX: 0, scrollOffsetY: 0 } };
+  }
+  const through = (points, from) => points.map(point => steps.slice(from).reduce((at, step) => step(at), point));
+  const edge = clip && bounding(through([0, 2, 4, 6].map(at => clip.quad.slice(at, at + 2)), clip.steps));
+  return rectangle => {
+    const box = bounding(through(corners(rectangle), 0));
+    return edge ? [Math.max(box[0], edge[0]), Math.max(box[1], edge[1]), Math.min(box[2], edge[2]), Math.min(box[3], edge[3])] : box;
+  };
+}
+
+/** The boxes [left, top, right, bottom] in the picture that cover all values. */
+async function boxes(seen, pageText, until, fullPage) {
   const result = [];
-  for (const document of documents) {
+  for (const item of seen.documents) {
+    const shown = shownIn(item.document, item.strings);
     let length = 0;
-    const shown = shownIn(document, strings).map(item => ({ ...item, start: (length += item.text.length) - item.text.length }));
-    const covered = [];
-    const { layout, textBoxes } = document;
-    const lines = index => textBoxes.layoutIndex.flatMap((at, box) => at === index
-      ? [textBoxes.bounds[box], textBoxes.start[box]] : []);
-    for (const [from, to] of await stretches(shown.map(({ text }) => text).join(''), contains, reach, until)) {
-      for (const { start, text, node, value, index } of shown) {
-        if (start >= to || start + text.length <= from) continue;
-        const where = JSON.stringify([layout.bounds[index], lines(index)]);
-        // Chromium's text differs from the document's where spaces collapse or letters are transformed. Offsets count
-        // in the latter: look again there, or cover the whole node.
-        if (text === value) covered.push({ node, where, from: Math.max(0, from - start), to: Math.min(text.length, to - start) });
-        else {
-          const again = value && from >= start && to <= start + text.length ? await stretches(value, contains, reach, until) : [];
-          covered.push(...again.length ? again.map(([from, to]) => ({ node, where, from, to })) : [{ node, where }]);
+    for (const piece of shown) { piece.start = length; length += piece.text.length; }
+    const found = await stretches(shown.map(({ text }) => text).join(''), pageText.contains, pageText.reach, until);
+    const place = found.length && placer(seen, item, fullPage);
+    if (!place) continue;
+    for (const [from, to] of found) {
+      for (const piece of shown) {
+        if (piece.start >= to || piece.start + piece.text.length <= from) continue;
+        for (const rectangle of rectangles(piece, from - piece.start, to - piece.start, LARGE * seen.ratio)) {
+          const box = place(rectangle);
+          if (box[0] < box[2] && box[1] < box[3]) result.push(box);
         }
       }
     }
-    if (covered.length) result.push({ frameId: strings[document.frameId], covered });
   }
   return result;
 }
 
-// The functions below run in an isolated world of a frame. `globalThis` there is not the page's.
-
-// Where the places are in the view now. Runs in every document, because measuring makes Chromium lay out a page earlier,
-// and what observers report can depend on that.
-function measureInPage(spots, ...nodes) {
-  document.documentElement?.getBoundingClientRect();
-  // The value of a field, and a short element as a whole. In a large one only the lines: a page that is one grey
-  // area helps nobody.
-  const LARGE = 120;
-  globalThis.rects = spots.flatMap(({ from, to }, index) => {
-    const node = nodes[index];
-    if (!node?.isConnected) return [];
-    const element = node.nodeType === 1 ? node : node.parentElement ?? node.getRootNode().host;
-    if (element === node || element.getBoundingClientRect().height <= LARGE) return [...element.getClientRects()];
-    const range = document.createRange();
-    range.setStart(node, from ?? 0);
-    range.setEnd(node, to ?? node.length);
-    return [...range.getClientRects()];
-  }).filter(({ width, height }) => width && height);
-}
-
-// Everything is measured, because a page can zoom or transform its root.
-function coverInPage() {
-  const create = styles => {
-    const element = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
-    for (const [name, value] of Object.entries({ all: 'initial', display: 'block', position: 'absolute', 'pointer-events': 'none', ...styles }))
-      element.style.setProperty(name, value, 'important');
-    return element;
-  };
-  // On the top layer, above the page's own dialogs.
-  const host = create({ left: '0', top: '0', width: '0', height: '0' });
-  host.popover = 'manual';
-  // As large as the document, and it clips: the host's scroll size and what lies under it are the same with and without boxes.
-  const sheet = create({ left: '0', top: '0', width: '100px', height: '100px', overflow: 'clip' });
-  host.attachShadow({ mode: 'closed' }).append(sheet);
-  const root = document.scrollingElement ?? document.documentElement;
-  const size = { width: root.scrollWidth, height: root.scrollHeight };
-  const { direction, writingMode } = getComputedStyle(document.documentElement);
-  const leftwards = direction === 'rtl' || writingMode === 'vertical-rl';
-  const before = leftwards ? size.width - root.clientWidth : 0;
-  document.documentElement.append(host);
-  globalThis.cover = host;
-  host.showPopover();
-  const origin = sheet.getBoundingClientRect();
-  const scale = { x: origin.width / 100, y: origin.height / 100 };
-  const place = (element, { left, top, width, height }) => {
-    for (const [name, value] of Object.entries({ left, top, width, height })) element.style.setProperty(name, value + 'px', 'important');
-  };
-  place(sheet, { left: -before, top: 0, ...size });
-  const range = sheet.getBoundingClientRect();
-  return (globalThis.rects ?? []).every(rect => {
-    // Outside the document nothing can be scrolled to or pictured.
-    if (rect.right <= range.left || rect.bottom <= range.top || rect.left >= range.right || rect.top >= range.bottom) return true;
-    const box = create({ background: '#808080' });
-    place(box, {
-      left: (rect.left - origin.left) / scale.x + before, top: (rect.top - origin.top) / scale.y,
-      width: rect.width / scale.x, height: rect.height / scale.y
-    });
-    sheet.append(box);
-    const drawn = box.getBoundingClientRect();
-    return ['left', 'top', 'right', 'bottom'].every(side => Math.abs(drawn[side] - rect[side]) < 1);
-  });
-}
-
-function uncoverInPage() {
-  const host = globalThis.cover;
-  const intact = !!host?.isConnected && host.matches(':popover-open');
-  host?.remove();
-  if (globalThis.style) document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter(sheet => sheet !== globalThis.style);
-  // The world stays and the next picture uses it.
-  globalThis.cover = globalThis.style = globalThis.rects = undefined;
-  return intact;
-}
+const isCovered = (box, all) => all.some(other => box[0] >= other[0] - 1 && box[1] >= other[1] - 1 && box[2] <= other[2] + 1 && box[3] <= other[3] + 1);
 
 // Chromium drops the scrollbar for a picture beyond the view. The page is wider then and its text can wrap elsewhere, so
-// it goes before anything is measured.
+// it goes before anything is looked at. In an isolated world: `globalThis` there is not the page's. A list, because two
+// pictures can be taken at the same time.
 function hideScrollbarInPage() {
-  globalThis.style = new CSSStyleSheet();
-  globalThis.style.replaceSync('html { scrollbar-width: none !important }');
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, globalThis.style];
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('html { scrollbar-width: none !important }');
+  (globalThis.sheets ??= []).push(sheet);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
 }
 
-// One process of the page: its main frame and the frames that live with it.
-class Part {
-  worlds = new Map();
-
-  constructor(session, world) { Object.assign(this, { session, world }); }
-
-  async capture() {
-    this.snapshot = await this.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
-  }
-
-  async open() {
-    const { frameTree } = await this.session.send('Page.getFrameTree');
-    const add = async ({ frame, childFrames = [] }) => {
-      const { executionContextId } = await this.session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: this.world });
-      this.main ??= frame.id;
-      this.worlds.set(frame.id, executionContextId);
-      for (const child of childFrames) await add(child);
-    };
-    await add(frameTree);
-  }
-
-  async call(frameId, functionToRun, args = []) {
-    const { result, exceptionDetails } = await this.session.send('Runtime.callFunctionOn', {
-      functionDeclaration: functionToRun.toString(), executionContextId: this.worlds.get(frameId), returnByValue: true, arguments: args
-    });
-    if (exceptionDetails) throw new Error(UNCHECKED);
-    return result.value;
-  }
-
-  /** Runs in all documents, and returns whether it worked where something was found. Another document, such as an SVG
-   * file, may be unable to have a sheet. */
-  async each(functionToRun) {
-    const worked = await Promise.all([...this.worlds.keys()].map(async frameId =>
-      await this.call(frameId, functionToRun).catch(() => false) || !this.found?.some(item => item.frameId === frameId)));
-    return worked.every(Boolean);
-  }
-
-  async find(pageText, until) {
-    this.found = await search(this.snapshot, pageText.contains, pageText.reach, until);
-  }
-
-  async measure() {
-    for (const frameId of this.worlds.keys()) {
-      const covered = this.found?.find(item => item.frameId === frameId)?.covered ?? [];
-      const nodes = [];
-      for (const { node } of covered) {
-        const { object } = await this.session.send('DOM.resolveNode', { backendNodeId: node, executionContextId: this.worlds.get(frameId) });
-        nodes.push({ objectId: object.objectId });
-      }
-      await this.call(frameId, measureInPage, [{ value: covered.map(({ from, to }) => ({ from, to })) }, ...nodes]);
-    }
-  }
-
-  // Each place with its text and position, as Chromium gave them.
-  places() {
-    return this.found.flatMap(({ frameId, covered }) => covered.map(place => JSON.stringify([frameId, place])));
-  }
+function showScrollbarInPage() {
+  const sheet = globalThis.sheets?.pop();
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter(item => item !== sheet);
 }
 
-async function partsOf(page, world) {
+async function runInMain({ session, main }, functionToRun) {
+  // The same name gives the same world, also to another connection. Chromium keeps each as long as the frame.
+  const { executionContextId } = await session.send('Page.createIsolatedWorld', { frameId: main, worldName: 'agenthub-picture' });
+  const { exceptionDetails } = await session.send('Runtime.callFunctionOn', { functionDeclaration: functionToRun.toString(), executionContextId });
+  if (exceptionDetails) throw new Error(UNCHECKED);
+}
+
+async function partsOf(page) {
   const context = page.context();
-  const parts = [new Part(await context.newCDPSession(page), world)];
+  const parts = [new Part(await context.newCDPSession(page))];
   try {
     for (const frame of page.frames().slice(1)) {
-      try { parts.push(new Part(await context.newCDPSession(frame), world)); }
+      try { parts.push(new Part(await context.newCDPSession(frame))); }
       catch (error) {
         // The snapshot of the frame around it has it. Any other reason would leave a frame unseen.
         if (!/does not have a separate CDP session/.test(error.message)) throw error;
@@ -267,20 +261,8 @@ async function partsOf(page, world) {
 
 const close = parts => Promise.all(parts.map(({ session }) => session.detach().catch(() => undefined)));
 
-// Chromium keeps an isolated world as long as the frame, even over a navigation, about 0.2 MB each. It gives the same one for
-// the same name, also to another connection: reuse the free ones. Only pictures at the same time get different ones, so that none
-// removes the sheet of another. Not a queue per page: each client has a page object of its own for the same page.
-const worlds = new Set();
-
-function takeWorld() {
-  let number = 1;
-  while (worlds.has(number)) number++;
-  worlds.add(number);
-  return number;
-}
-
-/** Takes the picture with every value covered, or refuses. The page can change meanwhile, so it is searched
- * again afterwards, and a picture counts only if everything found then was covered. */
+/** Takes the picture with every value covered, or refuses. The page can change meanwhile, so it is looked at before and
+ * after, and a picture counts only if everything found afterwards was in the same place before. */
 export async function takeCovered(pageText, page, take, fullPage = false) {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const revision = pageText.revision;
@@ -290,54 +272,79 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
       if (revision === pageText.revision) return picture;
       continue;
     }
-    const world = takeWorld();
     let parts = [];
     let picture;
     let failure;
-    let refused = false;
+    let before;
+    let after;
+    let hidden = false;
     // Another document in a frame, or a frame that moves to another process, is not in `parts`. This and a new value are
     // the only reasons to try again: trying again because something was found would tell the page so.
     let moved = false;
     const move = () => { moved = true; };
     for (const event of FRAMES) page.on(event, move);
-    // Until all sheets are gone, whatever goes wrong with the search only makes a note.
-    const search = step => step().catch(() => { refused = true; });
-    const all = async step => { if ((await Promise.all(parts.map(step))).includes(false)) refused = true; };
     try {
-      parts = await partsOf(page, `agenthub-picture-${world}`);
-      await all(part => part.open());
-      if (fullPage) await parts[0].call(parts[0].main, hideScrollbarInPage);
-      await all(part => part.capture());
-      let until = performance.now() + SEARCH_MS;
-      for (const part of parts) await search(() => part.find(pageText, until));
-      for (const part of parts) await search(() => part.measure());
-      await all(part => part.each(coverInPage));
-      picture = await take().catch(error => { failure = error; });
-      await all(part => part.capture());
-      await all(part => part.each(uncoverInPage));
-      // The page cannot notice any of this.
-      until = performance.now() + SEARCH_MS;
-      for (const part of refused ? [] : parts) {
-        const before = new Set(part.places());
-        await part.find(pageText, until);
-        refused ||= !part.places().every(place => before.has(place));
+      parts = await partsOf(page);
+      await Promise.all(parts.map(part => part.open()));
+      if (fullPage) {
+        hidden = true;
+        await runInMain(parts[0], hideScrollbarInPage);
       }
+      before = await look(parts);
+      // Only PNG can be painted into without loss and without a library.
+      picture = await take('png').catch(error => { failure = error; });
+      after = await look(parts);
     } catch {
       // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason, and its event can
       // come after the error.
-      refused = true;
-      await new Promise(resolve => setTimeout(resolve, 100));
+      after = undefined;
+      await sleep(100);
     } finally {
       for (const event of FRAMES) page.off(event, move);
-      for (const part of parts) await part.each(uncoverInPage);
+      if (hidden) await runInMain(parts[0], showScrollbarInPage).catch(() => undefined);
       await close(parts);
-      worlds.delete(world);
     }
     // No picture at all, such as after 20 seconds: trying again would only triple the wait.
     if (failure) throw failure;
     if (moved || revision !== pageText.revision) continue;
-    if (refused) break;
-    return picture;
+    if (!after) break;
+    try { return await next(() => paint(picture, before, after, pageText, fullPage)); }
+    catch (error) {
+      if (error.message === TOO_LARGE) throw new Error(TOO_LARGE);
+      break;
+    }
   }
   throw new Error(UNCHECKED);
+}
+
+// One after the other, because a picture of a long page takes a lot of memory.
+let last = Promise.resolve();
+const next = work => {
+  const result = last.then(work);
+  last = result.catch(() => undefined);
+  return result;
+};
+
+// From here on nothing touches the page. But a page can notice on its clock that the machine is busy, so the picture is
+// taken apart and put together again also when there is nothing to cover, and when it will be refused.
+async function paint(picture, before, after, pageText, fullPage) {
+  const until = performance.now() + SEARCH_MS;
+  const covered = await places(before, after, pageText, until, fullPage).catch(() => undefined);
+  const image = await readPng(picture);
+  for (const [left, top, right, bottom] of covered ?? []) fillGrey(image, [left - MARGIN, top - MARGIN, right + MARGIN, bottom + MARGIN]);
+  let file = await writePng(image);
+  // PNG is large for photos. Half the size can still be read, and a model makes a large picture smaller anyway.
+  for (let step = 0; file.length > MAX_BYTES; step++) {
+    if (step === 2) throw new Error(covered ? TOO_LARGE : UNCHECKED);
+    file = await writePng(await halve(await readPng(file)));
+  }
+  if (!covered) throw new Error(UNCHECKED);
+  return file;
+}
+
+async function places(before, after, pageText, until, fullPage) {
+  const covered = await boxes(before, pageText, until, fullPage);
+  const again = await boxes(after, pageText, until, fullPage);
+  if (!again.every(box => isCovered(box, covered)) || (covered.length && (before.pinched || after.pinched))) throw new Error(UNCHECKED);
+  return covered;
 }
