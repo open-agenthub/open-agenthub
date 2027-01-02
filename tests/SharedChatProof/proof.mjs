@@ -126,8 +126,11 @@ async function start(hub, port) {
   }
   return hubs
 }
-async function call(hub, user, method, route, body, claims = {}) {
-  const res = await fetch(hub.api + route, { method, headers: { authorization: 'Bearer ' + token(user, { email: at(user), email_verified: true, ...claims }), 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
+// dave's provider says nothing about the address, erin's reports it as not confirmed. From the first sign-in: a released
+// hub may store it already, and a token without the claim keeps what an earlier one said.
+const claims = { dave: { email_verified: undefined }, erin: { email_verified: false } }
+async function call(hub, user, method, route, body) {
+  const res = await fetch(hub.api + route, { method, headers: { authorization: 'Bearer ' + token(user, { email: at(user), email_verified: true, ...claims[user] }), 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
   const text = await res.text(); let value = null; try { value = JSON.parse(text) } catch { }
   return { status: res.status, json: value }
 }
@@ -161,9 +164,8 @@ let mark = calls.length
 const a = await start(dll, 8493)
 await quiet()
 same('the update itself sends nothing', copies(mark).length, 0)
-// The addresses are known as confirmed with the next request; dave's provider says nothing, erin has it reported as not confirmed.
-for (const name of ['alice', 'bob', 'carol', 'vera']) await call(a, name, 'GET', '/api/projects')
-await call(a, 'dave', 'GET', '/api/projects', undefined, { email_verified: undefined }); await call(a, 'erin', 'GET', '/api/projects', undefined, { email_verified: false })
+// A hub from before 1.49 does not store whether an address is confirmed; the next request does.
+for (const name of ['alice', 'bob', 'carol', 'vera', 'dave', 'erin']) await call(a, name, 'GET', '/api/projects')
 for (const [name, want] of [['bob', [['telegram', 'unlinked'], ['slack', null]]], ['carol', [['telegram', null], ['slack', null]]], ['dave', [['telegram', 'unlinked'], ['slack', 'unconfirmed']]], ['erin', [['telegram', 'unlinked'], ['slack', 'unconfirmed']]]])
   same(`where ${name} gets messages`, (await call(a, name, 'GET', '/api/sessions/shared/chats')).json.map(c => [c.chat, c.problem ?? null]), want)
 
