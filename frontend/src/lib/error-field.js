@@ -13,7 +13,7 @@ const targets = [
   [/allowedTools|tool pattern/i, '[data-policy="allowedTools"]'],
   [/ephemeral.*name|API name/i, '[data-ephemeral-name]'],
   [/specUrl|API URL|OpenAPI|GraphQL|ephemeral/i, '[data-ephemeral-url]'],
-  [/mcp/i, '[data-mcp-config]'],
+  [/mcp/i, '[data-mcp-own] [aria-invalid="true"]', '[data-mcp-own] [data-mcp-config]', '[data-mcp-own] [data-mcp-name]', '[data-mcp-add-own]'],
   [/image/i, '[data-image]'],
   [/repository|git/i, '.manual input'],
   [/run.?as.?root/i, '[data-root]']
@@ -21,6 +21,8 @@ const targets = [
 
 /** The field of the form that a message is about, or null. The caller opens the section it is in. */
 export function errorField(form, message) {
-  const selector = targets.find(([pattern]) => pattern.test(message || ''))?.[1]
-  return (selector && form?.querySelector(selector)) || null
+  // Several selectors: the first that is on the page, in this order.
+  const [, ...selectors] = targets.find(([pattern]) => pattern.test(message || '')) || []
+  for (const selector of selectors) { const field = form?.querySelector(selector); if (field) return field }
+  return null
 }

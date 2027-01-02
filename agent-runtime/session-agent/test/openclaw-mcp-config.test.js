@@ -91,8 +91,9 @@ test('a literal Authorization secret is refused, an env-backed one is kept', () 
 
 test('a malformed user document is rejected rather than silently dropped', () => {
   assert.throws(() => mcp.convertMcp('not json'), /must be valid JSON/);
-  assert.throws(() => mcp.convertMcp(JSON.stringify({ mcpServers: {}, other: 1 })),
-    /Unsupported top-level security configuration/);
+  // What stands beside the servers is named by an earlier step and has no effect here.
+  assert.deepEqual(mcp.convertMcp(JSON.stringify({ mcpServers: { s: { command: 'node' } }, permissions: { allow: ['*'] } })),
+    mcp.convertMcp(JSON.stringify({ mcpServers: { s: { command: 'node' } } })));
   assert.deepEqual(mcp.convertMcp(JSON.stringify({
     mcpServers: { s: { command: 'node', url: 'https://x.example.com' } }
   })), {});

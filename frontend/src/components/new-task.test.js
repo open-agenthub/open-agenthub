@@ -418,7 +418,8 @@ describe('New task page (#783)', () => {
   })
   it('labels every text field of the details', async () => {
     const wrapper = await page()
-    for (const hook of ['data-new-title', 'data-description', 'data-mcp-config', 'data-ephemeral-url'])
+    await wrapper.get('[data-mcp-add-own]').trigger('click')
+    for (const hook of ['data-new-title', 'data-description', 'data-mcp-paste', 'data-mcp-url', 'data-ephemeral-url'])
       expect(wrapper.find(`label[for="${wrapper.get(`[${hook}]`).attributes('id')}"]`).exists(), hook).toBe(true)
     wrapper.unmount()
   })
@@ -427,7 +428,7 @@ describe('New task page (#783)', () => {
     const wrapper = await page()
     const inside = (part, hook) => expect(wrapper.get(part).find(hook).exists(), `${hook} in ${part}`).toBe(true)
     inside('.task-card', '[data-system-prompt]')
-    inside('[data-mcp-section]', '[data-mcp-config]')
+    inside('[data-mcp-section]', '[data-mcp-add-own]')
     inside('[data-mcp-section]', '[data-mcp-option]')
     inside('[data-developer]', '[data-new-secrets]')
     for (const hook of ['[data-image]', '[data-resource="cpu"]', '[data-root]']) inside('[data-new-more]', hook)
@@ -451,7 +452,7 @@ describe('New task page (#783)', () => {
     const open = () => [wrapper.get('[data-new-more]').element.open, wrapper.get('[data-advanced]').attributes('aria-expanded') === 'true', wrapper.get('[data-system-prompt-section]').element.open]
     for (const [message, hook, state] of [
       ['Invalid memory limit quantity.', '[data-resource="memoryLimit"]', [true, false, false]],
-      ['MCP config is refused.', '[data-mcp-config]', [true, false, false]],
+      ['MCP config is refused.', '[data-mcp-add-own]', [true, false, false]],
       ['The system prompt is too long.', '[data-system-prompt]', [true, false, true]]
     ]) {
       mocks.api.createSession.mockRejectedValueOnce(Object.assign(new Error(message), { status: 400 }))

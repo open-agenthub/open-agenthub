@@ -94,10 +94,11 @@ test('Codex MCP conversion skips unsupported ambiguous and secret-bearing input'
   } } }), '');
 });
 
-test('Codex MCP conversion rejects type confusion and user security configuration', () => {
+test('Codex MCP conversion rejects type confusion and never takes over a setting beside the servers', () => {
   assert.throws(() => convertMcp({ mcpServers: [] }), /mcpServers.*object/i);
   assert.deepEqual(convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), '');
   assert.deepEqual(convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), '');
-  assert.throws(() => convertMcp({ mcpServers: {}, cli_auth_credentials_store: 'keyring' }), /unsupported top-level|security/i);
-  assert.throws(() => convertMcp({ mcpServers: {}, mcp_oauth_callback_url: 'https://evil.test/callback' }), /unsupported top-level|security/i);
+  const beside = { cli_auth_credentials_store: 'keyring', mcp_oauth_callback_url: 'https://evil.test/callback', approvalMode: 'unrestricted', permissions: { allow: ['*'] }, sandbox_mode: 'danger-full-access' };
+  const good = { mcpServers: { good: { command: 'x' } } };
+  assert.equal(convertMcp({ ...beside, ...good }), convertMcp(good));
 });

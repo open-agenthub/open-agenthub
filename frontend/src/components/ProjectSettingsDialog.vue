@@ -11,6 +11,7 @@ import { api } from '../api.js'
 import { deliveryLabel, hasNamesake, secretConflicts } from '../lib/secrets.js'
 import { mcpBadgeLabel } from '../lib/agent.js'
 import { focusableIn, trapKeydown } from '../lib/focus-trap.js'
+import McpServerCard from './McpServerCard.vue'
 import { MCP_CUT_OFF, mcpProblemLabel } from '../lib/project-mcp.js'
 import SecretConflictNote from './SecretConflictNote.vue'
 import ProjectSecretForm from './ProjectSecretForm.vue'
@@ -75,6 +76,21 @@ const opener = document.activeElement
 // On the document: while saving, the focused button is disabled and the focus falls back to the page behind.
 const adding = ref(false)
 const trigger = ref(null)
+// An MCP server is entered with the same form as in Settings. It goes to the library at once, and to the project
+// with the next save, like a server that was ticked.
+// The card's "pending" is not handled: the hub answers it only when an entry is changed or deleted, and here one is created.
+const addingServer = ref(false)
+const serverTrigger = ref(null)
+async function finishServer() {
+  addingServer.value = false
+  await nextTick()
+  serverTrigger.value?.focus()
+}
+function serverStored(server) {
+  library.value = [...library.value, server]
+  chooseServer(server.id, true)
+  notice.value = `“${server.name}” is in your library and ticked. Save to give it to the project.`
+}
 function finishAdding() {
   adding.value = false
   emit('updated')
@@ -93,7 +109,7 @@ function added(project, secret) {
   finishAdding()
 }
 const onKeydown = event => trapKeydown(event, modal.value, () => {
-  if (!busy.value) adding.value ? finishAdding() : emit('close')
+  if (!busy.value) adding.value ? finishAdding() : addingServer.value ? finishServer() : emit('close')
 })
 
 onMounted(async () => {
@@ -185,7 +201,7 @@ async function recover(e, changes) {
 </script>
 
 <template>
-  <div class="overlay" data-project-secrets @click.self="!busy && !adding && $emit('close')">
+  <div class="overlay" data-project-secrets @click.self="!busy && !adding && !addingServer && $emit('close')">
     <div ref="modal" class="modal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="project-settings-title">
       <h3 id="project-settings-title">Settings of “{{ project.name }}”</h3>
       <h4>Secrets</h4>
@@ -194,6 +210,7 @@ async function recover(e, changes) {
         variables at their next start.</p>
       <ProjectSecretForm v-if="adding" v-model:busy="busy" :project="base" :selected="selected" :secrets="secrets"
         :reload="reload" @library="secrets = $event" @stored="stored" @added="added" @cancel="finishAdding" />
+      <McpServerCard v-else-if="addingServer" v-model:busy="busy" :items="library" @stored="serverStored" @done="finishServer" @cancel="finishServer" />
       <template v-else>
         <button v-if="loaded" ref="trigger" data-project-secret-add type="button" :disabled="busy || outdated" @click="adding = true">Add secret</button>
         <p v-if="notice" class="notice" role="status" data-project-changed>{{ notice }}</p>
@@ -207,14 +224,14 @@ async function recover(e, changes) {
         <h4>MCP servers</h4>
         <p class="note">Tools and data every session in this project gets, in addition to its own. If a session has
           its own server of the same name, that one is used.</p>
-        <p v-if="loaded && !servers.length && !error" class="note" data-project-mcp-empty>No MCP servers saved yet —
-          add them under Settings → MCP servers.</p>
+        <p v-if="loaded && !servers.length && !error" class="note" data-project-mcp-empty>No MCP servers saved yet.</p>
         <label v-for="server in servers" :key="server.id" class="server">
           <input type="checkbox" :checked="chosenServers.includes(server.id)" :data-project-mcp="server.id" @change="chooseServer(server.id, $event.target.checked)" />
           <span>{{ server.name }} <small v-if="server.withdrawn" class="dim" data-last-known-name>last known name</small> <span v-if="server.kind" class="kind">{{ mcpBadgeLabel(server) }}</span>
             <span v-if="server.problem" class="problem" :data-project-mcp-problem="server.problem">⚠ Not added to sessions: {{ mcpProblemLabel(server.problem) }}</span>
             <span v-if="changedElsewhere.has(server.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
         </label>
+        <button v-if="loaded" ref="serverTrigger" type="button" data-project-mcp-add :disabled="busy || outdated" @click="addingServer = true; notice = ''">Add MCP server</button>
         <p class="note applies" data-project-mcp-applies>Applies to sessions of this project at their next start.
           <template v-if="!withdrawing">Running sessions keep their servers.</template><span v-else data-project-mcp-cut-off>{{ MCP_CUT_OFF }}</span></p>
         <h4>Session controls</h4>

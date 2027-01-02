@@ -60,10 +60,11 @@ test('Cursor MCP conversion skips unsupported ambiguous and secret-bearing input
   assert.deepEqual(convertMcp({ mcpServers: { 'bad name!': { command: 'x' } } }), convertMcp({ mcpServers: {} }));
 });
 
-test('Cursor MCP conversion rejects type confusion and user security configuration', () => {
+test('Cursor MCP conversion rejects type confusion and never takes over a setting beside the servers', () => {
   assert.throws(() => convertMcp({ mcpServers: [] }), /mcpServers.*object/i);
   assert.deepEqual(convertMcp({ mcpServers: { bad: { command: ['not-a-string'] } } }), convertMcp({ mcpServers: {} }));
   assert.deepEqual(convertMcp({ mcpServers: { bad: { command: 'x', args: 'not-an-array' } } }), convertMcp({ mcpServers: {} }));
-  assert.throws(() => convertMcp({ mcpServers: {}, approvalMode: 'unrestricted' }),
-    /unsupported top-level|security/i);
+  const beside = { cli_auth_credentials_store: 'keyring', mcp_oauth_callback_url: 'https://evil.test/callback', approvalMode: 'unrestricted', permissions: { allow: ['*'] }, sandbox_mode: 'danger-full-access' };
+  const good = { mcpServers: { good: { command: 'x' } } };
+  assert.equal(convertMcp({ ...beside, ...good }), convertMcp(good));
 });

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
-const mocks = vi.hoisted(() => ({ api: { listSecrets: vi.fn(), mcpServers: vi.fn(), updateProject: vi.fn(), deleteProject: vi.fn(), keepProject: vi.fn(), listProjects: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ api: { listSecrets: vi.fn(), mcpServers: vi.fn(), updateProject: vi.fn(), createMcpServer: vi.fn(), deleteProject: vi.fn(), keepProject: vi.fn(), listProjects: vi.fn() } }))
 vi.mock('../api.js', () => ({ api: mocks.api }))
 
 import McpSection from './McpSection.vue'
@@ -41,6 +41,34 @@ describe('the MCP servers of a project', () => {
     await wrapper.get('[data-project-mcp="m1"]').setValue(false)
     expect(wrapper.get('[data-project-mcp-cut-off]').text())
       .toBe('Running sessions keep it until they restart. To cut off access at once, change the credential at the provider.')
+  })
+
+  it('puts a new server into the library and ticks it, and gives it to the project only on save (#1001)', async () => {
+    const created = { id: 'm3', name: 'issues', kind: 'raw' }
+    mocks.api.createMcpServer.mockResolvedValue(created)
+    const wrapper = mount(ProjectSettingsDialog, { props: { project }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.get('[data-project-mcp="m2"]').setValue(true)
+    await wrapper.get('[data-project-mcp-add]').trigger('click')
+    await wrapper.get('[data-mcp-name]').setValue('issues')
+    await wrapper.get('[data-mcp-url]').setValue('https://issues.example.com/mcp')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(wrapper.find('[data-mcp-form]').exists()).toBe(false)
+    expect(wrapper.emitted('close')).toBeUndefined()
+    await wrapper.get('[data-project-mcp-add]').trigger('click')
+    await wrapper.get('[data-mcp-name]').setValue('issues')
+    await wrapper.get('[data-mcp-url]').setValue('https://issues.example.com/mcp')
+    await wrapper.get('[data-mcp-form]').trigger('submit')
+    await flushPromises()
+    expect(document.activeElement).toBe(wrapper.get('[data-project-mcp-add]').element)
+    expect(wrapper.get('[data-project-mcp="m3"]').element.checked).toBe(true)
+    expect(wrapper.get('[data-project-mcp="m2"]').element.checked).toBe(true)
+    expect(wrapper.get('[data-project-changed]').text()).toContain('Save to give it to the project')
+    expect(mocks.api.updateProject).not.toHaveBeenCalled()
+    await wrapper.get('[data-project-secrets-save]').trigger('click')
+    expect(mocks.api.updateProject).toHaveBeenCalledWith('p1', { mcpServerIds: ['m1', 'gone', 'm2', 'm3'], mcpVersion: 'm-1' })
+    wrapper.unmount()
   })
 
   it('sends only what was changed, and nothing when that is nothing', async () => {

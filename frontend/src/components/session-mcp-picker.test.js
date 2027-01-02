@@ -80,7 +80,7 @@ describe('saved MCP server picker', () => {
     await flushPromises()
     await wrapper.get('[data-advanced]').trigger('click')
     expect(wrapper.find('[data-mcp-picker]').exists()).toBe(false)
-    expect(wrapper.find('textarea[placeholder*="mcpServers"]').exists()).toBe(true)
+    expect(wrapper.find('[data-mcp-add-own]').exists()).toBe(true)
   })
 
   it('prefills checked boxes from the session and sends updated ids on edit', async () => {
