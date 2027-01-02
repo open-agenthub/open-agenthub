@@ -26,7 +26,7 @@ test('OpenClaw driver exposes the provider state contract', () => {
     localImagePaths: true,
     mcpImages: true
   });
-  assert.deepEqual(driver.stateExcludes, [
+  assert.deepEqual(driver.stateExcludes.filter(entry => !entry.includes('/codex-home/')), [
     '.openclaw/agents/main/agent/auth-profiles.json',
     '.openclaw/agents/main/agent/openclaw-agent.sqlite',
     '.openclaw/agents/main/agent/openclaw-agent.sqlite-wal',
@@ -39,6 +39,22 @@ test('OpenClaw driver exposes the provider state contract', () => {
     '.openclaw/openclaw.json.bak*'
   ]);
   assert.equal(typeof driver.prepare, 'function');
+});
+
+test('files that OpenClaw writes again at its start are not saved, and removed if an older save has them', t => {
+  const home = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'openclaw-list-')), state = path.join(home, '.openclaw');
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const again = ['auth.json', '.credentials.json', '.auth.json.12.tmp', 'config.toml', 'logs_2.sqlite', 'logs_2.sqlite-wal', 'log/a.log', '.tmp/a', 'shell_snapshots/a.sh'], kept = ['sessions/2027/rollout-a.jsonl', 'state_5.sqlite', 'sessions/auth.json.txt'];
+  const places = ['agents/main', 'agents/second', '.agenthub-left-out/agents/main'].map(place => path.join(state, place, 'agent/codex-home'));
+  for (const place of places) for (const name of [...again, ...kept]) { fs.mkdirSync(path.dirname(path.join(place, name)), { recursive: true }); fs.writeFileSync(path.join(place, name), again.includes(name) ? 'WRITTEN-AGAIN' : 'thread'); }
+  const { execFileSync } = require('node:child_process'), file = path.join(home, 'state.tgz');
+  execFileSync('/bin/sh', ['-c', require('../../common/state-archive').archiveScript(driver), 'sh', file], { cwd: home });
+  assert.ok(!require('node:zlib').gunzipSync(fs.readFileSync(file)).includes('WRITTEN-AGAIN'));
+  const saved = execFileSync('tar', ['tzf', file], { encoding: 'utf8' });
+  for (const place of places) for (const name of kept) assert.ok(saved.includes(path.relative(home, path.join(place, name)) + '\n'), name);
+  const scrub = /^rm -f "\$OPENCLAW_AUTH_FILE"(?:.*\\\n)+.*$/m.exec(fs.readFileSync(path.join(runtimeDir, 'openclaw/entrypoint.sh'), 'utf8'))[0];
+  execFileSync('bash', ['-euc', scrub], { env: { PATH: process.env.PATH, OPENCLAW_STATE_DIR: state, OPENCLAW_AUTH_FILE: path.join(state, 'auth-profiles.json') } });
+  for (const place of places) { for (const name of ['auth.json', '.credentials.json']) assert.ok(!fs.existsSync(path.join(place, name))); for (const name of kept) assert.ok(fs.existsSync(path.join(place, name))); }
 });
 
 test('OpenClaw interactive starts local TUI without resume flags', () => {
