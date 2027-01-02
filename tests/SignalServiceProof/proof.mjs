@@ -14,7 +14,8 @@ if (!service || !PROOF_DB || !PSQL) { console.error('usage: PROOF_DB=… PSQL="p
 const BOT = '+15550000000', ALICE = '+15550000001'
 const wait = ms => new Promise(ok => setTimeout(ok, ms))
 const listen = (server, port) => new Promise(ok => server.listen(port, '127.0.0.1', ok))
-const sql = text => execFileSync('sh', ['-c', `${PSQL} -qAt -v ON_ERROR_STOP=1`], { input: text, encoding: 'utf8' }).trim()
+const [psql, ...options] = PSQL.split(' ')
+const sql = text => execFileSync(psql, [...options, '-qAt', '-v', 'ON_ERROR_STOP=1'], { input: text, encoding: 'utf8' }).trim()
 let failed = 0
 const same = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ' instead of ' + JSON.stringify(want)}`) }
 async function until(what, test, ms = 15000) { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) if (await test()) return; throw new Error('not seen: ' + what) }
@@ -44,9 +45,9 @@ const run = (name, command, args, env) => { const out = log(name + '.log'); cons
 run('service', service, [`-signal-cli-config=${home}`, `-attachment-tmp-dir=${home}/`, `-avatar-tmp-dir=${home}/`], { MODE: 'json-rpc', PORT: '9602', GIN_MODE: 'release', BUILD_VERSION: 'proof' })
 await until('the service', () => fetch('http://127.0.0.1:9602/v1/about').then(r => r.ok, () => false))
 const answer = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], message: 'shape' }) })
-console.log(`the service answers ${answer.status} ${await answer.text()}`)
+same('the service answers with a string', [answer.status, typeof (await answer.json()).timestamp], [201, 'string'])
 const empty = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], remote_delete_timestamp: 1 }) })
-console.log(`a delete through /v2/send: ${empty.status}, and signal-cli is asked to ${requests.at(-1).method} ${JSON.stringify(requests.at(-1).params.message)}`)
+same('a delete through /v2/send would send a message without text', [empty.status, requests.at(-1).method, requests.at(-1).params.message], [201, 'send', ''])
 
 await listen(http.createServer((req, res) => {
   const parts = new URL(req.url, 'http://x').pathname.split('/').filter(Boolean), named = parts.length > (parts[0] === 'api' ? 5 : 6) - 1
@@ -84,12 +85,10 @@ await agent('POST', 'notify', { event: 'question', message: 'Which size?' }); aw
 same('two questions of the agent', kinds(sent(mark)), ['header', 'Which colour?', 'Which size?'])
 
 for (const [emoji, decision] of [['👍', 'allow'], ['👎', 'deny']]) {
-  mark = requests.length
   const { id } = await agent('POST', 'permission', { tool: 'Bash', input: 'ls' }); await quiet()
   receive({ reaction: { emoji, targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: requests.at(-1).timestamp, isRemove: false } }); await quiet()
   same(`${emoji} on a permission prompt`, (await agent('GET', `permission/${id}`))?.decision, decision)
 }
-mark = requests.length
 const { id } = await agent('POST', 'permission', { tool: 'Bash', input: 'pwd' }); await quiet()
 receive({ message: 'always', quote: { id: requests.at(-1).timestamp, author: BOT, authorNumber: BOT, text: '' } }); await quiet()
 same('"always" as a quote', (await agent('GET', `permission/${id}`))?.decision, 'allowAlways')
@@ -105,7 +104,6 @@ await agent('POST', 'notify', { event: 'question', message: 'Anything else?' });
 same('no message without text', requests.slice(mark).map(r => [r.method, Boolean(r.params.message)]).filter(([m, text]) => m === 'send' && !text), [])
 // 0.94 answers 404 here. From 0.95 signal-cli is asked to delete.
 same('the service was asked to delete it', fs.readFileSync(file('service.log'), 'utf8').split('\n').filter(l => l.includes('DELETE') && l.includes(`/v1/remote-delete/${BOT}`)).length, 1)
-console.log('signal-cli was asked to', requests.slice(mark).map(r => r.method).join(', '))
 const hubLog = fs.readFileSync(file('hub.log'), 'utf8')
 same('no phone number in the log of the hub', [BOT, ALICE].filter(n => hubLog.includes(n.slice(1))), [])
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)
