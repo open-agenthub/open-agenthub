@@ -366,6 +366,9 @@ public partial class SharedTelegramTests
         Assert.Equal("failed", (await read.ReadAsync("one", ["s"], Ct))["s"]);
         foreach (var other in new[] { "owner", "two", "reader" })
             Assert.Empty(await read.ReadAsync(other, ["s"], Ct));
+        await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web", Ct);
+        await a.Drain();
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
         signal.Failure = null;
         await a.Relay.CompleteAsync((await db.Sessions.GetByIdAsync("s"))!, "Finished", Ct);
         await a.Drain();
@@ -386,11 +389,56 @@ public partial class SharedTelegramTests
         Assert.Equal("failed-question", (await read.ReadAsync("one", ["s"], Ct))["s"]);
         await db.Sessions.SetQuestionPendingAsync("s", false, Ct);
         Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+        await db.Sessions.AskAsync("s", Guid.NewGuid(), Ct);
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalHintsCanBeSkippedWhileTheTableIsBusy()
+    {
+        var (db, _) = await SetupSignal();
+        await using var database = db;
+        await using var conn = await PostgresDataSources.Shared(db.Configuration).OpenConnectionAsync(Ct);
+        await using var tx = await conn.BeginTransactionAsync(Ct);
+        await using var cmd = new Npgsql.NpgsqlCommand("LOCK TABLE signal_notices IN ACCESS EXCLUSIVE MODE", conn, tx);
+        await cmd.ExecuteNonQueryAsync(Ct);
+        Assert.Empty(await Notices(db).ReadAsync("one", ["s"], Ct).WaitAsync(TimeSpan.FromSeconds(4)));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalLateSendAfterAnswerWritesNoNotice()
+    {
+        var (db, _) = await SetupSignal();
+        await using var database = db;
+        var read = Notices(db);
+        var first = Guid.NewGuid();
+        await db.Sessions.AskAsync("s", first, Ct);
+        await db.Sessions.SetQuestionPendingAsync("s", false, Ct);
+        await read.RecordAsync("s", "owner", "one", NumberOne, DateTime.UtcNow, default, first);
+        await db.Sessions.AskAsync("s", Guid.NewGuid(), Ct);
+        await read.RecordAsync("s", "owner", "one", NumberOne, DateTime.UtcNow, default, first);
+        await using var cmd = PostgresDataSources.Shared(db.Configuration).CreateCommand("SELECT count(*) FROM signal_notices");
+        Assert.Equal(0L, await cmd.ExecuteScalarAsync(Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalFallbackDoesNotClearAPartialFailure()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        signal.Failure = "UNREGISTERED_FAILURE";
+        signal.FailPart = 2;
+        await With(db, signal).AskQuestion(string.Concat(Enumerable.Repeat("a long answer first\n", 500)) + "Which one?");
+        var parts = signal.To(NumberOne);
+        Assert.Equal(3, parts.Count);
+        Assert.EndsWith(ChatFormatting.PartMissing, parts.Last().Text);
+        Assert.Equal("failed-question", (await Notices(db).ReadAsync("one", ["s"], Ct))["s"]);
     }
 
     private sealed class SignalService : HttpMessageHandler
     {
         private readonly ConcurrentQueue<(string To, string Text, string Id)> _sent = new();
+        public int? FailPart { get; set; }
         public string? Failure { get; set; }
         private long _clock = 1752900000000;
         public List<(string To, string Text, string Id)> Sent => _sent.ToList();
@@ -401,7 +449,7 @@ public partial class SharedTelegramTests
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var id = Interlocked.Increment(ref _clock).ToString();
             _sent.Enqueue((body.RootElement.GetProperty("recipients")[0].GetString()!, body.RootElement.GetProperty("message").GetString()!, id));
-            if (Failure is not null && body.RootElement.GetProperty("recipients")[0].GetString() == NumberOne)
+            if (Failure is not null && (FailPart is null || To(NumberOne).Count == FailPart) && body.RootElement.GetProperty("recipients")[0].GetString() == NumberOne)
                 return new(HttpStatusCode.Created) { Content = new StringContent(JsonSerializer.Serialize(new[] {
                     new { timestamp = id, errors = new { recipients = new[] { new { number = NumberOne, reason = Failure } } } }
                 })) };

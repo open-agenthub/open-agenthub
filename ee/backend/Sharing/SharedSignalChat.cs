@@ -4,7 +4,6 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
-using AgentHub.Api.Chat;
 using AgentHub.Api.Chat.Signal;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -40,8 +39,8 @@ public sealed class SharedSignalChat(SignalOptions options, SignalClient signal,
         if (!await current()) return null;
         var started = DateTime.UtcNow;
         var result = await signal.DeliverAsync(target.Chat, text, ct, current);
-        if (notices is not null && text != ChatFormatting.PartMissing)
-            await notices.RecordAsync(target.Session, target.Owner, target.Recipient, target.Chat, started, result, target.Question);
+        if (notices is not null && !target.Fallback)
+            await notices.RecordAsync(target.Session, target.Owner, target.Recipient, target.Chat, started, result, target.QuestionId, target.DecisionId);
         return result.Timestamp;
     }
 

@@ -591,7 +591,13 @@ could deliver twice. Rate limits need time, and an identity or registration prob
 A failed message does not disable a connection. Sending the warning through the same chat could loop.
 
 The session shows the latest Signal outcome to its recipient only, including a Collaborator receiving
-copies. A question warning ends when the pending flag clears. A later successful notification replaces
-the warning and the page stops showing it after one hour in any case. Keep one row per recipient and
+copies. A question warning belongs to the exact pending question. A fallback after a missing part is
+not another delivery. Use the send start time to order outcomes, assuming clocks on the hub replicas
+are in sync. Reading the database clock before each send would add a round trip to every part.
+
+A later successful notification replaces
+the warning and the page stops showing it after one hour in any case. A decision warning ends with
+that decision. If the optional lookup takes over 400 ms, return the session list without hints.
+Keep one row per recipient and
 session so that a different hub can serve the page. Store neither the address nor message content.
 Deleting the account or session removes the row. Other channels and other recipients keep their receipts.

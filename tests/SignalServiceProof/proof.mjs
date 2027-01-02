@@ -207,6 +207,10 @@ outcomes.push('NETWORK_FAILURE', 'SUCCESS')
 mark = requests.length
 await agent('POST', 'notify', { event: 'question', message: 'Which day?' }); await quiet()
 same('one retry succeeds and clears the notice', [requests.length - mark, await notice()], [2, null])
+outcomes.push('SUCCESS', 'UNREGISTERED_FAILURE', 'SUCCESS')
+mark = requests.length
+await agent('POST', 'notify', { event: 'question', message: 'A line of text.\n'.repeat(600) + 'Which one?' }); await quiet()
+same('the fallback keeps the warning for the missing part', [requests.length - mark, requests.at(-1).params.message.includes('may be missing'), await notice()], [3, true, 'failed-question'])
 const hubLog = fs.readFileSync(file('hub.log'), 'utf8')
 same('no phone number in the log of the hub', [BOT, ALICE, BOB, CAROL, VERA, GINA, PETE, PAULA].filter(n => hubLog.includes(n.slice(1))), [])
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)

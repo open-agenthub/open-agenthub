@@ -46,16 +46,20 @@ public sealed class SignalNotifier : IAccountChat
         catch (Exception ex) when (!ct.IsCancellationRequested) { _log.LogWarning(ex, "Signal lookup failed for session {Id}", s.Id); return false; }
     }
 
-    public async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
+    internal bool Enabled => _opts.CanRun;
+
+    public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) =>
+        NotifyAsync(s, eventType, message, ct, null);
+
+    internal async Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct, string? decision, Guid? question = null)
     {
         if (!_opts.CanRun) return;
-        var question = eventType == "question";
         async Task<string?> SendAsync(string number, string text, CancellationToken token)
         {
             var started = DateTime.UtcNow;
             var result = await _signal.DeliverAsync(number, text, token, () => IsTargetCurrentAsync(s.Owner, number, token));
             if (_notices is not null)
-                await _notices.RecordAsync(s.Id, s.Owner, s.Owner, number, started, result, question);
+                await _notices.RecordAsync(s.Id, s.Owner, s.Owner, number, started, result, question, decision);
             return result.Timestamp;
         }
         // Signal has no buttons and no decision relay: a decision request is posted like a
@@ -119,9 +123,9 @@ public sealed class SignalNotifier : IAccountChat
             if (!await ChatFormatting.SendPartsAsync(messages,
                 async token => await _bindings.GetAsync("signal", s.Id, token) is { } current && await IsTargetCurrentAsync(s.Owner, current.ChatId, token)
                     && current.ChatId == binding.ChatId,
-                async (i, text, token) =>
+                async (i, text, fallback, token) =>
                 {
-                    if (text == ChatFormatting.PartMissing)
+                    if (fallback)
                         return await _signal.SendAsync(binding.ChatId, text, token) is not null;
                     if (await SendAsync(binding.ChatId, text, token) is not { } ts) return false;
                     // A question that never arrived must not take over plain replies.

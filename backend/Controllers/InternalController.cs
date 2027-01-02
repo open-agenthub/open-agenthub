@@ -107,7 +107,7 @@ public sealed class InternalController : AgentResponseController
 
     private SharedChatRelay? SharedQuestions => _notifiers.OfType<SharedChatRelay>().FirstOrDefault();
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null, Guid? signalQuestion = null)
     {
         var question = ordinary is { } id ? new SharedChatRelay.Prompt(id, dialog) : null;
         // Now, not at the delivery: a prompt that comes in between is not answered by this.
@@ -121,6 +121,8 @@ public sealed class InternalController : AgentResponseController
                 await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync, prompts);
                 await SharedQuestions!.AskAsync(rec, message, question);
             }
+            else if (signalQuestion is not null && notifier is AgentHub.Api.Chat.Signal.SignalNotifier signal)
+                await signal.NotifyAsync(rec, ev, message, token, null, signalQuestion);
             else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
             else await notifier.NotifyAsync(rec, ev, message, token);
         }
@@ -370,16 +372,19 @@ public sealed class InternalController : AgentResponseController
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
         // session in agents_list, the sidebar and the Workspace until the next prompt (#343).
-        Guid? ordinary = null;
+        Guid? ordinary = null, signalQuestion = null;
         if (body.Idle != true)
         {
             if (rec.Agent != AgentKind.Cursor && (body.Event ?? "question") == "question" && SharedQuestions?.Enabled == true)
                 ordinary = Guid.NewGuid();
+            // The owner can get questions on Signal even when there are no shared copies.
+            if ((body.Event ?? "question") == "question" && _notifiers.OfType<AgentHub.Api.Chat.Signal.SignalNotifier>().Any(n => n.Enabled))
+                signalQuestion = ordinary ?? Guid.NewGuid();
             if (rec.Mode == SessionMode.Scheduled && _runs is not null)
             {
-                if (!await _runs.AskAsync(id, _run, ct, ordinary)) return NoContent();
+                if (!await _runs.AskAsync(id, _run, ct, ordinary ?? signalQuestion)) return NoContent();
             }
-            else if (ordinary is { } key) await _store.AskAsync(id, key, ct);
+            else if ((ordinary ?? signalQuestion) is { } key) await _store.AskAsync(id, key, ct);
             else await _store.SetQuestionPendingAsync(id, true, ct);
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
@@ -390,7 +395,7 @@ public sealed class InternalController : AgentResponseController
         if (!string.IsNullOrWhiteSpace(body.Earlier))
             message = ChatFormatting.WithEarlier(await _svc.MaskSessionSecretsAsync(id, body.Earlier, ct), message);
         await NotifyAllAsync(rec, body.Event ?? "question", message, ct, skipChat: completion,
-                ordinary: ordinary, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
+                ordinary: ordinary, signalQuestion: signalQuestion, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
                     body.QuestionNumber is > 0 && Request.Headers["X-Agent-Launch"].ToString() is { Length: > 0 and <= 128 } launch
                     ? new(launch, body.QuestionNumber.Value) : null);
         // Cursor reports a turn end without the idle flag. Let the owner's hook finish
