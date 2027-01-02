@@ -35,6 +35,7 @@ let disposed = false
 let inputRegistered = false
 let connectionGeneration = 0
 let fitFrame = 0
+let lastWorkspace = true
 let lastSentCols = 0
 let lastSentRows = 0
 let cancelSubmission
@@ -230,10 +231,26 @@ function showPasteNotice(text) {
 
 function resize(force = false) {
   if (!term) return
-  if (!force && term.cols === lastSentCols && term.rows === lastSentRows) return
+  if (props.kind === 'agent' && (!props.active || document.hidden)) {
+    if (lastWorkspace) return
+    lastWorkspace = true
+    // Older runtimes ignore a visibility-only frame. Give them a fallback
+    // size only when leaving a small grid, never on a fresh Workspace.
+    send(lastSentCols < 80 || lastSentRows < 24
+      ? { type: 'resize', cols: 80, rows: 24, workspace: true }
+      : { type: 'terminal-hidden' })
+    return
+  }
+  if (!force && !lastWorkspace && term.cols === lastSentCols && term.rows === lastSentRows) return
+  lastWorkspace = false
   lastSentCols = term.cols
   lastSentRows = term.rows
   send({ type: 'resize', cols: term.cols, rows: term.rows })
+}
+
+function visibilityChanged() {
+  if (props.active && !document.hidden) scheduleFit()
+  else if (props.kind === 'agent') resize()
 }
 
 function fitNow() {
@@ -246,8 +263,8 @@ function fitNow() {
   const rows = Math.max(1, dims.rows)
   if (cols !== term.cols || rows !== term.rows) {
     term.resize(cols, rows)
-    resize()
   }
+  resize()
 }
 
 function scheduleFit() {
@@ -480,6 +497,7 @@ function reconnectForCurrentSession() {
 }
 
 onMounted(() => {
+  document.addEventListener('visibilitychange', visibilityChanged)
   term = new Terminal({ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, cursorBlink: canSend.value, disableStdin: !canSend.value, theme: terminalTheme(), minimumContrastRatio: TERMINAL_MIN_CONTRAST })
   fit = new FitAddon()
   term.loadAddon(fit)
@@ -517,13 +535,12 @@ watch(() => props.readonly, () => {
   if (term) term.options.disableStdin = !canSend.value
   enableInput()
 })
-watch(() => props.active, visible => {
-  if (visible && term) scheduleFit()
-})
+watch(() => props.active, visibilityChanged)
 
 // A theme switch repaints the open terminal in place; the scrollback stays.
 watch(activeTheme, () => { if (term) term.options.theme = terminalTheme() })
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', visibilityChanged)
   disposed = true
   stopResumeWatch?.()
   clearTimeout(menuTimer)

@@ -467,7 +467,7 @@ const sendBusy = ref(false)
 const sendNote = ref('')
 const showSendMessage = computed(() => showMessages.value && isLive.value)
 const unattended = computed(() => isUnattended(props.session))
-const canStopRun = computed(() => unattended.value && props.session.phase === 'Running' && !props.session.stoppedBy &&
+const canStopRun = computed(() => unattended.value && !isChat.value && props.session.phase === 'Running' && !props.session.stoppedBy &&
   !props.session.waitingForFiles && !props.sharedToken && capabilities.value.canWrite)
 const canPush = computed(() => canPushMessage(props.session))
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
@@ -1153,8 +1153,10 @@ function interruptWorkspaceAgent() {
             data-send-message-text :disabled="sendBusy" @keydown.ctrl.enter.prevent="sendMessage"></textarea>
           <p v-if="unattended" class="send-note" data-send-message-unattended>
             {{ canPush ? 'This run works without a person.' : 'This run works without a person. It sees the message only if it checks its messages.' }}
-            <!-- A routine's run cannot be paused, and deleting it would delete the routine. -->
-            <template v-if="canPause(session)">To stop it, pause or delete the session.</template>
+            <!-- Only what this person can do here: the button is not there in every view, a routine's run cannot be
+                 paused, and deleting it would delete the routine. -->
+            <template v-if="canStopRun">Check the chat for how to stop the run.</template>
+            <template v-else-if="canPause(session) && !session.stoppedBy">To stop it, pause or delete the session.</template>
           </p>
           <div v-if="canPush" class="send-flags">
             <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — request delivery during the current turn</label>
