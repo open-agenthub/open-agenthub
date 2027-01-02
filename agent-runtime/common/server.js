@@ -849,7 +849,7 @@ function createCommonServer(options = {}) {
   let loginWrapper = false;
   function filePromptDelivered() {
     if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
-    // All terminal drivers hand over the prompt in argv. A pipe must finish its write first.
+    // Terminal drivers hand the prompt over with the start. A pipe must finish its write first.
     fileTurnStarted = firstFileReport = true;
     workReport?.check();
   }
@@ -1859,11 +1859,12 @@ function createCommonServer(options = {}) {
 
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
-      cwd, env: startEnv()
+      // The program's environment can be a copy from before the wait for files, which added them to the task.
+      cwd, env: command.taskOnStdin ? { ...startEnv(), AGENTHUB_PROMPT: env.AGENTHUB_PROMPT || '' } : startEnv()
     });
 
     // A login wrapper can wait for a person before it runs the command.
-    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash';
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash' && !command.taskOnStdin;
     if (!loginWrapper) filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {
