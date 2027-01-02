@@ -278,6 +278,7 @@ function createCommonServer(options = {}) {
   let scrollbackDirectory = null;
   const clients = new Set();
   const providerShells = new Set();
+  let stopId, finishStop;
   let exited = false;
   let term;
   let chat;
@@ -1548,7 +1549,7 @@ function createCommonServer(options = {}) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...hubHeaders },
       // The stored transcript can still belong to yesterday's scheduled run.
-      body: JSON.stringify({ status, reason, ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
+      body: JSON.stringify({ status, reason, ...(status === 'Succeeded' && stopId ? { stopId } : {}), ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
         ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
       ...(run ? { signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, deadline - now()))) } : {})
     }).catch(() => null).then(async response => {
@@ -1628,7 +1629,7 @@ function createCommonServer(options = {}) {
    * the archive would. `subtype` names the agenthub event the chat UI gets for the restart line.
    */
   function restartAgent(reason, subtype) {
-    if (exited || !term) return false;
+    if (stopId || exited || !term) return false;
     // A provider that names its conversation itself does so only once it has written the file,
     // and that name is what its resume command takes; looking now means the restarted agent
     // resumes this conversation and not whichever one is newest on disk.
@@ -1671,7 +1672,7 @@ function createCommonServer(options = {}) {
     // the code as authoritative would publish a killed target as successful.
     if (signal && !exitCode) exitCode = Number.isInteger(signal) ? 128 + signal : 1;
     const elapsedMs = now() - launchedAt;
-    if (!signal && !nativeResumeRequired && !providerTargetRequest && attemptedResume && !retriedFresh &&
+    if (!stopId && !signal && !nativeResumeRequired && !providerTargetRequest && attemptedResume && !retriedFresh &&
         driver.isMissingResume(attemptOutput, exitCode, elapsedMs)) {
       retriedFresh = true;
       remember(retryMessage());
@@ -1680,6 +1681,11 @@ function createCommonServer(options = {}) {
     }
 
     exited = true;
+    if (finishStop) {
+      const finish = finishStop;
+      finishStop = null;
+      return finish().then(() => handleAgentExit(0));
+    }
     const message = endMessage(exitCode, signal);
     remember(message);
     for (const socket of clients) {
@@ -3155,6 +3161,24 @@ function createCommonServer(options = {}) {
     if (requestPath === '/agenthub/credentials') return handleCredentialRequest(request, response);
     if (requestPath === '/agenthub/credentials/refresh') return handleCredentialRequest(request, response, true);
     if (requestPath === '/agenthub/git-credentials') return handleGitCredentialRequest(request, response);
+    if (requestPath === '/agenthub/stop-run') {
+      if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
+      if (request.method !== 'POST') return fileError(response, 405, 'method');
+      const id = request.headers['x-stop-id'];
+      const launch = env.AGENTHUB_RUN_UID || env.AGENTHUB_MODEL_LAUNCH;
+      if (!launch || request.headers['x-agent-launch'] !== launch ||
+          (env.AGENTHUB_RUN_UID && request.headers['x-agent-pod'] !== env.AGENTHUB_POD_UID) ||
+          !/^[a-f0-9]{32}$/.test(id)) return fileError(response, 409, 'run_changed');
+      if (!stopId) {
+        if (mode === 'interactive' || !term || exited || shuttingDown || runtimeDraining ||
+            restartReason !== null || !(finishStop = require('./stop-run').stopRun(term)))
+          return fileError(response, 409, 'run_unavailable');
+        stopId = id;
+        runtimeDraining = true;
+      }
+      if (id !== stopId) return fileError(response, 409, 'already_stopping');
+      return sendJson(response, 200, { stopId });
+    }
     if (requestPath === '/agenthub/messages') return handleMessageRequest(request, response);
     if (requestPath === '/agenthub/transcript') return handleTranscriptRequest(request, response);
     if (requestPath === '/agenthub/context-clear') return handleContextClearRequest(request, response);
