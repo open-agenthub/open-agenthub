@@ -79,6 +79,19 @@ test('real browser: the agent types a secret by its name and never sees the valu
     assert.equal((await session.screenshot()).data, covered);
   });
 
+  await t.test('a picture covers the value where the page repeats it (#1027)', async () => {
+    const page = supervisor.context.pages()[0];
+    const repeat = text => page.evaluate(text => { document.querySelector('p').textContent = 'You entered ' + text; }, text);
+    await repeat(VALUE);
+    const open = (await page.screenshot()).toString('base64');
+    const covered = (await session.screenshot()).data;
+    assert.notEqual(covered, open);
+    // Under the cover, letters make no difference.
+    await page.evaluate(() => { document.querySelector('p').style.webkitTextFillColor = 'red'; });
+    assert.equal((await session.screenshot()).data, covered);
+    await page.evaluate(() => { document.querySelector('p').textContent = ''; });
+  });
+
   await t.test('the content of a filled field is in no snapshot or screenshot at the minimum length', async () => {
     secret = { text: '47110000', anyField: true };
     for (const html of ['<input id="field" type="password" aria-label="Password">', '<input id="field" aria-label="Password">',

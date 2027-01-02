@@ -230,11 +230,13 @@ export class BrowserSession {
 
   async screenshot(format = 'png', fullPage = false) {
     const page = await this.#activePage();
-    const data = await page.screenshot({
+    const take = () => page.screenshot({
       type: format, fullPage, timeout: 20_000,
       // Many sites have a button that shows the password.
       mask: page.frames().map(frame => frame.locator(`[${SECRET_MARK}]`)), maskColor: '#808080'
     });
+    // The browser's own process knows what was typed by name, and covers it where the page shows it as text.
+    const data = await (this.backend.takePicture?.(page, take, fullPage) ?? take());
     return { data: data.toString('base64'), mimeType: `image/${format === 'jpeg' ? 'jpeg' : 'png'}` };
   }
 

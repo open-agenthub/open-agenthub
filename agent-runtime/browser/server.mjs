@@ -21,6 +21,8 @@ const ACTION_ERRORS = {
   browser_files_unavailable: 'This browser cannot save to Files. A routine needs object storage.',
   invalid_browser_text: 'Give either text or secret, not both.',
   browser_text_unavailable: 'The page text could not be checked for secrets, so it is not shown. Try again.',
+  browser_picture_unchecked: 'The page changed too fast, or shows too much, to cover secrets in the picture, so there is none. '
+    + 'Read the text with browser_snapshot, or try again once the page is still.',
   browser_text_not_entered: 'The field did not take the text; nothing was typed. Take a new snapshot.',
   browser_text_unconfirmed: 'It could not be confirmed that the field holds the text. Take a new snapshot or a screenshot, and do not type again before you have looked.'
 };

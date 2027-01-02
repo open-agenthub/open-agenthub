@@ -41,6 +41,14 @@ export class PageText {
   }
 
   get active() { return this.#origins.size > 0; }
+  get revision() { return this.#revision; }
+
+  // For pictures: every value, wherever it is shown. A value on a site it was not typed for is worse, not better.
+  get reach() { return Math.max(0, ...[...this.#origins.values()].map(site => site.longest)); }
+  contains = text => {
+    const variants = decoded(text);
+    return [...this.#origins.values()].some(site => site.shownIn(variants));
+  };
 
   forDialog(origin) {
     // The dialog can precede attachment to a new tab. Until the source is
@@ -90,6 +98,21 @@ class SiteText {
     // A code unit can appear as an HTML numeric entity or percent-encoded UTF-8.
     this.#longest = Math.max(this.#longest, text.length * 12);
     this.#values.set(text, { folded: fold(text), label: name ? '[secret:' + name + ']' : '[secret]' });
+  }
+
+  get longest() { return this.#longest; }
+
+  shownIn(variants) {
+    for (const variant of variants) {
+      const joined = variant.replaceAll(' ', '');
+      for (const { folded } of this.#values.values()) {
+        if (variant.includes(folded)) return true;
+        // Shown in several elements, where nothing tells whether there is a space between them.
+        const letters = folded.replaceAll(' ', '');
+        if (letters.length >= 8 && joined.includes(letters)) return true;
+      }
+    }
+    return false;
   }
 
   filename(text) {
