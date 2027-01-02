@@ -17,6 +17,19 @@ public static class ModelSwitchPolicy
     public const string Restart = "restart";
     public const string Unsupported = "unsupported";
 
+    // A missing or stale catalog is no reason to delay a resume for discovery.
+    public static bool DropEffort(SessionRecord session, StoredModelCatalog? stored, DateTimeOffset now) =>
+        session.ModelEffort is { } level && stored is { Catalog.State: "ok" } &&
+        now - stored.FetchedAt < ModelCatalogSanitizer.FreshFor &&
+        !stored.Catalog.Models.Any(row => row.Id == session.ModelName &&
+            row.Capabilities?.ReasoningEfforts?.Contains(level) == true);
+
+    public static bool SupportsEffort(SessionRecord session, string effort) =>
+        ModeFor(session) == Live && session.AuthMode != AgentAuthMode.CustomEndpoint &&
+        session.Agent is AgentKind.Claude or AgentKind.Codex &&
+        (effort is "low" or "medium" or "high" or "xhigh" or "max" ||
+         session.Agent == AgentKind.Codex && effort == "ultra");
+
     public static string ModeFor(SessionRecord session)
     {
         // An autonomous run has no conversation waiting for its next turn, and a scheduled run's
@@ -56,11 +69,12 @@ public static class ModelSwitchPolicy
         StoresModel(session) && session.Agent is not AgentKind.OpenCode;
 }
 
-public sealed record ModelSwitchRequest(string? Model);
+public sealed record ModelSwitchRequest(string? Model, string? Effort = null);
 
 public sealed record ModelSwitchOutcome
 {
     public required string Model { get; init; }
+    public string? Effort { get; init; }
     /// <summary><c>live</c>: the running CLI confirmed it. <c>restart</c>: stored for the next start.</summary>
     public required string Mode { get; init; }
     /// <summary>The CLI's own confirmation line, for a live switch.</summary>
@@ -77,7 +91,7 @@ public sealed class ModelSwitchRefusedException(int status, string code, string?
 
 public interface ISessionModelSwitch
 {
-    Task<ModelSwitchOutcome> SwitchAsync(SessionRecord session, string? model, CancellationToken ct);
+    Task<ModelSwitchOutcome> SwitchAsync(SessionRecord session, string? model, CancellationToken ct, string? effort = null);
 }
 
 public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService sessions, ISessionStore store,
@@ -87,7 +101,7 @@ public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService s
     // point; OpenCode's picker adds its own few seconds. Its answer has to arrive before this.
     private static readonly TimeSpan PodTimeout = TimeSpan.FromSeconds(35);
 
-    public async Task<ModelSwitchOutcome> SwitchAsync(SessionRecord session, string? model, CancellationToken ct)
+    public async Task<ModelSwitchOutcome> SwitchAsync(SessionRecord session, string? model, CancellationToken ct, string? effort = null)
     {
         await using var held = lifecycle is null ? null : await lifecycle.TryAcquireAsync(session.Id, ct);
         if (lifecycle is not null && held is null) throw new ModelSwitchRefusedException(409, "session_maintenance_pending");
@@ -98,6 +112,8 @@ public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService s
         model = model?.Trim();
         if (string.IsNullOrEmpty(model) || !AgentConfiguration.IsValidModelName(model))
             throw new ModelSwitchRefusedException(400, "invalid_model");
+        if (effort is not null && !ModelSwitchPolicy.SupportsEffort(session, effort))
+            throw new ModelSwitchRefusedException(400, "invalid_effort");
         var mode = ModelSwitchPolicy.ModeFor(session);
         if (mode == ModelSwitchPolicy.Unsupported) throw new ModelSwitchRefusedException(400, "model_switch_unsupported");
 
@@ -105,7 +121,7 @@ public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService s
         var running = live?.Phase == SessionStatus.Running && IPAddress.TryParse(live.PodIp, out _);
         if (mode == ModelSwitchPolicy.Live && !running)
         {
-            if (!ModelSwitchPolicy.RestartApplies(session)) throw new ModelSwitchRefusedException(409, "session_not_running");
+            if (effort is not null || !ModelSwitchPolicy.RestartApplies(session)) throw new ModelSwitchRefusedException(409, "session_not_running");
             mode = ModelSwitchPolicy.Restart;
         }
 
@@ -115,19 +131,19 @@ public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService s
             return new ModelSwitchOutcome { Model = model, Mode = ModelSwitchPolicy.Restart };
         }
 
-        var confirmation = await SwitchInPodAsync(session, live!.PodIp!, model, ct);
+        var confirmation = await SwitchInPodAsync(session, live!.PodIp!, model, effort, ct);
         // Stored once the CLI said so, so the next start resumes on it: Claude Code and Codex
         // would otherwise go back to the model the session started on.
-        if (ModelSwitchPolicy.StoresModel(session)) await store.SetModelNameAsync(session.Id, model, ct);
-        return new ModelSwitchOutcome { Model = model, Mode = ModelSwitchPolicy.Live, Confirmation = confirmation };
+        if (ModelSwitchPolicy.StoresModel(session)) await store.SetModelNameAsync(session.Id, model, ct, effort);
+        return new ModelSwitchOutcome { Model = model, Mode = ModelSwitchPolicy.Live, Effort = effort, Confirmation = confirmation };
     }
 
-    private async Task<string?> SwitchInPodAsync(SessionRecord session, string podIp, string model, CancellationToken ct)
+    private async Task<string?> SwitchInPodAsync(SessionRecord session, string podIp, string model, string? effort, CancellationToken ct)
     {
         var uri = new UriBuilder("http", podIp, configuration.GetValue("AgentHub:AgentPort", 7681), "agenthub/model").Uri;
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
         request.Headers.Add("X-Agent-Token", session.CallbackToken);
-        request.Content = JsonContent.Create(new { model });
+        request.Content = effort is null ? JsonContent.Create(new { model }) : JsonContent.Create(new { model, effort });
         HttpResponseMessage response;
         try
         {
@@ -144,7 +160,12 @@ public sealed class SessionModelSwitch(IAgentPodRequests pods, ISessionService s
         using (response)
         {
             var body = await ReadBodyAsync(response, ct);
-            if (response.IsSuccessStatusCode) return Text(body, "confirmation");
+            if (response.IsSuccessStatusCode)
+            {
+                if (effort is not null && (Text(body, "model") != model || Text(body, "effort") != effort || Text(body, "confirmation") is null))
+                    throw new ModelSwitchRefusedException(502, "model_switch_not_confirmed");
+                return Text(body, "confirmation");
+            }
             // An older runtime has no route; it answers with the file handler's 404.
             if (response.StatusCode == HttpStatusCode.NotFound) throw new ModelSwitchRefusedException(409, "runtime_too_old");
             var code = Text(body, "error") is { } error && IsCode(error) ? error : "model_switch_failed";

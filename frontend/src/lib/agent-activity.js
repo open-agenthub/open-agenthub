@@ -8,6 +8,9 @@ export function parseActivityFrame(data) {
       ['working', 'waiting', 'idle', 'unknown'].includes(frame.state) &&
       ['hooks', 'output'].includes(frame.source)
       ? { state: frame.state, source: frame.source,
+          ...(frame.effortDropped === true ? { effortDropped: true } : {}),
+          ...(frame.effort === null || ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(frame.effort)
+            ? { effort: frame.effort } : {}),
           ...(typeof frame.ready === 'boolean' ? { ready: frame.ready } : {}),
           ...(Number.isInteger(frame.guard) ? { guard: frame.guard } : {}),
           ...(['approval', 'answer'].includes(frame.reason) ? { reason: frame.reason } : {}),

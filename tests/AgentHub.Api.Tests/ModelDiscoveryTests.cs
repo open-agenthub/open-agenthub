@@ -88,6 +88,32 @@ public class ModelDiscoveryTests
         Assert.DoesNotContain(none.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_NAME");
     }
 
+    [Theory]
+    [InlineData(AgentKind.Claude)]
+    [InlineData(AgentKind.Codex)]
+    public void ReplacementPodGetsTheConfirmedPair(AgentKind agent)
+    {
+        var record = Record(agent, AgentAuthMode.ApiKey, "model-x");
+        record.ModelEffort = "high";
+        var request = new CreateSessionRequest { Agent = agent, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive };
+        var pod = AgentPodSpecFactory.Build(record, request, Context());
+        Assert.Equal("high", Assert.Single(pod.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_EFFORT").Value);
+    }
+
+    [Fact]
+    public void OnlyFreshAccountEvidenceDropsAnUnavailableLevel()
+    {
+        var record = Record(AgentKind.Codex, AgentAuthMode.ApiKey, "model-x");
+        record.ModelEffort = "high";
+        var now = DateTimeOffset.UtcNow;
+        var stored = new StoredModelCatalog(Catalog("other"), now);
+        Assert.True(ModelSwitchPolicy.DropEffort(record, stored, now));
+        Assert.False(ModelSwitchPolicy.DropEffort(record, null, now));
+        Assert.False(ModelSwitchPolicy.DropEffort(record, stored, now.AddDays(2)));
+        var model = new CatalogModel { Id = "model-x", Capabilities = new() { ReasoningEfforts = ["high"] } };
+        Assert.False(ModelSwitchPolicy.DropEffort(record, new(Catalog() with { Models = [model] }, now), now));
+    }
+
     // ---------- keys and owners ----------
 
     [Fact]

@@ -31,6 +31,10 @@ const reuse = process.env.REUSE ? path.resolve(process.env.REUSE) : null
 const home = reuse ? fs.readFileSync(path.join(reuse, 'home'), 'utf8') : fs.mkdtempSync(path.join(out, 'home-'))
 const work = reuse ? fs.readFileSync(path.join(reuse, 'work'), 'utf8') : fs.mkdtempSync(path.join(out, 'work-'))
 const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|AGENTHUB|ANTHROPIC|OPENAI|CODEX|OPENCODE|CURSOR|OPENCLAW)/.test(k)))
+if (agent === "claude" && steps.some(step => step.efforts)) {
+  fs.mkdirSync(path.join(home, ".claude"), { recursive: true })
+  fs.writeFileSync(path.join(home, ".claude/settings.json"), JSON.stringify({ effortLevel: "high" }), { flag: "wx" })
+}
 const prepared = prepareAgent(agent, { home, work, port: mock.port, clis: CLIS, startModel: process.env.START_MODEL,
   customEndpoint: !!process.env.CUSTOM_ENDPOINT, sessionId: process.env.SESSION_ID })
 const env = { ...base, HOME: home, TERM: 'xterm-256color', COLORTERM: 'truecolor', PATH: CLIS + ':' + process.env.PATH, ...prepared.env }
@@ -40,11 +44,14 @@ const args = extra.includes('--resume') ? extra : [...prepared.args, ...extra]
 fs.writeFileSync(path.join(out, 'home'), home)
 fs.writeFileSync(path.join(out, 'work'), work)
 
-const cols = 120
-const rows = 40
+const cols = Number(process.env.PROOF_COLS || 120)
+const rows = Number(process.env.PROOF_ROWS || 40)
 const term = new Terminal({ cols, rows, allowProposedApi: true })
 const p = pty.spawn(prepared.cmd, args, { name: 'xterm-256color', cols, rows, cwd: work, env })
-p.onData(d => term.write(d))
+// Keep a second renderer at the actual phone size through the temporary resize.
+const phone = steps.some(step => step.efforts) && (cols < 44 || rows < 24)
+  ? new Terminal({ cols, rows, allowProposedApi: true }) : null
+p.onData(d => { term.write(d); phone?.write(d) })
 term.onData(d => p.write(d))
 let exited = null
 p.onExit(e => { exited = e })
@@ -53,7 +60,7 @@ const screen = () => {
   const b = term.buffer.active
   const lines = []
   for (let y = 0; y < term.rows; y++) lines.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '')
-  return lines.join('\n')
+  return lines.join("\n")
 }
 const dump = name => {
   fs.writeFileSync(path.join(out, name + '.txt'), screen())
@@ -63,7 +70,29 @@ const dump = name => {
 // which would be built from the command line.
 const shows = alternatives => alternatives.split('|').some(text => screen().includes(text))
 for (const step of steps) {
-  if (step.ready) {
+  if (step.efforts) {
+    const { verify } = await import('../ModelEffortProof/verify.mjs')
+    const resize = (width, height) => { term.resize(width, height); p.resize(width, height) }
+    try {
+      if (phone) {
+        resize(Math.max(80, cols), Math.max(24, rows))
+        await wait(600)
+      }
+      await verify({ cols: term.cols, rows: term.rows, agent, home, screen, wait, write: data => p.write(data), step })
+    } finally {
+      if (phone) {
+        resize(cols, rows)
+        await wait(800)
+        const b = phone.buffer.active
+        const visible = Array.from({ length: rows }, (_, i) => b.getLine(b.viewportY + i).translateToString(true)).join('\n')
+        if (!/^[❯›]/m.test(visible) || /Select model|Select Model and Effort|Select Reasoning Level/.test(visible))
+          throw new Error('Phone prompt did not return: ' + visible)
+        const old = Array.from({ length: b.viewportY }, (_, i) => b.getLine(i).translateToString(true))
+        console.log('Restored phone prompt', cols, rows, 'picker titles in scrollback',
+          old.filter(line => /Select model|Select Model and Effort|Select Reasoning Level/.test(line)).length)
+      }
+    }
+  } else if (step.ready) {
     const end = Date.now() + (step.ms || 90000)
     while (!shows(step.ready) && Date.now() < end && !exited) await wait(250)
     if (!shows(step.ready)) console.log('!! not ready: ' + step.ready)

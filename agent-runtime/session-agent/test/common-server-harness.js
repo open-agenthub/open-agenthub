@@ -150,6 +150,7 @@ function createHarness(environment = {}, driverOverrides = {}, harnessOptions = 
     },
     driver,
     dependencies: {
+      modelCatalog: harnessOptions.modelCatalog,
       pty: {
         spawn(cmd, args, options) {
           const terminal = new FakeTerminal();

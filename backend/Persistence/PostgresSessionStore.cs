@@ -48,6 +48,7 @@ public sealed class SessionRecord
     public string? ModelEndpointUrl { get; set; }
     /// <summary>The model id requested from <see cref="ModelEndpointUrl"/>.</summary>
     public string? ModelName { get; set; }
+    public string? ModelEffort { get; set; }
     /// <summary>The provider account this session mounts (docs/provider-accounts.md); null = the
     /// default account at each start. Also where a writeback from the pod lands.</summary>
     public string? CredentialId { get; set; }
@@ -261,7 +262,7 @@ public interface ISessionStore
     /// update for the same reason as <see cref="SetCredentialIdAsync"/>: a collaborator switches
     /// while the owner may be editing the session.
     /// </summary>
-    Task SetModelNameAsync(string id, string? model, CancellationToken ct = default) => Task.CompletedTask;
+    Task SetModelNameAsync(string id, string? model, CancellationToken ct = default, string? effort = null) => Task.CompletedTask;
     /// <summary>Stores the terminal scrollback so transcripts work without S3.</summary>
     Task SetScrollbackAsync(string id, string text, CancellationToken ct = default);
     Task<string?> GetScrollbackAsync(string id, CancellationToken ct = default);
@@ -441,6 +442,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS mcp_pending TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_endpoint_url TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_name TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_effort TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cpu_limit TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS memory_limit TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS question_open BOOLEAN NOT NULL DEFAULT FALSE;
@@ -732,6 +734,8 @@ public sealed class PostgresSessionStore : ISessionStore
                 agent = EXCLUDED.agent, auth_mode = EXCLUDED.auth_mode,
                 openclaw_api_key_source = EXCLUDED.openclaw_api_key_source,
                 model_endpoint_url = EXCLUDED.model_endpoint_url, model_name = EXCLUDED.model_name,
+                model_effort = CASE WHEN sessions.model_name IS NOT DISTINCT FROM EXCLUDED.model_name
+                    AND sessions.agent = EXCLUDED.agent THEN sessions.model_effort END,
                 credential_id = EXCLUDED.credential_id,
                 git_pat_ids = EXCLUDED.git_pat_ids,
                 secret_ids = EXCLUDED.secret_ids,
@@ -1054,9 +1058,10 @@ public sealed class PostgresSessionStore : ISessionStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task SetModelNameAsync(string id, string? model, CancellationToken ct = default)
+    public async Task SetModelNameAsync(string id, string? model, CancellationToken ct = default, string? effort = null)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET model_name=@m, updated_at=now() WHERE id=@id");
+        await using var cmd = _db.CreateCommand("UPDATE sessions SET model_name=@m, model_effort=@effort, updated_at=now() WHERE id=@id");
+        cmd.Parameters.AddWithValue("effort", (object?)effort ?? DBNull.Value);
         cmd.Parameters.AddWithValue("m", (object?)model ?? DBNull.Value);
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -1290,7 +1295,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at, runtime_notices, run_stop FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at, runtime_notices, run_stop, model_effort FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -1416,6 +1421,7 @@ public sealed class PostgresSessionStore : ISessionStore
         SecretCeilingJson = r.IsDBNull(43) ? null : r.GetString(43),
         McpCeilingJson = r.IsDBNull(59) ? null : r.GetString(59),
         ModelEndpointUrl = r.IsDBNull(44) ? null : r.GetString(44),
+        ModelEffort = r.IsDBNull(74) ? null : r.GetString(74),
         ModelName = r.IsDBNull(45) ? null : r.GetString(45),
         CpuLimit = r.IsDBNull(46) ? null : r.GetString(46),
         MemoryLimit = r.IsDBNull(47) ? null : r.GetString(47),

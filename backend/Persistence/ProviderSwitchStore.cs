@@ -204,7 +204,7 @@ public sealed class PostgresProviderSwitchStore(IConfiguration configuration, IE
             throw new InvalidOperationException("Source approvals are still pending; resolve them before target admission.");
         await using (var update = new NpgsqlCommand("""
             UPDATE sessions SET agent=@agent,auth_mode=@auth,credential_id=@credential,resolved_credential_id=@credential,
-                model_endpoint_url=@endpoint,model_name=@model,agent_session_id=@native,callback_token=@token,
+                model_endpoint_url=@endpoint,model_name=@model,model_effort=NULL,agent_session_id=@native,callback_token=@token,
                 execution_generation=execution_generation+1,status='Pending',question_pending=FALSE,question_open=FALSE,question_title=NULL
             WHERE id=@id AND owner=@owner AND execution_generation=@generation AND provider_switch_pending
             """, connection, transaction))

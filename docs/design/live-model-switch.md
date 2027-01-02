@@ -158,3 +158,33 @@ own `/model` does the same. Viewers read the current model; the hub refuses thei
 - Unit tests: `common-server-model-switch.test.js` (safe point, hooks, dialogs, refusals, drafts),
   `opencode-model-switch.test.js`, the Codex resume command, `ModelSwitchTests` (policy, live and
   restart paths, pod refusals, roles, the Postgres column update), the picker component.
+
+## Thinking effort in a running terminal (#786)
+
+An effort change applies to the active model. Keep the two actions separate. One
+combined request could change the model and then fail on the effort, leaving the
+person looking at the old model. Each accepted action stands on its own. The same
+access decision, lifecycle lock and idle prompt check apply. The page uses a separate
+URL so an older hub cannot interpret the choice as an ordinary model switch.
+
+Use the current account's levels and only the subset with tested picker actions.
+Both terminals offer a session-only key. A typed effort command in Claude Code
+instead changes the default. Neither counting keys nor reading a preferences file
+confirms the running choice. Follow each selection on screen, then require a new
+confirmation in the rendered output including scrollback. If the picker is interrupted
+back out of recognised menus only. For the live label use only the current footer.
+If it disappears, omit the level. Manual changes are local to the CLI.
+
+Store the confirmed pair in one update. A subsequent model choice clears the saved
+level. Choosing effort on the default pins a named model for future starts.
+A fresh stored account list can rule a level out. With missing or stale evidence,
+pass the saved level. Both tested CLIs start even with an unsupported level.
+Waiting for discovery before spawn would leave stop and account changes without
+a live process to signal. Drop the level on an in-place account switch and tell
+the person. Below 44 columns or 24 rows the compact picker can omit the
+session-only shortcut. Temporarily give the CLI at least 80 columns and 24 rows.
+Resizing only the reader cannot make the CLI draw a missing hint. The normal
+terminal sizing code continues tracking viewers and the picker restores their
+latest shared size even on failure. An already readable grid stays unchanged. The requested
+level never supplies the live label. See tests/ModelEffortProof for the terminal and
+page checks. No effort is offered on older images or for other agents.

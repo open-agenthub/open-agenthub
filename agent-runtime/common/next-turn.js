@@ -19,6 +19,7 @@
 
 const { formatFleetMessage, SUBMIT_PAUSE_MS, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
 const { detectMenu } = require('./cli-menu');
+const { logicalRows } = require('./model-switch');
 const { PASTE_START, PASTE_END, typedText, typedMessage } = require('./typed-text');
 
 // The CLI's own spinner redraws several times a second while a turn runs (Codex 0.160.0: faster
@@ -78,16 +79,12 @@ function isTerminalReply(data) {
 }
 
 /** The visible rows of a terminal that printed `output`, rendered by xterm like the drawer would. */
-function renderScreen(output, size, Terminal) {
+function renderScreen(output, size, Terminal, joinWrapped = false) {
   return new Promise(resolve => {
     const terminal = new Terminal({ cols: size.cols, rows: size.rows, allowProposedApi: true, scrollback: 0 });
     terminal.write(output.slice(-SCREEN_REPLAY_BYTES), () => {
       const buffer = terminal.buffer.active;
-      const rows = [];
-      for (let i = 0; i < size.rows; i++) {
-        const line = buffer.getLine(buffer.viewportY + i);
-        rows.push(line ? line.translateToString(true) : '');
-      }
+      const rows = logicalRows(buffer, buffer.viewportY, size.rows, joinWrapped);
       terminal.dispose();
       resolve(rows);
     });

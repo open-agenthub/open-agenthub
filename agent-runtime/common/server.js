@@ -7,7 +7,8 @@ const { listSlashCommands } = require('./slash-commands');
 const { createModelCatalog, MODEL_ID } = require('./model-catalog');
 const { detectMenu } = require('./cli-menu');
 const { openDialog } = require('./input-guard');
-const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
+const { switchEffort, effortFrame } = require('./model-effort');
+const { switchModel, renderLines, logicalRows, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
 const { slimRecord } = require('./transcript-records');
 
 const { loadDriver, validateDriver } = require('./driver-contract');
@@ -764,8 +765,9 @@ function createCommonServer(options = {}) {
   // window no longer reaches back to a full draw after a few minutes. The fragment it renders
   // then differs at every check, which read as progress, so a stalled turn was never reported.
   let terminalScreen = null;
-  function terminalRows() {
+  function terminalRows(joinWrapped = false) {
     const buffer = terminalScreen.buffer.active;
+    if (joinWrapped) return logicalRows(buffer, buffer.viewportY, terminalScreen.rows);
     const rows = [];
     for (let i = 0; i < terminalScreen.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
     return rows;
@@ -903,6 +905,8 @@ function createCommonServer(options = {}) {
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+      ...(details && effortDropped ? { effortDropped: true } : {}),
+      ...(ready && details && terminalScreen && driver.modelSwitch ? effortFrame(driver.name, terminalRows(true)) : {}),
       ...(reason === 'approval' && hubAway() ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
@@ -1828,8 +1832,14 @@ function createCommonServer(options = {}) {
   }
 
   let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
+  let effortDropped = env.AGENTHUB_EFFORT_DROPPED === '1';
   function startAgent(allowResume) {
     if (waitingForFiles) return;
+    if (effortDropped) {
+      const line = '\r\n[agent] The saved thinking effort may not be available on this account. Using the CLI default.\r\n';
+      remember(line);
+      broadcast(line);
+    }
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -1874,6 +1884,7 @@ function createCommonServer(options = {}) {
       return;
     }
 
+    if (lastSize) signInPrivacy.resize(lastSize.cols, lastSize.rows);
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
       // The program's environment can be a copy from before the wait for files, which added them to the task.
@@ -2024,6 +2035,51 @@ function createCommonServer(options = {}) {
     }
     term.write(data);
   }
+  const visibleSizes = new Map();
+  let restoreSizeTimer = null;
+  let enlargedPicker = null;
+
+  function resizeAgent(cols, rows) {
+    signInPrivacy.resize(cols, rows);
+    let resized = true;
+    try { term?.resize(cols, rows); } catch { resized = false; }
+    try { terminalScreen?.resize(cols, rows); } catch { resized = false; }
+    return resized;
+  }
+
+  function applySize(cols, rows) {
+    if (lastSize?.cols === cols && lastSize.rows === rows) return;
+    lastSize = { cols, rows };
+    if (!exited && !waitingForFiles && !(enlargedPicker && term === enlargedPicker)) resizeAgent(cols, rows);
+  }
+
+  function fitVisibleTerminals() {
+    if (restoreSizeTimer !== null) clearTimeoutImpl(restoreSizeTimer);
+    restoreSizeTimer = null;
+    let cols = Infinity, rows = Infinity;
+    for (const size of visibleSizes.values()) {
+      cols = Math.min(cols, size.cols);
+      rows = Math.min(rows, size.rows);
+    }
+    applySize(cols, rows);
+  }
+
+  function leaveTerminal(socket) {
+    const left = visibleSizes.delete(socket);
+    if (visibleSizes.size) {
+      if (left) fitVisibleTerminals();
+      return;
+    }
+    // A redraw can repeat a whole conversation. Leave a usable grid alone.
+    if (!left || !lastSize || (lastSize.cols >= 80 && lastSize.rows >= 24)) return;
+    // Allow a reload to reconnect without reflowing the prompt twice.
+    restoreSizeTimer = setTimeoutImpl(() => {
+      restoreSizeTimer = null;
+      if (!visibleSizes.size) applySize(120, 32);
+    }, 3000);
+    restoreSizeTimer?.unref?.();
+  }
+
   function handleAgent(socket) {
     clients.add(socket);
     // Replay is a history read too; waiting for persistence leaves a 30-second disclosure window.
@@ -2045,27 +2101,26 @@ function createCommonServer(options = {}) {
         if (handoverProblem) safeSend(socket, handoverFrame());
         return;
       }
+      // Geometry outlives the process. A replacement must start with the
+      // current viewers even when input is suspended during the transition.
+      if (message.type === 'terminal-hidden') return leaveTerminal(socket);
+      if (message.type === 'resize') {
+        if (message.workspace === true) return leaveTerminal(socket);
+        if (Number.isInteger(message.cols) && Number.isInteger(message.rows) && message.cols > 0 && message.rows > 0) {
+          visibleSizes.set(socket, { cols: message.cols, rows: message.rows });
+          fitVisibleTerminals();
+        }
+        return;
+      }
       if (exited) return;
       if (waitingForFiles) {
-        if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-          lastSize = { cols: message.cols, rows: message.rows };
-          signInPrivacy.resize(message.cols, message.rows);
-          return;
-        }
         safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
         return;
       }
       if (runtimeDraining) {
-        // Native startup still needs terminal negotiation and geometry. They carry no prompt
+        // Native startup still needs terminal replies. They carry no prompt
         // text; blocking them can leave a correctly reserved target unable to draw its input.
         if (providerTargetRequest || providerSourceRequest) {
-          if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-            lastSize = { cols: message.cols, rows: message.rows };
-            signInPrivacy.resize(message.cols, message.rows);
-            try { term?.resize(message.cols, message.rows); } catch {}
-            try { terminalScreen?.resize(message.cols, message.rows); } catch {}
-            return;
-          }
           if (message.type === 'input' && typeof message.data === 'string' && isTerminalReply(message.data)) {
             term?.write(message.data); return;
           }
@@ -2102,15 +2157,10 @@ function createCommonServer(options = {}) {
             socket.emit('message', JSON.stringify({ type: 'input', data: key }));
           }
         })();
-      } else if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-        lastSize = { cols: message.cols, rows: message.rows };
-        signInPrivacy.resize(message.cols, message.rows);
-        try { term.resize(message.cols, message.rows); } catch {}
-        try { terminalScreen?.resize(message.cols, message.rows); } catch {}
       }
     });
-    socket.on('close', () => { clients.delete(socket); removeActivityClient(socket); });
-    socket.on('error', () => { clients.delete(socket); activityClients.delete(socket); });
+    socket.on('close', () => { leaveTerminal(socket); clients.delete(socket); removeActivityClient(socket); });
+    socket.on('error', () => { leaveTerminal(socket); clients.delete(socket); activityClients.delete(socket); });
   }
 
   async function readBoundedBody(request, maxBytes) {
@@ -2194,6 +2244,13 @@ function createCommonServer(options = {}) {
       console.log('[agent] Provider credential refreshed by the hub.');
       sendJson(response, 200, { installed: true, restarting: false });
       return;
+    }
+    // A new login can have a different catalog. A token refresh above keeps
+    // the same account and does not invalidate its confirmed choice.
+    if (env.AGENTHUB_MODEL_EFFORT) {
+      delete env.AGENTHUB_MODEL_EFFORT;
+      delete agentEnv.AGENTHUB_MODEL_EFFORT;
+      effortDropped = true;
     }
     // A reason from the hub (the automatic failover says why) replaces the generic line and
     // names the event, so a person reading the scrollback or the chat sees the switch happen.
@@ -2715,33 +2772,59 @@ function createCommonServer(options = {}) {
     return null;
   }
 
-  async function runModelSwitch(model) {
+  async function runModelSwitch(model, effort) {
     const target = term;
-    const size = lastSize || { cols: 120, rows: 32 };
+    const original = lastSize || { cols: 120, rows: 32 };
+    const enlarge = effort !== undefined && (original.cols < 44 || original.rows < 24);
+    const size = enlarge ? { cols: Math.max(original.cols, 80), rows: Math.max(original.rows, 24) } : original;
     const Terminal = headlessTerminal();
     const base = scrollback.slice(-MODEL_SWITCH_RENDER_BYTES);
     let added = '';
     const tap = data => { added += data; if (added.length > MAX_BUFFER) added = added.slice(-MAX_BUFFER); };
     const assertTarget = () => {
-      if (term !== target || exited || restartReason !== null || runtimeDraining) throw new ModelSwitchError('agent_restarted');
+      if (term !== target || exited || shuttingDown || restartReason !== null || runtimeDraining) throw new ModelSwitchError('agent_restarted');
     };
     const wait = ms => new Promise(resolve => setTimeoutImpl(resolve, ms));
     const tools = {
       type: async text => { assertTarget(); if (!await injectTerminalInput(target, text, { wait, guard: noDialog })) throw new ModelSwitchError('menu_open'); },
       keys: async data => { assertTarget(); target.write(data); },
-      before: () => renderLines(base, size, Terminal),
-      lines: () => renderLines(base + added, size, Terminal),
-      screen: () => renderScreen(base + added, size, Terminal),
-      catalog: () => modelCatalog.get(),
+      // The enlargement can reprint an old confirmation before the first key.
+      before: () => renderLines(enlarge ? base + added : base, size, Terminal, effort !== undefined),
+      lines: () => renderLines(base + added, size, Terminal, effort !== undefined),
+      screen: () => renderScreen(base + added, size, Terminal, effort !== undefined),
+      size, catalog: () => modelCatalog.get(),
       env, home, fs
     };
     outputTaps.add(tap);
     try {
+      if (enlarge) {
+        // Compact pickers can hide their session-only shortcut. Keep tracking
+        // real viewer dimensions in lastSize while the CLI redraws.
+        enlargedPicker = target;
+        if (!resizeAgent(size.cols, size.rows)) throw new ModelSwitchError('effort_screen_small');
+        await wait(600);
+        assertTarget();
+      }
+      if (effort !== undefined) {
+        const confirmed = await switchEffort(driver.name, model, effort, tools, { now, wait });
+        assertTarget();
+        return confirmed;
+      }
       const confirmed = await switchModel(driver.modelSwitch, model, tools, { now, wait });
       models?.reset(now(), model);
       return confirmed;
     }
-    finally { outputTaps.delete(tap); }
+    finally {
+      outputTaps.delete(tap);
+      if (enlarge) {
+        enlargedPicker = null;
+        // A replacement process already started at the latest shared size.
+        if (term === target) {
+          const { cols, rows } = lastSize || original;
+          resizeAgent(cols, rows);
+        }
+      }
+    }
   }
 
   // Runs `work` as the next safe-point action, so the person's keys are held while it types (the
@@ -2785,34 +2868,40 @@ function createCommonServer(options = {}) {
     if (exited || !term || restartReason !== null || runtimeDraining) return fileError(response, 409, 'agent_not_running');
     const raw = await readBoundedBody(request, 4 * 1024);
     if (!raw) return fileError(response, 413, 'request_too_large');
-    let model;
+    let model, effort;
     try {
       const input = JSON.parse(raw.toString('utf8'));
-      if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'model')) throw new Error();
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'model' && key !== 'effort')) throw new Error();
       model = input.model;
+      effort = input.effort;
     } catch { return fileError(response, 400, 'invalid_model'); }
     if (typeof model !== 'string' || !MODEL_ID.test(model)) return fileError(response, 400, 'invalid_model');
     const blocker = await modelSwitchBlocker();
     if (blocker) return fileError(response, 409, blocker);
+    // Another switch may have acquired the terminal while the screen was read.
+    if (modelSwitching) return fileError(response, 409, 'model_switch_pending');
     modelSwitching = true;
     try {
-      const result = await atSafePoint(() => runModelSwitch(model));
+      const result = await atSafePoint(() => runModelSwitch(model, effort));
       console.log('[agent] Model switched to ' + model);
       // The hub stores the model now, but this pod's environment still holds the one it started
       // with, and an agent restart inside the pod (an account switch, a resume fallback) builds
       // its command from that: a CLI that reads its model at start would come back on the old
       // one while the Workspace shows the new one. The next restart starts from what the hub
       // stores.
+      effortDropped = false;
+      if (result.effort) env.AGENTHUB_MODEL_EFFORT = result.effort;
+      else delete env.AGENTHUB_MODEL_EFFORT;
       env.AGENTHUB_MODEL_NAME = model;
       agentEnv.AGENTHUB_MODEL_NAME = model;
       if (typeof driver.modelSwitch.childEnv === 'function') Object.assign(agentEnv, driver.modelSwitch.childEnv(model));
-      sendJson(response, 200, { model, confirmation: secretMask.mask(result.confirmation || '').slice(0, 200) });
+      sendJson(response, 200, { model, ...(result.effort && { effort: result.effort }), confirmation: secretMask.mask(result.confirmation || '').slice(0, 200) });
     } catch (error) {
       const code = error instanceof ModelSwitchError ? error.code : 'model_switch_failed';
       console.warn('[agent] Model switch to ' + model + ' failed: ' + code);
       const status = code === 'model_refused' || code === 'model_switch_wrong_model' ? 422
         : code === 'model_switch_not_confirmed' || code === 'model_picker_not_shown' ? 504
-        : code === 'invalid_model' || code === 'model_not_in_catalog' || code === 'model_name_ambiguous' ? 400
+        : code === 'invalid_model' || code === 'invalid_effort' || code === 'model_not_in_catalog' || code === 'model_name_ambiguous' ? 400
         : code === 'model_switch_failed' ? 500 : 409;
       const detail = error instanceof ModelSwitchError && error.detail ? secretMask.mask(String(error.detail)).slice(0, 200) : undefined;
       sendJson(response, status, { error: code, ...(detail ? { detail } : {}) });
