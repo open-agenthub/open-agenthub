@@ -24,17 +24,33 @@ function open(settings) {
   nextTick(() => {
     if (!dialog.value) return
     dialog.value.showModal()
-    if (input.value) input.value.select()
+    if (settings.field === 'color') {
+      const colors = dialog.value.querySelector('.colors')
+      ;(colors.querySelector('[aria-pressed=true]') || colors.querySelector('button')).focus()
+    } else if (input.value) input.value.select()
     else cancel.value.focus()
   })
   return result
 }
 function close(accepted = false) {
-  if (busy.value) return
+  if (!options.value || busy.value) return
+  const destination = accepted && options.value.focusAfter
   dialog.value?.close()
   options.value = null
   resolve?.(accepted)
+  if (destination) {
+    for (const target of document.querySelectorAll(destination)) {
+      target.focus()
+      if (document.activeElement === target) return
+    }
+  }
   opener?.focus()
+}
+function closed(event) {
+  if (event.target !== dialog.value || !options.value || dialog.value.open) return
+  // Repeated dismissals can close a native dialog even after cancel was prevented.
+  if (busy.value || error.value) dialog.value.showModal()
+  else close()
 }
 async function submit() {
   if (busy.value || !options.value) return
@@ -59,7 +75,7 @@ defineExpose({ open })
 
 <template>
   <dialog v-if="options" ref="dialog" :aria-labelledby="id" :aria-describedby="options.message ? id + '-message' : undefined"
-    @cancel.prevent="close()" @keydown.stop>
+    @cancel.prevent="close()" @close="closed" @keydown.stop @keydown.esc.prevent="close()">
     <form @submit.prevent.stop="submit">
       <h2 :id="id">{{ options.title }}</h2>
       <p v-if="options.message" :id="id + '-message'">{{ options.message }}</p>
@@ -74,7 +90,7 @@ defineExpose({ open })
           </button>
           <button type="button" :aria-pressed="!value" :disabled="busy" @click="value = ''">{{ value ? 'Clear' : '✓ Clear' }}</button>
         </div>
-        <label>Custom color<input ref="input" v-model="value" :disabled="busy" :placeholder="colors[0][1]" autofocus /></label>
+        <label>Custom color<input ref="input" v-model="value" :disabled="busy" :placeholder="colors[0][1]" /></label>
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
       <div class="actions">

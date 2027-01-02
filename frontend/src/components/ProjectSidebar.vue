@@ -103,7 +103,7 @@ async function reorder(project, direction) {
 function removeProject(project) {
   const full = props.projects.find(p => p.id === project.id)
   const servers = full?.mcpServers?.length ? ` They lose its MCP servers. ${MCP_CUT_OFF}` : ''
-  actionDialog.value.open({ title: `Delete project “${project.name}”?`, action: 'Delete project', cancel: 'Keep', danger: true,
+  actionDialog.value.open({ title: `Delete project “${project.name}”?`, action: 'Delete project', focusAfter: '.new-project', cancel: 'Keep', danger: true,
     message: 'Its sessions stay, without a project.' + servers, run: () => deleteProject(project) })
 }
 async function deleteProject(project) {

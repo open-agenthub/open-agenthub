@@ -12,24 +12,36 @@ try {
     await page.addInitScript(value => localStorage.setItem('agenthub.theme', value), theme)
     const shot = name => page.screenshot({ path: process.env.OUT + '/' + [name, width, theme].join('-') + '.png' })
     const writes = []
-    await page.route('**/api/**', route => {
+    let release, projectGone = false, sessionGone = false, failedReads = 0
+    const held = new Promise(resolve => { release = resolve })
+    await page.route('**/api/**', async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname
+      if (request.method() === 'DELETE') {
+        if (path === '/api/projects/p') projectGone = true
+        if (path === '/api/sessions/proof') sessionGone = true
+        return route.fulfill({ status: 204 })
+      }
+      if (request.method() === 'GET' && path === '/api/projects' && writes.length === 4 && !projectGone) {
+        failedReads++
+        return route.fulfill({ status: 503 })
+      }
       if (request.method() !== 'GET' && path.startsWith('/api/projects')) {
         writes.push(request.postDataJSON())
+        if (writes.length === 1) await held
         if (writes.length === 1) return route.fulfill({ status: 409, body: 'Name already taken' })
         return route.fulfill({ json: {} })
       }
       return route.fulfill({ json: {
-        '/api/config': { authority: '' }, '/api/projects': [{ id: 'p', name: 'Reports', color: '#112233' }],
-        '/api/sessions': [{ id: 'proof', title: 'Run reports', phase: 'Running', projectId: 'p',
+        '/api/config': { authority: '' }, '/api/projects': projectGone ? [] : [{ id: 'p', name: 'Reports', color: '#112233' }],
+        '/api/sessions': sessionGone ? [] : [{ id: 'proof', title: 'Run reports', phase: 'Running', projectId: 'p',
           mode: 'Interactive', uiMode: 'terminal', agent: 'Codex', accessRole: 'Owner' }],
         '/api/credentials': {}, '/api/agents/allowed': { agents: ['Codex'] }
       }[path] || [] })
     })
     await page.routeWebSocket('**/ws/**', () => {})
     page.on('pageerror', e => console.error(e.message))
-    await page.goto('http://127.0.0.1:5173/s/proof')
+    await page.goto((process.env.ORIGIN || 'http://127.0.0.1:5173') + '/s/proof')
     if (phone) await page.locator('[data-navigation-toggle]:visible').click()
     const menu = page.locator('[data-project-menu=p] .menu-btn')
     const action = async name => {
@@ -62,6 +74,7 @@ try {
       await dialog.waitFor({ state: 'hidden' })
       await action('Color')
       await dialog.waitFor()
+      assert.ok(await dialog.locator('.colors').evaluate(el => el.contains(document.activeElement)))
       await dialog.getByRole('button', { name: 'Green' }).click()
       await shot('after')
       assert.equal(await dialog.locator('[aria-pressed=true]').innerText().then(s => s.includes('Green')), true)
@@ -75,6 +88,13 @@ try {
       const input = dialog.locator('input')
       await input.fill('Reports 2')
       await input.press('Enter')
+      await key('Escape')
+      await key('Escape')
+      await dialog.waitFor()
+      // The platform can close a dialog directly, without a cancel event.
+      await dialog.evaluate(el => el.close())
+      await dialog.waitFor()
+      release()
       await dialog.locator('[role=alert]').waitFor()
       assert.equal(await input.inputValue(), 'Reports 2')
       await dialog.locator('form').evaluate(el => { el.requestSubmit(); el.requestSubmit() })
@@ -93,9 +113,26 @@ try {
       assert.equal(writes.length, 3)
       await page.locator('.new-project').click()
       await input.fill('New team')
+      const failedRead = page.waitForResponse(response => response.status() === 503)
       await key('Enter')
       await dialog.waitFor({state:'hidden'})
+      await failedRead
       assert.deepEqual(writes.at(-1), { name: 'New team', color: null })
+      assert.ok(failedReads > 0)
+      assert.equal(writes.length, 4)
+      await action('Delete project')
+      await dialog.locator('[type=submit]').click()
+      await menu.waitFor({state:'detached'})
+      assert.ok(await page.locator('.new-project').evaluate(el => document.activeElement === el))
+      if (phone) await row.locator('.act.del').click()
+      else {
+        await row.hover()
+        await row.locator('.menu-btn').click()
+        await row.locator('.menu-item.del').click()
+      }
+      await dialog.locator('[type=submit]').click()
+      await row.waitFor({ state: 'detached' })
+      assert.ok(await page.evaluate(() => document.activeElement.matches('[data-new-task], .rail-task, [data-phone-new]')))
     }
     await page.close()
   }
