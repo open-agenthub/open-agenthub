@@ -26,8 +26,8 @@ function place(env) {
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   let changes = 0;
   return {
-    home, stateDir, work: ['/workspace', env.AGENTHUB_WORKDIR, ...rules.workspaces ?? []].filter(dir => dir && path.isAbsolute(dir)), servers: rules.servers, forGood: () => changes >= MAX_CHANGES,
-    folders: event => [...new Set([process.cwd(), event?.params?.cwd, path.join(stateDir, 'workspace')].filter(dir => typeof dir === 'string' && path.isAbsolute(dir)))],
+    home, stateDir, agent: env.AGENTHUB_OPENCLAW_AGENT_ID || 'main', work: ['/workspace', env.AGENTHUB_WORKDIR, ...rules.workspaces ?? []].filter(dir => dir && path.isAbsolute(dir)), servers: rules.servers, forGood: () => changes >= MAX_CHANGES,
+    folders: event => [...new Set([process.cwd(), event?.params?.cwd, path.join(stateDir, 'workspace'), ...rules.workspaces ?? []].filter(dir => typeof dir === 'string' && path.isAbsolute(dir)))],
     // Read by OpenClaw before every command. It adds an id and the time of the last use to an entry. With any other change the
     // file is set again, three times at most.
     rulesIntact() {
@@ -52,9 +52,9 @@ export default function register(api) {
   if (process.env.AGENTHUB_OPENCLAW_RULES) {
     const here = place({ ...process.env });
     withoutLoginShell();
-    api.on('before_tool_call', event => {
+    api.on('before_tool_call', (event, session) => {
       let reason;
-      try { reason = refusal(event, here); } catch { reason = 'AgentHub: the check of this call failed, so it is refused.'; }
+      try { reason = refusal(event, here, session); } catch { reason = 'AgentHub: the check of this call failed, so it is refused.'; }
       if (reason) return { block: true, blockReason: reason };
     }, { priority: Number.MAX_SAFE_INTEGER });
   }
