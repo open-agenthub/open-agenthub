@@ -8,10 +8,13 @@ const parse = text => { try { return JSON.parse(text) } catch { return undefined
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const NO_JSON = 'Config is not valid JSON.'
 
+let drafts = 0
+
 /** `text` is a stored entry and is sent back unchanged when nothing changed; `config` one just pasted. */
 export function createDraft({ name = '', description = '', text = '', config = null } = {}) {
   const base = config || (text ? parse(text) : {})
-  const draft = { name, savedName: text ? name : undefined, description, initial: text, base: isObject(base) ? base : {}, view: 'form', form: emptyForm(), json: '', held: null, include: true, errors: {} }
+  // The id is for the page: what it remembers about one draft must not reach the next one in the same place.
+  const draft = { id: ++drafts, name, savedName: text ? name : undefined, description, initial: text, base: isObject(base) ? base : {}, view: 'form', form: emptyForm(), json: '', held: null, include: true, errors: {} }
   if (base === undefined || formObstacle(base)) { draft.view = 'json'; draft.json = text || JSON.stringify(config, null, 2) }
   else draft.form = toForm(base)
   return draft

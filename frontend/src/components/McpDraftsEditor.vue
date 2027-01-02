@@ -93,9 +93,10 @@ async function toFirstError() {
   await nextTick()
   root.value?.querySelector('[aria-invalid="true"]')?.focus()
 }
-// A session keeps its servers under their names, so the second one would replace the first.
+// A session keeps its servers under their names, so the second one would replace the first. It is the one to rename.
 function sameName(one) {
-  if (!drafts.value.some(other => other !== one && !untouched(other) && other.name.trim() === one.name.trim())) return false
+  const before = drafts.value.slice(0, drafts.value.indexOf(one))
+  if (!before.some(other => !untouched(other) && other.name.trim() === one.name.trim())) return false
   one.errors = { ...one.errors, name: 'Another server of this session has this name.' }
   return true
 }
@@ -157,7 +158,7 @@ defineExpose({ check, toFirstError, focusName })
     <div v-if="describe" class="field"><label :for="`mcp-server-description-${uid}`">Description <span class="dim">— optional</span></label><input :id="`mcp-server-description-${uid}`" v-model="draft.description" data-mcp-desc placeholder="What this server provides" /></div>
 
     <slot v-if="isApi" name="api" />
-    <McpEntryForm v-else :key="at" :draft="draft" :stored="stored" />
+    <McpEntryForm v-else :key="draft.id" :draft="draft" :stored="stored" />
 
     <p v-if="!isApi && draft.view === 'json' && hasLiteralMcpValues(draft.json)" class="literal-warning" role="note" data-mcp-literal-warning>{{ LITERAL_WARNING }}</p>
     </div>

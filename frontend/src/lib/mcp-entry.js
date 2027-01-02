@@ -162,13 +162,16 @@ export function otherFields(config) {
 
 // ------------------------------------------------------------------ what is left to do
 
+// Bounded, and only the beginning is looked at: this runs on every key, and an endless "your your" took seconds.
+const LOOK_AT = 2000
 const PLACEHOLDER = [
-  /\$\{[^}]*\}/, /<[A-Za-z][^<>\n]*>/, /\{\{[^}]*\}\}/,
-  /\byour[-_ ]?[a-z0-9_ -]*(?:key|token|secret|password|id|url|name|path|user|host|domain|org|workspace)\b/i,
+  /\$\{[^}]{0,80}\}/, /<[A-Za-z][^<>\n]{0,80}>/, /\{\{[^}]{0,80}\}\}/,
+  /\byour[-_ ]?[a-z0-9_ -]{0,60}(?:key|token|secret|password|id|url|name|path|user|host|domain|org|workspace)\b/i,
   /(?:change|replace)[-_ ]?(?:me|with)|insert[-_ ]?your|x{4,}/i, /\/path\/to\//i, /(?:^|[-_])\.\.\.$|^…$|…$/
 ]
 export function placeholderIn(text) {
-  for (const pattern of PLACEHOLDER) { const found = pattern.exec(String(text ?? '')); if (found) return found[0] }
+  const start = String(text ?? '').slice(0, LOOK_AT)
+  for (const pattern of PLACEHOLDER) { const found = pattern.exec(start); if (found) return found[0] }
   return ''
 }
 /** The session variable a whole value refers to, "Bearer ${NAME}" included, or ''. */

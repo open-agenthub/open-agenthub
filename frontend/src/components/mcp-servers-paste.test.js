@@ -159,3 +159,18 @@ it('says in the list what a saved server still needs', async () => {
   await flushPromises()
   expect(wrapper.findAll('[data-mcp-row]').map(row => row.find('[data-mcp-row-open]').exists())).toEqual([true, false, false])
 })
+
+it('hides the values again when another server takes the place of the one shown', async () => {
+  const item = id => ({ id, name: id, kind: 'raw', mine: true, configJson: JSON.stringify({ command: id, env: { TOKEN: `secret-of-${id}` } }) })
+  api.mcpServers.mockResolvedValue([item('a'), item('b')])
+  wrapper = mount(McpServersPane, { attachTo: document.body })
+  await flushPromises()
+  const type = () => wrapper.get('[data-mcp-value]').element.type
+  await wrapper.findAll('[data-mcp-edit]')[0].trigger('click')
+  expect(type()).toBe('password')
+  await wrapper.get('[data-mcp-show-values]').trigger('click')
+  expect(type()).toBe('text')
+  await wrapper.findAll('[data-mcp-edit]')[1].trigger('click')
+  expect(wrapper.get('[data-mcp-value]').element.value).toBe('secret-of-b')
+  expect(type()).toBe('password')
+})
