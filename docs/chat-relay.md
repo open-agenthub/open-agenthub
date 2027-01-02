@@ -219,6 +219,9 @@ incoming messages with numbers. Reading only a number made every sent message lo
 of a session and never its question. `SignalClient` accepts both. Rejected: only the string, because nothing in the
 service's interface promises it, and the failure is silent for the person.
 
+From 0.101 the service answers with a list of such objects, one for each kind of recipient. We send to one recipient at a
+time, so the list has one entry. `SignalClient` reads both forms, because an installation can run an image of its own.
+
 A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. The version in the chart
 (0.94) answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
 ignores it and sends a message without text. Rejected here: a newer image, which can change the stored account data

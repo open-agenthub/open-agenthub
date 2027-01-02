@@ -45,7 +45,7 @@ const run = (name, command, args, env) => { const out = log(name + '.log'); cons
 run('service', service, [`-signal-cli-config=${home}`, `-attachment-tmp-dir=${home}/`, `-avatar-tmp-dir=${home}/`], { MODE: 'json-rpc', PORT: '9602', GIN_MODE: 'release', BUILD_VERSION: 'proof' })
 await until('the service', () => fetch('http://127.0.0.1:9602/v1/about').then(r => r.ok, () => false))
 const answer = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], message: 'shape' }) })
-same('the service answers with a string', [answer.status, typeof (await answer.json()).timestamp], [201, 'string'])
+same('the service answers with a string', [answer.status, typeof [await answer.json()].flat()[0].timestamp], [201, 'string'])
 const empty = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], remote_delete_timestamp: 1 }) })
 same('a delete through /v2/send would send a message without text', [empty.status, requests.at(-1).method, requests.at(-1).params.message], [201, 'send', ''])
 
