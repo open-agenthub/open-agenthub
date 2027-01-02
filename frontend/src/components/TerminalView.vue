@@ -209,6 +209,7 @@ const activityRepeated = computed(() => waitsForOthers.value || pendingPermissio
 // flag, so set while the agent works it is a decision or a secret somebody has to give. A tool
 // approval is not told to a viewer at all, and then this says no more than "Read-only".
 const watching = computed(() => !capabilities.value.canWrite)
+const viewerApproval = computed(() => watching.value && props.session.phase === 'Running' && props.session.approvalPending === true)
 const waitsForOthers = computed(() => watching.value && isLive.value
   && (workspaceActivity.value.state === 'waiting' || (workspaceActivity.value.state === 'working' && Boolean(props.session.questionPending || props.session.questionOpen))))
 const turnRunning = computed(() => canCompose.value &&
@@ -1201,7 +1202,7 @@ function interruptWorkspaceAgent() {
                (#665), as in the terminal session's composer (#579): a row of their own under it cost
                a line of conversation. -->
           <template #activity>
-            <WorkspaceActivity :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+            <WorkspaceActivity v-if="!viewerApproval" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
           </template>
           <template v-if="chatComposer" #controls>
             <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
@@ -1212,7 +1213,7 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
-        <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+        <WorkspaceActivity v-if="!isChat && !viewerApproval" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
@@ -1276,7 +1277,7 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceComposer>
-        <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
+        <p v-if="watching && !isStopped" class="watching" role="status" data-watching>Read-only{{ viewerApproval ? ' · Waiting for the owner to approve a tool' : waitsForOthers ? ' · Waiting for the owner or a collaborator' : '' }}</p>
         <div v-if="isStopped" class="session-input-state" data-session-input-state>
           <SessionStoppedNotice :session="session" :shared-token="sharedToken" :conversation-empty="conversationEmpty" @resume="$emit('resume', $event)" @memory-limit="$emit('edit', session.id, 'memoryLimit')" @failure-details="problemsMenu?.open()" />
           <ConvertSessionCard v-if="showConvert" :session="session" @converted="onConverted" />

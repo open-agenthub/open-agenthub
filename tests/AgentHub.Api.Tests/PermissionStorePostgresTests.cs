@@ -242,6 +242,7 @@ internal sealed class PostgresPermissionDatabase : IAsyncDisposable
 
         try
         {
+            await new Persistence.PostgresSessionStore(configuration).InitializeAsync();
             await store.InitializeAsync();
             return new PostgresPermissionDatabase(baseConnectionString, schema, store);
         }

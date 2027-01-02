@@ -264,6 +264,19 @@ a running session, which is the usual order (start, then share, then restrict).
 
 ### Approvals
 
+Viewers, including read-only links, see a status while the owner has a pending tool request.
+After access checks the hub looks up all running Viewer sessions together and returns only
+`approvalPending` when true. The owner's card and the hint both depend on an undecided row.
+Rules and automatic approvals bypass insertion. If a hook disappears without expiring its
+request, both can remain until the five-minute sweep expires requests older than 35 minutes.
+
+The insert records the current launch or scheduled run ID in the same statement so that a
+request left over from a previous start cannot explain a later wait. A trigger would hide this
+rule from readers of the store, and session creation time does not change on resume.
+The hint is omitted without a matching ID, including old rows, writes by an older hub,
+unrecorded manual runs and requests before the first run report. Handover updates the owner
+in place. Copying a session does not copy its requests.
+
 Approvals apply the session's MCP sharing policy as well. The backend reads it when the agent asks,
 when a person decides (web app, chat, or switching auto-approve on) and when the agent reads the
 decision, because the owner can change it at any time in between. A block comes before auto-approve,

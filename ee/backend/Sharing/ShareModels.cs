@@ -409,6 +409,8 @@ public sealed record SharedSessionInfo
     public string? QuestionTitle { get; init; }
     public IReadOnlyList<string> RepositoryUrls { get; init; } = [];
     public required string AccessRole { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ApprovalPending { get; init; }
     public string? SharedBy { get; init; }
     // Current membership on the recipient list can differ from the project granting access.
     public string? ProjectId { get; init; }
@@ -439,6 +441,19 @@ public sealed record SharedSessionInfo
 
 public static class SharedSessionSanitizer
 {
+    public static async Task<IReadOnlyList<SharedSessionInfo>> WithApprovalsAsync(
+        this IReadOnlyList<SharedSessionInfo> shared, Permissions.PermissionStore? store, CancellationToken ct)
+    {
+        static bool Watching(SharedSessionInfo s) => s.AccessRole == nameof(SessionAccessLevel.Viewer) && s.Phase == "Running";
+        var ids = shared.Where(Watching).Select(s => s.Id).ToArray();
+        if (store is null || ids.Length == 0) return shared;
+        var pending = await store.PendingSessionIdsAsync(ids, ct);
+        return shared.Select(s => Watching(s) && pending.Contains(s.Id) ? s with { ApprovalPending = true } : s).ToList();
+    }
+
+    public static async Task<SharedSessionInfo> WithApprovalAsync(this SharedSessionInfo shared,
+        Permissions.PermissionStore? store, CancellationToken ct) => (await WithApprovalsAsync([shared], store, ct))[0];
+
     /// <summary>Adds when the session deletes itself, for people it is shared with by name. Not part of
     /// <see cref="Sanitize"/>, which also answers whoever holds a link: counted from the last activity,
     /// the deadline tells when the owner last worked.</summary>

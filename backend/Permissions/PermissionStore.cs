@@ -91,6 +91,7 @@ public sealed class PermissionStore
             -- A decision that came too late for its call and may answer the same call once more (#1089).
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS input_hash TEXT;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS launch TEXT;
+            ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS approval_start TEXT;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeat_mode TEXT;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeat_until TIMESTAMPTZ;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeated_by TEXT;
@@ -107,13 +108,44 @@ public sealed class PermissionStore
             );
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PermissionStore), ddl, ct);
+        // Keep the table scan outside the ALTER transaction so existing hubs can still answer.
+        await using var index = _db.CreateCommand(
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_permreq_pending ON permission_requests(session_id) WHERE decision IS NULL");
+        await index.ExecuteNonQueryAsync(ct);
+    }
+
+    // Runtime launch headers are optional. The hub knows the start even for older gates.
+    private const string CurrentStart = """
+        CASE WHEN s.mode = 'Scheduled' THEN CASE WHEN NOT s.run_ended THEN s.run_uid END
+             ELSE s.model_launch END
+        """;
+
+    /// <summary>Only the presence of a request belongs in a viewer's status.</summary>
+    public async Task<HashSet<string>> PendingSessionIdsAsync(string[] ids, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand($"""
+            SELECT DISTINCT p.session_id FROM permission_requests p
+            JOIN sessions s ON s.id = p.session_id AND s.owner = p.owner
+            WHERE p.session_id = ANY($1) AND p.decision IS NULL AND s.status = 'Running'
+              AND p.approval_start = NULLIF({CurrentStart}, '')
+            """);
+        cmd.Parameters.AddWithValue(ids);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var pending = new HashSet<string>();
+        while (await reader.ReadAsync(ct)) pending.Add(reader.GetString(0));
+        return pending;
     }
 
     /// <summary>Files the request; false when one with its id exists already.</summary>
     public async Task<bool> CreateAsync(PermissionRequest r, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            "INSERT INTO permission_requests (id, session_id, owner, tool, summary, mcp_server, input_hash, launch) VALUES (@id,@s,@o,@t,@sum,@server,@hash,@launch) ON CONFLICT (id) DO NOTHING");
+            $"""
+            INSERT INTO permission_requests (id, session_id, owner, tool, summary, mcp_server, input_hash, launch, approval_start)
+            VALUES (@id,@s,@o,@t,@sum,@server,@hash,@launch,
+                (SELECT {CurrentStart} FROM sessions s WHERE s.id = @s AND s.owner = @o))
+            ON CONFLICT (id) DO NOTHING
+            """);
         cmd.Parameters.AddWithValue("id", r.Id);
         cmd.Parameters.AddWithValue("s", r.SessionId);
         cmd.Parameters.AddWithValue("o", r.Owner);
