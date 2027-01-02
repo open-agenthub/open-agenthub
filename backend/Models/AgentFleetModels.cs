@@ -51,7 +51,7 @@ public sealed record RemoteAgentMessageRequest(string? Body, bool? Priority = nu
 public sealed record PushAgentMessageRequest(bool? Interrupt = null);
 
 /// <summary>What the sender is told about where the message went, and in <c>Note</c> whether secret values were
-/// replaced in it.</summary>
+/// replaced in it or the running agent could not take it.</summary>
 public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
 

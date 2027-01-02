@@ -272,6 +272,67 @@ describe('messaging the agent from the session view', () => {
     expect(wrapper.get('[data-send-message-note]').text()).toBe('Waiting. The agent reads it when it next checks its messages.')
   })
 
+  const openForm = async extra => {
+    const wrapper = mountTerminal({ session: session(extra) })
+    await flushPromises()
+    await wrapper.get('[data-send-message-toggle]').trigger('click')
+    return wrapper
+  }
+  const write = async (wrapper, text) => {
+    await wrapper.get('[data-send-message-text]').setValue(text)
+    await wrapper.get('[data-send-message-submit]').trigger('click')
+    await flushPromises()
+  }
+
+  for (const agent of ['Codex', 'Cursor', 'OpenClaw', 'OpenCode']) {
+    for (const mode of ['Autonomous', 'Scheduled']) {
+      it(`offers an unattended ${agent} run (${mode}) only the plain message`, async () => {
+        mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', to: 's1', deliveredVia: 'inbox', reason: 'not_priority' })
+        const wrapper = await openForm({ mode, agent })
+        expect(wrapper.find('[data-send-message-priority]').exists()).toBe(false)
+        expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(false)
+        // A routine's run cannot be paused, and deleting it would delete the routine.
+        expect(wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')).toBe('This run works without a person. '
+          + 'It sees the message only if it checks its messages.' + (mode === 'Autonomous' ? ' To stop it, pause or delete the session.' : ''))
+
+        await write(wrapper, 'use the other branch')
+        expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'use the other branch', priority: false, interrupt: false })
+        expect(wrapper.get('[data-send-message-note]').text()).toBe('Sent.')
+      })
+    }
+  }
+
+  it('keeps both options for an unattended Claude run and says so when it could not take the message', async () => {
+    const wrapper = await openForm({ mode: 'Autonomous', agent: 'Claude' })
+    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+To stop it, pause or delete the session\.$/)
+    await wrapper.get('[data-send-message-interrupt]').setValue(true)
+    await write(wrapper, 'look here')
+    expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'look here', priority: true, interrupt: true })
+    expect(wrapper.get('[data-send-message-note]').text()).toBe('Delivered to the agent.')
+
+    mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', to: 's1', deliveredVia: 'inbox', reason: 'non_interactive', note: 'Nothing was stopped.' })
+    await write(wrapper, 'look here again')
+    expect(wrapper.get('[data-send-message-note]').text()).toBe('Nothing was stopped.')
+  })
+
+  // The form tells how to stop the run, and only who manages the session may pause or delete it.
+  it.each([['Collaborator', {}, false], ['Viewer', {}, false], ['Owner', { sharedToken: 'token' }, false], ['Owner', {}, true]])(
+    'the form of an unattended run is only for who manages the session: %s %o', async (accessRole, props, offered) => {
+      const wrapper = mountTerminal({ session: session({ mode: 'Autonomous', agent: 'Codex', accessRole }), ...props })
+      await flushPromises()
+      const toggle = wrapper.find('[data-send-message-toggle]')
+      expect(toggle.exists()).toBe(offered)
+      if (offered) await toggle.trigger('click')
+      expect(wrapper.find('[data-send-message-form]').exists()).toBe(offered)
+      expect(wrapper.text().includes('pause or delete the session')).toBe(offered)
+    })
+
+  it('says nothing about an unattended run in an interactive session', async () => {
+    const wrapper = await openForm({ agent: 'Codex' })
+    expect(wrapper.find('[data-send-message-unattended]').exists()).toBe(false)
+    expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(true)
+  })
+
   it('says a message for the next turn waits for the running one to end', async () => {
     mocks.api.sendSessionMessage.mockResolvedValue({ id: 'm-9', to: 's1', deliveredVia: 'next_turn' })
     const wrapper = mountTerminal()

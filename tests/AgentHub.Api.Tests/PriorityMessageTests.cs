@@ -245,6 +245,29 @@ public class PriorityMessageTests
         Assert.Single(world.Delivery.Calls);
     }
 
+    // #1179: an unattended run refuses, and "inbox" alone reads as if its work had been interrupted.
+    [Theory]
+    [InlineData(true, false, "non_interactive", true)]
+    [InlineData(null, true, "non_interactive", true)]
+    [InlineData(null, null, "non_interactive", false)]
+    [InlineData(null, true, "pod_unreachable", false)]
+    public async Task PersonsSend_ToARunThatTakesNothing_SaysThatNothingWasStopped(bool? priority, bool? interrupt, string reason, bool said)
+    {
+        var world = new ControllerWorld { Delivery = { Answer = new MessageDelivery(MessageDeliveryVia.Inbox, reason) } };
+        var request = new RemoteAgentMessageRequest("stop", priority, interrupt);
+
+        foreach (var result in new[]
+                 {
+                     await world.Sessions(Owner).SendMessage("coder", request, CancellationToken.None),
+                     await world.Remote("oah_valid").SendMessage("coder", request, CancellationToken.None)
+                 })
+        {
+            var sent = Assert.IsType<AgentMessageSendResult>(Assert.IsType<OkObjectResult>(result).Value);
+            Assert.Equal((MessageDeliveryVia.Inbox, reason), (sent.DeliveredVia, sent.Reason));
+            Assert.Equal(said ? AgentMessageDispatch.NothingStopped : null, sent.Note);
+        }
+    }
+
     // #261: "Send now" for a message still waiting for the agent.
     [Fact]
     public async Task OwnerPush_SendsAWaitingMessageAsPriority_KeepingItsIdAndSender()
@@ -264,6 +287,18 @@ public class PriorityMessageTests
         Assert.Equal(("m1", "please look at MR 42", true, true), (call.Message.Id, call.Message.Body, call.Message.Priority, call.Message.Interrupt));
         Assert.Equal("Code Reviewer", call.FromTitle);
         Assert.Empty(world.Messages.Added);
+    }
+
+    [Fact]
+    public async Task OwnerPush_ToARunThatTakesNothing_SaysThatNothingWasStopped()
+    {
+        var world = new ControllerWorld { Delivery = { Answer = new MessageDelivery(MessageDeliveryVia.Inbox, "non_interactive") } };
+        world.Messages.Recent.Add(new SessionMessageRecord { Id = "m1", ToSessionId = "coder", Owner = Owner, Body = "hi" });
+
+        var ok = Assert.IsType<OkObjectResult>(await world.Sessions(Owner).PushMessage("coder", "m1",
+            new PushAgentMessageRequest(Interrupt: true), CancellationToken.None));
+
+        Assert.Equal(AgentMessageDispatch.NothingStopped, Assert.IsType<AgentMessageSendResult>(ok.Value).Note);
     }
 
     [Fact]
