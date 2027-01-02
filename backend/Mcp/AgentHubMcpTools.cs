@@ -458,8 +458,8 @@ public sealed class AgentHubMcpTools(
 
     [McpServerTool(Name = "agent_send")]
     [Description("Send a message or task to one of your agents. \"to\" is a session id or a unique title; "
-                 + "scope the lookup with projectId. By default the agent reads it via its in-session "
-                 + "agent_inbox tool; with priority the session tries to push it into the running agent's "
+                 + "scope the lookup with projectId. Ordinary messages can reach the inbox, the Claude mod or the next turn. "
+                 + "With priority the session tries to push it into the running agent's "
                  + "prompt. Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. "
                  + "deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox). "
                  + "deliveryNote explains queue timing when available. An answer is the only proof that it was read.")]

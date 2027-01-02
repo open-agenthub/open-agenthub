@@ -242,6 +242,8 @@ describe('messaging the agent from the session view', () => {
 
     await wrapper.get('[data-send-message-toggle]').trigger('click')
     const card = wrapper.get('[data-send-message]')
+    const status = card.get('[data-send-message-note][role=status]').element
+    expect(status.textContent).toBe('')
     await card.get('[data-send-message-priority]').setValue(false)
     await card.get('[data-send-message-interrupt]').setValue(true)
     expect(card.get('[data-send-message-priority]').element.checked).toBe(true)
@@ -252,7 +254,8 @@ describe('messaging the agent from the session view', () => {
     expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', {
       body: 'Stop and look at MR 42', priority: true, interrupt: true
     })
-    expect(wrapper.get('[data-send-message-note]').text()).toBe('Sent to the running session.')
+    expect(wrapper.get('[data-send-message-note]').element).toBe(status)
+    expect(status.textContent).toBe('Sent to the running session.')
     expect(wrapper.get('[data-send-message-text]').element.value).toBe('')
     // The banner list is refreshed so the pushed message shows up at once.
     expect(mocks.api.listSessionMessages).toHaveBeenCalledTimes(2)

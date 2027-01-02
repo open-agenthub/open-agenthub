@@ -1145,7 +1145,7 @@ function interruptWorkspaceAgent() {
             <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — request delivery during the current turn</label>
             <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — ask to stop the current work first</label>
           </div>
-          <span role="status" v-if="sendNote" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
+          <span role="status" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
         </div>
         <div class="perm-actions">
           <button class="bar-btn primary" data-send-message-submit :disabled="sendBusy || !sendText.trim()" @click="sendMessage">{{ sendBusy ? 'Sending…' : 'Send' }}</button>
