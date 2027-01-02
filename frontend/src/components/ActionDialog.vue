@@ -45,6 +45,7 @@ function close(accepted = false) {
     }
   }
   opener?.focus()
+  if (document.activeElement === document.body) document.querySelector('[data-navigation-toggle]')?.focus()
 }
 function closed(event) {
   if (event.target !== dialog.value || !options.value || dialog.value.open) return

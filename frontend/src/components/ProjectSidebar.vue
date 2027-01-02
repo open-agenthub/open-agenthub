@@ -165,8 +165,11 @@ async function keepProject(project) {
       <SessionList v-else-if="!isCollapsed(group.id) && group.sessions.length" :sessions="group.sessions" :active="active" @organize="organize" @drag-session="dragSession" @drop-session="(event, session) => dropSession(event, group.id, session.id)" @select="$emit('select', $event)" @remove="$emit('remove', $event)" @resume="$emit('resume', $event)" @pause="$emit('pause', $event)" @edit="$emit('edit', $event)" @duplicate="$emit('duplicate', $event)" @share="$emit('share', $event)" />
     </section>
     <p v-if="orderError" role="alert">{{ orderError }}</p>
-    <ActionDialog ref="actionDialog" />
-    <MoveSessionDialog v-if="organizing" :session="organizing.session" :target="organizing.target" :projects="projects" :sessions="sessions" @close="organizing = null" @changed="changed" @reorder="saveOrder" />
+    <!-- A closed phone drawer must never hide a modal that still owns keyboard focus. -->
+    <Teleport to="body">
+      <ActionDialog ref="actionDialog" />
+      <MoveSessionDialog v-if="organizing" :session="organizing.session" :target="organizing.target" :projects="projects" :sessions="sessions" @close="organizing = null" @changed="changed" @reorder="saveOrder" />
+    </Teleport>
     <p v-if="!groups.length" class="none">No matching sessions.</p>
     <button class="new-project" @click="createProject">+ New project</button>
     <ProjectSettingsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @updated="changed" @saved="secretsSaved" />

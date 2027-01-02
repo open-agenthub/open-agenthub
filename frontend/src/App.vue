@@ -502,6 +502,8 @@ function onSearchBlur(event) {
   if (!query.value && !event.currentTarget.contains(event.relatedTarget)) searchOpen.value = false
 }
 function onKey(e) {
+  // A pending form disables its focused control. Escape can then reach the drawer underneath.
+  if (document.querySelector('dialog[open]')) return
   if (e.key === 'Escape' && drawerOpen.value) { closeNavigation(); return }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); void openSearch() }
 }

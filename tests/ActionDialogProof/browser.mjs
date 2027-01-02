@@ -72,6 +72,19 @@ try {
       await shot('session')
       await key('Escape')
       await dialog.waitFor({ state: 'hidden' })
+      if (phone) {
+        for (const open of [() => action('Rename'), () => row.locator('.act[aria-label="Organize session"]').click()]) {
+          await open()
+          await dialog.waitFor()
+          // Simulate a navigation closing the drawer independently of the person using the modal.
+          await page.evaluate(() => document.querySelector('[data-drawer-close-nav]').click())
+          await menu.waitFor({state:'hidden'})
+          assert.ok(await dialog.isVisible())
+          await key('Escape')
+          await dialog.waitFor({state:'hidden'})
+          await page.locator('[data-navigation-toggle]:visible').click()
+        }
+      }
       await action('Color')
       await dialog.waitFor()
       assert.ok(await dialog.locator('.colors').evaluate(el => el.contains(document.activeElement)))
@@ -88,7 +101,10 @@ try {
       const input = dialog.locator('input')
       await input.fill('Reports 2')
       await input.press('Enter')
+      await page.waitForFunction(() => document.querySelector('dialog input')?.disabled &&
+        document.activeElement !== document.querySelector('dialog input'))
       await key('Escape')
+      await page.waitForTimeout(90)
       await key('Escape')
       await dialog.waitFor()
       // The platform can close a dialog directly, without a cancel event.
