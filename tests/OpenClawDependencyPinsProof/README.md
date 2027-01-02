@@ -32,3 +32,12 @@ The work directory holds the 1.2 GB image filesystem and the scan JSON; none of 
   every node-based image and not touched by the pins.
 - `backup create --verify` succeeds; the archive extraction prints `extracted …` for the package
   and `rejected: TAR_ABORT tar entry is a link` for the symlink archive.
+
+## Web reader
+
+Run `node tests/OpenClawDependencyPinsProof/reader.mjs /path/to/openclaw` on
+the installed package before and after the pin. The image proof compares
+the six results byte for byte. It uses local HTML so a website update cannot
+change the comparison. For a live turn, ask the local CLI to use `web_fetch`
+on `https://example.com/` and check for status 200, the readability extractor
+and the Example Domain title in the tool result.
