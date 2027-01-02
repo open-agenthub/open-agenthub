@@ -1,12 +1,12 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, useId } from 'vue'
 import { api } from '../api.js'
-import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretConflicts, secretValueBytes } from '../lib/secrets.js'
+import { DELIVERIES, MAX_SECRET_BYTES, deliveryLabel, secretConflicts, secretPlace, secretValueBytes } from '../lib/secrets.js'
 import SecretValueField from './SecretValueField.vue'
 import SecretConflictNote from './SecretConflictNote.vue'
 
 const props = defineProps({ project: Object, secrets: Array, selected: Array, reload: Function })
-const emit = defineEmits(['stored', 'added', 'cancel'])
+const emit = defineEmits(['library', 'stored', 'added', 'cancel'])
 const busy = defineModel('busy', { type: Boolean })
 const first = ref(null)
 const retry = ref(null)
@@ -16,6 +16,9 @@ const description = ref('')
 const delivery = ref('env')
 const value = ref('')
 const pending = ref(null)
+const uncertain = ref(false)
+const choices = ref(null)
+const review = ref(null)
 const error = ref('')
 const count = ref(null)
 const deliveries = DELIVERIES.filter(d => d.value !== 'browser')
@@ -39,40 +42,88 @@ onMounted(async () => {
   } catch { /* A missing count must not suggest nobody receives the secret. */ }
 })
 
+// A failed response can follow a committed creation. Keep the original library until a read succeeds.
+async function checkCreation() {
+  uncertain.value = true
+  try {
+    const known = new Set(props.secrets.map(s => s.id))
+    const library = await api.listSecrets()
+    const found = library.filter(s => !known.has(s.id) && s.name === name.value.trim() && s.delivery === delivery.value)
+    emit('library', library)
+    uncertain.value = false
+    if (!found.length) {
+      error.value = 'It was not saved. You can try saving again.'
+      return
+    }
+    value.value = ''
+    if (found.length === 1) {
+      pending.value = found[0]
+      error.value = 'Found a new secret in Settings. Retry adding it to this project.'
+    } else {
+      choices.value = found
+      error.value = 'Several new secrets match. Choose which one to add.'
+    }
+  } catch {
+    error.value = 'Could not check whether the secret was saved. Check again before continuing.'
+  }
+}
+
 async function add(existing) {
-  if (busy.value || (!existing && !valid.value) || (existing && clashes(existing))) return
+  if (busy.value || (choices.value && !existing) || (!uncertain.value && !existing && !valid.value)) return
   busy.value = true
   error.value = ''
   try {
-    if (pending.value) {
-      // A lost response can mean the selection is already stored. Repeat only the project sync.
+    if (uncertain.value) return await checkCreation()
+    if (existing) {
+      pending.value = existing
+      choices.value = null
+      value.value = ''
       if (!await props.reload()) throw new Error('Project no longer available.')
       await nextTick()
+      const current = props.secrets.find(s => s.id === existing.id)
+      if (!current || current.name !== existing.name || current.delivery !== existing.delivery) {
+        pending.value = null
+        choices.value = current ? [current] : []
+        error.value = current ? 'This secret changed. Review its new destination before adding it.' : 'This secret no longer exists.'
+        return
+      }
+      pending.value = current
     } else {
-      pending.value = existing || await api.upsertSecret({ name: name.value.trim(), delivery: delivery.value,
-        value: value.value, description: description.value.trim() || null })
+      try {
+        pending.value = await api.upsertSecret({ name: name.value.trim(), delivery: delivery.value,
+          value: value.value, description: description.value.trim() || null })
+      } catch (e) {
+        if (e.status === 400) error.value = e.message
+        else await checkCreation()
+        return
+      }
       value.value = ''
-      if (!existing) emit('stored', pending.value)
+      emit('stored', pending.value)
     }
+    if (clashes(pending.value)) return
     const ids = [...new Set([...attached.value, pending.value.id])]
     const updated = await api.updateProject(props.project.id, { secretIds: ids, secretsVersion: props.project.secretsVersion })
     emit('added', updated, pending.value)
   } catch (e) {
-    if (pending.value) {
-      error.value = 'Saved in Settings → Secrets. Could not confirm project access. ' +
-        (e.status === 400 || e.code === 'secret_copies_pending' ? e.message : 'Retry adding it or check the project settings.')
-    } else error.value = e.status === 400 ? e.message : 'Could not confirm the save. Check Settings → Secrets before retrying.'
+    error.value = 'Saved in Settings → Secrets. Could not confirm project access. ' +
+      (e.status === 400 || e.code === 'secret_copies_pending' ? e.message : 'Retry adding it or check the project settings.')
   } finally {
     busy.value = false
     await nextTick()
-    ;(retry.value || first.value)?.focus()
+    ;(review.value || retry.value || first.value)?.focus()
   }
 }
 </script>
 
 <template>
   <form aria-label="Add project secret" @submit.prevent="add(pending)" @keydown.esc.stop="!busy && emit('cancel')">
-    <template v-if="!pending">
+    <div v-if="choices" ref="review" tabindex="-1">
+      <div v-for="s in choices" :key="s.id">
+        <p>{{ deliveryLabel(s.delivery) }} · {{ secretPlace(s) }} · {{ s.description }} ({{ s.id }})</p>
+        <button type="button" :disabled="busy" @click="add(s)">Add {{ s.name }} ({{ s.id }})</button>
+      </div>
+    </div>
+    <template v-else-if="!pending && !uncertain">
       <label>Name<input ref="first" v-model="name" autocomplete="off" maxlength="64" required :disabled="busy" /></label>
       <div v-if="matches.length" role="status">
         Already stored under this name:
@@ -90,14 +141,17 @@ async function add(existing) {
       <label>Description (optional)<input v-model="description" autocomplete="off" :disabled="busy" /></label>
       <SecretConflictNote :secrets="conflicts(candidate)" subject="Every session in this project" />
     </template>
-    <strong v-else>{{ pending.name }} ({{ pending.id }})</strong>
-    <p>Added immediately, even if you cancel other changes.
+    <template v-else-if="pending">
+      <strong>{{ secretPlace(pending) }} ({{ pending.id }})</strong>
+      <SecretConflictNote :secrets="conflicts(pending)" subject="Every session in this project" />
+    </template>
+    <p>Save and add applies only this secret now. Other changes wait for Save.
       <span v-if="count === null">The number of running sessions following this project is unavailable.</span>
       <span v-else>{{ count }} running {{ count === 1 ? 'session follows' : 'sessions follow' }} this project.</span>
     </p>
     <p v-if="error" role="alert">{{ error }}</p>
     <div class="actions">
-      <button ref="retry" class="primary" :disabled="busy || (!pending && !valid)">{{ pending ? 'Retry adding' : 'Save and add' }}</button>
+      <button v-if="!choices" ref="retry" class="primary" :disabled="busy || (!uncertain && !pending && !valid)">{{ uncertain ? 'Check again' : pending ? 'Retry adding' : 'Save and add' }}</button>
       <button type="button" :disabled="busy" @click="emit('cancel')">Cancel</button>
     </div>
   </form>

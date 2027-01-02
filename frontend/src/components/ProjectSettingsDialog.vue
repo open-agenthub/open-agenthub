@@ -193,7 +193,7 @@ async function recover(e, changes) {
         allowed here unless a session narrows it. Files reach running sessions within about a minute,
         variables at their next start.</p>
       <ProjectSecretForm v-if="adding" v-model:busy="busy" :project="base" :selected="selected" :secrets="secrets"
-        :reload="reload" @stored="stored" @added="added" @cancel="finishAdding" />
+        :reload="reload" @library="secrets = $event" @stored="stored" @added="added" @cancel="finishAdding" />
       <template v-else>
         <button v-if="loaded" ref="trigger" data-project-secret-add type="button" :disabled="busy || outdated" @click="adding = true">Add secret</button>
         <p v-if="notice" class="notice" role="status" data-project-changed>{{ notice }}</p>

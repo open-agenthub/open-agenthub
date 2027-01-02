@@ -70,3 +70,64 @@ it('clears the value and retries only the attachment against the latest selectio
   expect(api.updateProject).toHaveBeenLastCalledWith('p', { secretIds: ['existing', 'new'], secretsVersion: 'v3' })
   w.unmount()
 })
+
+async function uncertain(found) {
+  const w = await dialog()
+  await start(w, created.name)
+  await w.get('input[type=password]').setValue('sample text')
+  api.upsertSecret.mockRejectedValueOnce(new Error())
+  api.listSecrets.mockImplementation(async () => [stored, ...found])
+  await submit(w)
+  return w
+}
+async function submit(w) {
+  await w.get('form').trigger('submit')
+  await flushPromises()
+}
+
+it('recovers the new id after losing the create response and never posts twice', async () => {
+  const w = await uncertain([created])
+  expect(w.find('form input').exists()).toBe(false)
+  expect(w.text()).toContain('Retry adding')
+  await submit(w)
+  expect(api.upsertSecret).toHaveBeenCalledTimes(1)
+  expect(api.updateProject).toHaveBeenCalledWith('p', { secretIds: ['new'], secretsVersion: 'v1' })
+  w.unmount()
+})
+
+it('only checks again until the library answers, then keeps the unsaved value', async () => {
+  const w = await dialog()
+  await start(w, created.name)
+  await w.get('input[type=password]').setValue('sample text')
+  api.upsertSecret.mockRejectedValueOnce(new Error())
+  api.listSecrets.mockRejectedValueOnce(new Error())
+  await submit(w)
+  expect(w.get('form .primary').text()).toBe('Check again')
+  await submit(w)
+  expect(w.text()).toContain('It was not saved')
+  expect(w.get('input[type=password]').element.value).toBe('sample text')
+  expect(api.upsertSecret).toHaveBeenCalledTimes(1)
+  w.unmount()
+})
+
+it('requires a choice between two new ids', async () => {
+  const w = await uncertain([created, { ...created, id: 'other' }])
+  await submit(w)
+  expect(api.updateProject).not.toHaveBeenCalled()
+  await w.findAll('button').find(b => b.text().includes('(other)')).trigger('click')
+  await flushPromises()
+  expect(api.updateProject).toHaveBeenCalledWith('p', { secretIds: ['other'], secretsVersion: 'v1' })
+  w.unmount()
+})
+
+it('asks before attaching an id whose destination changed', async () => {
+  const w = await uncertain([created])
+  api.listSecrets.mockResolvedValue([stored, { ...created, name: 'OTHER', delivery: 'file' }])
+  await submit(w)
+  expect(w.text()).toContain('~/.secrets/OTHER')
+  expect(api.updateProject).not.toHaveBeenCalled()
+  await w.findAll('button').find(b => b.text().includes('Add OTHER')).trigger('click')
+  await flushPromises()
+  expect(w.text()).toContain('OTHER added to this project')
+  w.unmount()
+})

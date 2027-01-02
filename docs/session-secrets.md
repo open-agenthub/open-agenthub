@@ -871,3 +871,11 @@ store a second secret with the same name. Automatically deleting the first could
 remove a secret already in use. Saving the entire dialog would also publish
 unrelated edits, so those remain local until Save. The immediate addition survives
 Cancel. No project-specific copy of the value or new grant mechanism is needed.
+
+If creation has an uncertain outcome, the form compares the library with the ids
+known before the request. It offers Retry for one new matching name and delivery,
+asks the owner to choose among several, and keeps the unsaved value when no match
+was found. While the library cannot be read, only Check again is available.
+A name match alone cannot identify a secret. Before retrying an attachment the
+form checks the id, name and delivery again. The latter two determine the variable
+or file path. A changed destination needs an explicit choice.
