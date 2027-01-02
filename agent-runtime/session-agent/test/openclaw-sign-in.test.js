@@ -111,10 +111,49 @@ test('a token that doctor renews during the import reaches the hub, also when th
   assert.equal(auth().profiles['openai:one'].refresh, 'refresh-renewed');
 });
 
+test('what is left of one account never comes back after a change to another, though both have the same id', async t => {
+  const { root, env, doctor, save, auth, text } = place(t), secret = path.join(root, 'secret.json'), ID = 'openai:default';
+  const a = JSON.stringify(store(ID, 'refresh-A', 1000)), b = JSON.stringify(store(ID, 'refresh-B', 1500));
+  const running = async () => { fs.writeFileSync(secret, a); prepare(undefined, env); prepare(secret, env); await importPending(env, { run: doctor }); save(store(ID, 'refresh-A2', 9000)); };
+  const starts = async () => { prepare(secret, env); await importPending(env, { run: doctor }); exportStore(env); return [readStore(env).profiles[ID].refresh, auth().profiles[ID].refresh]; };
+  await running(); // control: the same secret
+  assert.deepEqual(await starts(), ['refresh-A2', 'refresh-A2']);
+  await running(); // the hub has B, and nobody told this pod
+  fs.writeFileSync(secret, b);
+  assert.deepEqual(await starts(), ['refresh-B', 'refresh-B']);
+  await running(); // told, but the container ended before the import
+  leaveForStart(Buffer.from(b), env);
+  fs.writeFileSync(secret, b);
+  assert.deepEqual(await starts(), ['refresh-B', 'refresh-B']);
+  await running(); // and the mounted secret still is the old one
+  leaveForStart(Buffer.from(b), env);
+  assert.deepEqual(await starts(), ['refresh-B', 'refresh-B']);
+  await running(); // ended in the middle of the import of A, which doctor had renewed
+  leaveForStart(Buffer.from(a), env);
+  await assert.rejects(importPending(env, { run: async () => { save(store(ID, 'refresh-A3', 9500)); return { code: null, late: true }; } }));
+  fs.writeFileSync(secret, b);
+  assert.deepEqual(await starts(), ['refresh-B', 'refresh-B']);
+  await running(); // sent to the hub, which mounts exactly that, written in another order
+  exportStore(env);
+  const sent = JSON.parse(text(env.OPENCLAW_AUTH_FILE));
+  fs.writeFileSync(secret, JSON.stringify({ profiles: { [ID]: Object.fromEntries(Object.entries(sent.profiles[ID]).reverse()) }, version: 1 }));
+  save(store(ID, 'refresh-A4', 9900));
+  assert.deepEqual(await starts(), ['refresh-A4', 'refresh-A4']);
+  // The same file by chance, but the accounts name themselves.
+  const named = (refresh, expires, accountId) => ({ version: 1, profiles: { [ID]: { ...store(ID, refresh, expires).profiles[ID], accountId } } });
+  await running();
+  fs.writeFileSync(secret, JSON.stringify(named('refresh-A', 1000, 'x')));
+  prepare(undefined, env); prepare(secret, env); await importPending(env, { run: doctor });
+  save(named('refresh-Y', 9999, 'y'));
+  assert.equal((await starts())[0], 'refresh-A');
+});
+
 test('a container that ended without a word does not lose a token renewed just before', async t => {
   const { root, env, doctor, save, auth, text } = place(t), secret = path.join(root, 'secret.json');
   const body = JSON.stringify(both(store('openai:one', 'refresh-old', 1000), store('openai:two', 'refresh-two', 5000)));
   fs.writeFileSync(secret, body);
+  prepare(secret, env);
+  await importPending(env, { run: doctor });
   save(both(store('openai:one', 'refresh-renewed', 2000), store('openai:two', 'refresh-stale', 3000), store('openai:gone', 'refresh-gone', 9000)));
   prepare(secret, env);
   assert.equal(readStore(env), null);

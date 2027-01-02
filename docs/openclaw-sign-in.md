@@ -36,7 +36,9 @@ A provider can spend the old token when it renews one. A renewed one must theref
 
 - **When a pod stops**, the server lets the watcher look once more.
 - **When a container ends without a word**, for example out of memory, the next start in the same pod reads what is left in OpenClaw's database before it
-  removes it. Of the same account the sign-in that is valid longer counts. Lost with the pod itself is only what was renewed in the last 30 seconds.
+  removes it. The sign-in that is valid longer counts, but only if it comes from the very file that the hub has. The session remembers the hashes of
+  what it was given and has sent. *Rejected: comparing the id of the account*, because `openai:default` can be two different accounts. After a change the
+  old one would come back and replace the new one in the hub. Lost with the pod itself is only what was renewed in the last 30 seconds.
 
 ## What else goes with the two folders
 

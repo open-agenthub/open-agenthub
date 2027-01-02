@@ -27,7 +27,7 @@ function resolvePaths(env = process.env) {
     authFile: env.OPENCLAW_AUTH_FILE || path.join(stateDir, 'auth-profiles.json'),
     shared: path.join(stateDir, 'state', 'openclaw.sqlite'),
     // Outside the state directory, which is archived. `pending` waits for the next start. `imported` says what OpenClaw had
-    // right after an import, and which accounts it did not take.
+    // right after an import, which accounts it did not take, and in `known` which files of the hub its sign-in comes from.
     pending: path.join(env.AGENTHUB_OPENCLAW_SIGN_IN_DIR || '/tmp/agenthub-openclaw-sign-in', 'pending.json'),
     imported: path.join(env.AGENTHUB_OPENCLAW_SIGN_IN_DIR || '/tmp/agenthub-openclaw-sign-in', 'imported.json')
   };
@@ -46,12 +46,16 @@ function parse(text) {
 }
 
 const readJson = file => { try { return parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
-// What OpenClaw was given and what it has are not the same text, so only its own two states are compared.
-const digest = store => sha256(Buffer.from(JSON.stringify(store.profiles)));
+const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(key => [key, sorted(value[key])])) : value;
+// Of the accounts alone and in any order: OpenClaw, the hub and this file need not write them alike.
+const digest = store => sha256(Buffer.from(JSON.stringify(sorted(store.profiles))));
+const MAX_KNOWN = 32;
 
 // Doctor itself renews a sign-in that has expired, so "imported" does not mean "the same as before".
 const renewed = (given, own) => ['access', 'refresh', 'token', 'key'].some(field => own[field] !== given[field]);
-const fresher = (own, given) => own?.type === 'oauth' && own.provider === given.provider && own.expires > given.expires;
+const fresher = (own, given) => own?.type === 'oauth' && own.provider === given.provider && own.expires > given.expires &&
+  ['accountId', 'email'].every(field => !own[field] || !given[field] || own[field] === given[field]);
 
 /**
  * The sign-ins OpenClaw has now. Null when it has none. Throws when the database does not look as expected: a caller must
@@ -90,6 +94,9 @@ function exportStore(env = process.env) {
   // OpenClaw keeps the order of the accounts somewhere else.
   if (before?.order && !merged.order) merged.order = before.order;
   if (before && JSON.stringify(before) === JSON.stringify(merged)) return false;
+  // Before the file itself: the watcher can send it at any moment.
+  const known = [...start?.known ?? [], digest(merged)].slice(-MAX_KNOWN);
+  writeCredentialFile(imported, JSON.stringify({ ...start, known }));
   writeCredentialFile(authFile, JSON.stringify(merged, null, 2) + '\n');
   return true;
 }
@@ -128,28 +135,37 @@ const waiting = (env = process.env) => fs.existsSync(resolvePaths(env).pending);
 /**
  * At the start of a container: the sign-in of the secret, and then no trace of any other. A container that ended without a
  * word, out of memory for example, leaves OpenClaw's database in the pod. A token renewed in its last seconds is only
- * there, and the one in the secret may be worthless by then. So for the same account the one that is valid longer counts.
+ * there, and the one in the secret may be worthless by then. It counts if it is valid longer, but only if it comes from
+ * the very file that is in the secret. Two accounts can have the same id, "openai:default": after a change of the account the
+ * old one would otherwise come back, and the watcher would write it over the new one in the hub.
  */
 function prepare(secret, env = process.env) {
-  const { authFile, pending } = resolvePaths(env);
+  const { authFile, imported, pending } = resolvePaths(env);
   let left = null;
   try { left = readStore(env); } catch { /* then the secret is all there is */ }
+  let known = readJson(imported)?.known ?? [];
   // An import that was cut off has removed the database already.
-  const cutOff = readJson(pending);
-  if (!left && cutOff?.newer) left = cutOff;
+  const waited = readJson(pending);
+  if (!left && waited?.newer) { left = waited; known = waited.known ?? []; }
   fs.rmSync(path.dirname(pending), { recursive: true, force: true });
   clean(env);
   if (!secret || !fs.existsSync(secret)) return;
-  const body = fs.readFileSync(secret), store = parse(body.toString('utf8'));
+  let body = fs.readFileSync(secret), store = parse(body.toString('utf8'));
+  // A mounted secret follows a change of the account with a delay. Then it still is the one from before, and the new one waits.
+  if (validStore(store) && known.includes(digest(store)) && validStore(waited) && !waited.newer && !known.includes(digest(waited))) {
+    store = waited;
+    body = Buffer.from(JSON.stringify(waited));
+  }
+  const origin = validStore(store) ? digest(store) : '';
   let newer = false;
   for (const [id, profile] of Object.entries(validStore(store) ? store.profiles : {})) {
-    if (!fresher(left?.profiles?.[id], profile)) continue;
+    if (!known.includes(origin) || !fresher(left?.profiles?.[id], profile)) continue;
     store.profiles[id] = left.profiles[id];
     newer = true;
   }
   // The file is what the hub has. The watcher sends what differs from it, so a newer one is written after the import.
   writeCredentialFile(authFile, body);
-  leaveForStart(newer ? Buffer.from(JSON.stringify({ ...store, newer })) : body, env);
+  leaveForStart(newer ? Buffer.from(JSON.stringify({ ...store, newer, known })) : body, env);
 }
 
 /** Runs doctor in a process group of its own and ends all of it: a child that goes on would write into the next try. */
@@ -176,13 +192,15 @@ function runDoctor(env, timeout = IMPORT_MS) {
 /** Resolves to the number of accounts OpenClaw did not take. Rejects when it took none. */
 async function importPending(env = process.env, { run = runDoctor } = {}) {
   const { agentDir, imported, pending } = resolvePaths(env);
-  const { newer, ...given } = parse(fs.readFileSync(pending, 'utf8'));
+  const { newer, known: before, ...given } = parse(fs.readFileSync(pending, 'utf8'));
+  const known = before ?? [digest(given)];
   const wanted = Object.entries(given.profiles);
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'openclaw-sign-in-'));
   try {
     // OpenClaw never replaces a sign-in it has, so the one of another account would stay.
     clean(env);
-    fs.rmSync(imported, { force: true });
+    // Before doctor: it can renew the sign-in, and the container can end right then.
+    writeCredentialFile(imported, JSON.stringify({ known }));
     fs.mkdirSync(agentDir, { recursive: true, mode: 0o700 });
     writeCredentialFile(path.join(agentDir, 'auth-profiles.json'), JSON.stringify(given));
     // A configuration of its own, so that the session's is not rewritten. With an OpenAI sign-in doctor would otherwise
@@ -195,7 +213,7 @@ async function importPending(env = process.env, { run = runDoctor } = {}) {
     if (late || leftOut.length === wanted.length) throw new Error(late ? 'it took too long' : code === null ? 'openclaw could not be started' : `doctor ended with code ${code}`);
     // Without a digest the watcher sends what OpenClaw has: the hub does not know a newer one yet.
     const news = newer || wanted.some(([id, profile]) => store.profiles[id] && renewed(profile, store.profiles[id]));
-    writeCredentialFile(imported, JSON.stringify({ digest: news ? '' : digest(store), leftOut: Object.fromEntries(leftOut) }));
+    writeCredentialFile(imported, JSON.stringify({ digest: news ? '' : digest(store), leftOut: Object.fromEntries(leftOut), known }));
     fs.rmSync(pending, { force: true });
     return leftOut.length;
   } catch (error) {
@@ -203,7 +221,7 @@ async function importPending(env = process.env, { run = runDoctor } = {}) {
     let store = null;
     try { store = readStore(env); } catch { /* nothing to keep */ }
     const kept = wanted.filter(([id, profile]) => fresher(store?.profiles[id], profile));
-    if (kept.length) writeCredentialFile(pending, JSON.stringify({ ...given, profiles: { ...given.profiles, ...Object.fromEntries(kept.map(([id]) => [id, store.profiles[id]])) }, newer: true }));
+    if (kept.length) writeCredentialFile(pending, JSON.stringify({ ...given, profiles: { ...given.profiles, ...Object.fromEntries(kept.map(([id]) => [id, store.profiles[id]])) }, newer: true, known }));
     throw error;
   } finally {
     removeCopies(env);
