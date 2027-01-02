@@ -15,6 +15,9 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
 
     public sealed record Identity(string Launch, int Number);
 
+    /// <summary>What the pod did with a guarded input. <paramref name="Draft"/>: somebody has used the prompt (#1210).</summary>
+    public sealed record Answer(bool Accepted, bool Draft = false);
+
     public sealed record Question(bool MultiSelect, IReadOnlyList<string> Options);
 
     /// <summary>How a reply goes into the terminal. A choice is one key; an Enter after it would answer
@@ -45,7 +48,7 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
 
     /// <summary>Reads an activity frame into a <see cref="Report"/> and the pod's word on a guarded input into
     /// <paramref name="accepted"/>. False for everything else that comes over the connection.</summary>
-    public static bool TryRead(ReadOnlySpan<byte> frame, out Report? report, out bool? accepted)
+    public static bool TryRead(ReadOnlySpan<byte> frame, out Report? report, out Answer? accepted)
     {
         (report, accepted) = (null, null);
         if (!frame.StartsWith("{\"type\":\"agenthub\""u8)) return false;
@@ -54,7 +57,7 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
             var reader = new Utf8JsonReader(frame);
             using var json = JsonDocument.ParseValue(ref reader);
             var root = json.RootElement;
-            if (Is(root, "subtype", "input")) accepted = root.GetProperty("accepted").GetBoolean();
+            if (Is(root, "subtype", "input")) accepted = new(root.GetProperty("accepted").GetBoolean(), Is(root, "reason", "person_typed"));
             if (!Is(root, "subtype", "activity")) return accepted is not null;
             int? guard = root.TryGetProperty("guard", out var number) ? number.GetInt32() : null;
             // An idle CLI can report unknown until its first turn. Only a ready prompt identifies that case.
@@ -81,7 +84,8 @@ public sealed record AgentDialog(string Reason, IReadOnlyList<AgentDialog.Questi
             [.. question.GetProperty("options").EnumerateArray().Select(option => option.GetProperty("label").GetString() ?? "")]);
 }
 
-/// <summary>The reply was not entered: the agent shows a dialog that it does not answer, or may show one.</summary>
+/// <summary>The reply was not entered: the agent shows a dialog that it does not answer, or may show one, or its prompt
+/// may hold a person's draft.</summary>
 public sealed class AgentDialogOpenException(AgentDialogOpenException.Reply takes, bool firstWriteRefused = false) : Exception("The agent's open dialog cannot take this reply.")
 {
     public enum Reply
@@ -91,7 +95,9 @@ public sealed class AgentDialogOpenException(AgentDialogOpenException.Reply take
         /// <summary>The number of an option would have been taken.</summary>
         Number,
         /// <summary>The pod did not say whether a dialog is open.</summary>
-        Unknown
+        Unknown,
+        /// <summary>No dialog: somebody has used the prompt and may have left a draft there.</summary>
+        Draft
     }
 
     public bool FirstWriteRefused { get; } = firstWriteRefused;

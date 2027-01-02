@@ -122,10 +122,10 @@ test('of a reply from a chat only the text is typed, and a person keeps every ke
 
 test('a CLI that reads plain keys one by one gets a reply as one paste, and a number as a key', async () => {
   const { input, turn, writes } = await agent({ turnHooks: true, pastesReplies: true });
-  for (const data of ['Great! go', '\r', '\x1b[200~Great! go\x1b[201~']) await input(data, true, 'launch-a');
+  for (const data of ['Great! go', '\r', '\x1b[200~Great! go\x1b[201~', '\r']) await input(data, true, 'launch-a');
   await input('mine', true);
   await turn('prompt');
   await turn('question', { questions: [{ question: 'Which?' }] });
   await input('2', 1, 'launch-a');
-  assert.deepEqual(writes, ['\x1b[200~Great! go\x1b[201~', '\r', '\x1b[200~Great! go\x1b[201~', 'mine', '2']);
+  assert.deepEqual(writes, ['\x1b[200~Great! go\x1b[201~', '\r', '\x1b[200~Great! go\x1b[201~', '\r', 'mine', '2']);
 });

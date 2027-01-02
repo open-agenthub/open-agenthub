@@ -55,6 +55,8 @@ test('target holds user input until native evidence and archive checkpoint, but 
   assert.equal((await route(h, 'release')).status, 200);
   socket.emit('message', JSON.stringify({ type: 'input', data: 'after handover' }));
   assert.equal(h.terminals[0].writes.at(-1), 'after handover');
+  // Sent, so that it is no draft the switch would have to wait for.
+  socket.emit('message', JSON.stringify({ type: 'input', data: '\r' }));
   assert.equal((await route(h, 'release')).status, 200);
   clock = 11_000;
   await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event: 'prompt' }), '127.0.0.1');

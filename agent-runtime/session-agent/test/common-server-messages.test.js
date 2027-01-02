@@ -567,7 +567,12 @@ test('a chat reply is not added to what a person left in the prompt (#1210)', as
     assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' }, name);
     assert.deepEqual(world.harness.terminals[0].writes, before, name);
 
-    // The next submitted prompt frees it.
+    // The next message frees it, once the CLI sits at its prompt and has nothing queued.
+    world.advance(10);
+    world.harness.terminals[0].emitData('redrawn');
+    world.advance(2_000);
+    world.type('next');
+    world.type('\r');
     world.advance(10);
     await turn(world.harness, 'prompt');
     await turn(world.harness, 'stop');
@@ -681,5 +686,140 @@ test('a command from the page does not hide what somebody else types at the same
     await page('\r');
     if (when === 2) otherTypes();
     assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' }, name);
+  }
+});
+
+// A CLI reports a submitted prompt late. What was typed after its Enter is a draft all the same.
+test('a late prompt report does not free what was typed after the Enter (#1210)', async () => {
+  const cases = {
+    'a fast typist': [['first', '\r', 'second draft'], 10, false],
+    'a message queued during a turn': [['first', '\r', 'second draft'], 5_000, true],
+    'text and Enter in one frame, then a letter': [['first\r', 's'], 10, false],
+    'two messages, one report': [['first', '\r', 'second', '\r'], 10, false],
+    'a line break made with a backslash': [['first', '\r', 'dra\\', '\r'], 10, false],
+    'a line break made with Alt': [['first', '\r', 'dra', '\x1b\r'], 10, false],
+    'a paste that ends with a line break': [['first', '\r', '\x1b[200~two\r\x1b[201~'], 10, false]
+  };
+  for (const [name, [keys, later, running]] of Object.entries(cases)) {
+    const world = await finishedTurn();
+    if (running) await turn(world.harness, 'prompt');
+    for (const key of keys) world.socket.emit('message', JSON.stringify({ type: 'input', data: key }));
+    world.advance(later);
+    if (running) await turn(world.harness, 'stop');
+    await turn(world.harness, 'prompt');
+    const before = [...world.harness.terminals[0].writes];
+    assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' }, name);
+    assert.deepEqual(world.harness.terminals[0].writes, before, name);
+  }
+  // Two queued messages with a report each leave nothing.
+  const world = await finishedTurn();
+  for (const key of ['first', '\r', 'second', '\r']) world.type(key);
+  await turn(world.harness, 'prompt');
+  await turn(world.harness, 'stop');
+  await turn(world.harness, 'prompt');
+  assert.deepEqual(await chatReply(world), { delivered: 'pty' });
+});
+
+// How the hub sends a reply to a running session (backend/Services/AgentTerminal.cs): the text, then its Enter.
+const hubFrame = async (world, socket, data, guard = true) => {
+  const sent = socket.sent.length;
+  let answer = null;
+  socket.emit('message', JSON.stringify({ type: 'input', data, guard, launch: null }));
+  await drive(world.runTimers, () => {
+    // The screen shows what was typed.
+    const last = world.harness.terminals[0].writes.at(-1);
+    if (last && last !== '\r') world.harness.terminals[0].emitData(last);
+    world.advance(100);
+    const frame = socket.sent.slice(sent).find(line => line.includes('"subtype":"input"'));
+    if (frame) answer = JSON.parse(frame);
+    return answer !== null;
+  });
+  return { accepted: answer.accepted, ...(answer.reason ? { reason: answer.reason } : {}) };
+};
+async function hubReply(world, text, between = () => {}) {
+  const socket = new FakeSocket();
+  world.harness.runtime.webSocketServer.connect(socket, '/');
+  const first = await hubFrame(world, socket, text);
+  if (!first.accepted) return first;
+  await between(socket);
+  return hubFrame(world, socket, '\r');
+}
+const REFUSED = { accepted: false, reason: 'person_typed' };
+
+test('a reply to a running session is not added to a draft either (#1210)', async () => {
+  const world = await finishedTurn();
+  const writes = world.harness.terminals[0].writes;
+  world.type('my draft');
+  const before = [...writes];
+  assert.deepEqual(await hubReply(world, 'from the phone'), REFUSED);
+  assert.deepEqual(writes, before);
+
+  const between = await finishedTurn();
+  assert.deepEqual(await hubReply(between, 'from the phone', () => between.type('x')), REFUSED);
+  assert.deepEqual(between.harness.terminals[0].writes, ['x'], 'nothing of the reply stays next to the key');
+});
+
+test('a reply whose Enter never comes writes nothing (#1210)', async () => {
+  const world = await finishedTurn();
+  assert.deepEqual(await hubReply(world, 'from the phone', () => world.advance(6_000)), { accepted: false });
+  assert.deepEqual(world.harness.terminals[0].writes, []);
+});
+
+test('whole texts sent one after the other in one turn all arrive (#1210)', async () => {
+  const ways = { chat: (world, text) => hubReply(world, text), page: (world, text) => pageCommand(world, text).then(() => ({ accepted: true })) };
+  for (const order of [['chat', 'chat'], ['page', 'chat'], ['page', 'page', 'chat', 'chat']]) {
+    for (const running of [false, true]) {
+      const world = await finishedTurn();
+      if (running) await turn(world.harness, 'prompt');
+      for (const [index, way] of order.entries())
+        assert.deepEqual(await ways[way](world, 'message ' + index), { accepted: true }, order.join() + ' ' + index);
+      assert.equal(world.harness.terminals[0].writes.filter(data => data === '\r').length, order.length);
+    }
+  }
+});
+
+test('a text that can stay in the prompt after its Enter holds until the CLI reports it (#1210)', async () => {
+  for (const text of ['look at @READ', '/foo']) {
+    const world = await finishedTurn();
+    assert.deepEqual(await hubReply(world, text), { accepted: true });
+    assert.deepEqual(await hubReply(world, 'next'), REFUSED, text);
+    await turn(world.harness, 'prompt');
+    assert.deepEqual(await hubReply(world, 'next'), { accepted: true }, text);
+  }
+});
+
+test('the answer to an open question is typed although there is a draft (#1210)', async () => {
+  const world = await finishedTurn();
+  await turn(world.harness, 'prompt');
+  world.type('my draft');
+  await turn(world.harness, 'question');
+  const socket = new FakeSocket();
+  world.harness.runtime.webSocketServer.connect(socket, '/');
+  assert.deepEqual(await hubFrame(world, socket, '1', 1), { accepted: true });
+  assert.equal(world.harness.terminals[0].writes.at(-1), '1');
+});
+
+test('a stop in the page holds: a CLI puts the stopped message back into its prompt (#1210)', async () => {
+  const world = await finishedTurn();
+  await pageCommand(world, 'do it');
+  await turn(world.harness, 'prompt');
+  world.socket.emit('message', JSON.stringify({ type: 'interrupt', stop: true }));
+  await turn(world.harness, 'stop');
+  assert.deepEqual(await hubReply(world, 'from the phone'), REFUSED);
+});
+
+test('an answer is not typed while the CLI leaves the keys to the prompt (#1210)', async () => {
+  const { questionWaitsForPrompt } = require('../../claude/driver');
+  for (const line of ['  Send or clear your message to answer · ctrl+s to stash', '  You can answer in a moment']) {
+    const world = await finishedTurn({ terminalApprovals: () => false, questionWaitsForPrompt });
+    await turn(world.harness, 'prompt');
+    await turn(world.harness, 'question');
+    const socket = new FakeSocket();
+    world.harness.runtime.webSocketServer.connect(socket, '/');
+    world.harness.terminals[0].emitData('\x1b[2J\x1b[HWhich colour?\r\n  1. Red\r\n' + line);
+    assert.deepEqual(await hubFrame(world, socket, 'Green', 1), REFUSED);
+    assert.deepEqual(world.harness.terminals[0].writes, []);
+    world.harness.terminals[0].emitData('\x1b[2J\x1b[HWhich colour?\r\n  1. Red\r\n  Enter to select');
+    assert.deepEqual(await hubFrame(world, socket, 'Green', 1), { accepted: true });
   }
 });

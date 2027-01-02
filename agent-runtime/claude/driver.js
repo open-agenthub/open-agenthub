@@ -307,6 +307,9 @@ module.exports = {
   stopKeys: ['\x03'],
   isTurnInterrupt: data => data === '\x1b' || data === '\x03',
   fleetNextTurn: false,
+  // With a draft or a queued message in its prompt Claude Code 2.1.358 shows a question but leaves the keys to the prompt.
+  questionWaitsForPrompt: rows => rows.some(row =>
+    /^\s*(?:Send or clear your message to answer|You can answer in a moment)\b/.test(row)),
   slashCommands: require('./slash-commands'),
   modelEvidence: 'transcript',
   name: 'Claude',

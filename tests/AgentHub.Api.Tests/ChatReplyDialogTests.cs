@@ -149,7 +149,8 @@ public class ChatReplyDialogTests
     public void TheChatSaysWhatIsPossible()
     {
         Assert.EndsWith("open the session: https://hub.example.com/s/s1", ChatFormatting.DialogAnswer(Reply.Number, "https://hub.example.com/s/s1"));
-        Assert.All(Enum.GetValues<Reply>(), takes => Assert.StartsWith("Your reply was not sent", ChatFormatting.DialogAnswer(takes, null)));
+        Assert.Equal(ChatFollowUps.PersonTyped + " https://hub.example.com/s/s1", ChatFormatting.DialogAnswer(Reply.Draft, "https://hub.example.com/s/s1"));
+        Assert.All(Enum.GetValues<Reply>().Except([Reply.Draft]), takes => Assert.StartsWith("Your reply was not sent", ChatFormatting.DialogAnswer(takes, null)));
         Assert.EndsWith("in the session.", ChatFormatting.DialogAnswer(Reply.None, null));
     }
 

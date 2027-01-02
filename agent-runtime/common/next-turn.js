@@ -20,6 +20,7 @@
 const { formatFleetMessage, SUBMIT_PAUSE_MS, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
 const { detectMenu } = require('./cli-menu');
 const { PASTE_START, PASTE_END, typedText, typedMessage } = require('./typed-text');
+const { createPromptTracker } = require('./prompt-tracker');
 
 // The CLI's own spinner redraws several times a second while a turn runs (Codex 0.160.0: faster
 // than the Workspace's 150 ms menu check, #166). A second and a half without output is well past
@@ -111,13 +112,21 @@ function createNextTurnDelivery(options) {
   let startup = null;
   let lastPrompt = 0;
   let lastPersonInput = 0;
-  // The same without keys that leave nothing in the prompt box, such as the answer to a dialog. A person who answers
-  // a question from a chat would otherwise be refused the next reply there, and could not free the prompt from there.
-  let lastPromptKey = 0;
-  // Counts them: two people can press a key in the same millisecond.
-  let promptKeys = 0;
-  const countPromptKey = at => { lastPromptKey = at; promptKeys++; };
+  const promptBox = createPromptTracker();
   let lastOutput = 0;
+  let lastEnter = 0;
+  // Keys held back while a text is typed in. They reach the CLI after its Enter, so they count after it too.
+  let keysAfterTyping = [];
+  // A CLI that sits quiet at its prompt after the last Enter has nothing queued any more.
+  const settlePrompt = idle => {
+    if ((idle || state !== 'busy') && lastOutput > lastEnter && now() - lastOutput >= IDLE_QUIET_MS) promptBox.settle();
+  };
+  const pressEnter = term => { settlePrompt(false); lastEnter = now(); promptBox.enter(); term.write('\r'); };
+  const countKeysAfterTyping = () => {
+    const keys = keysAfterTyping;
+    keysAfterTyping = [];
+    for (const data of keys) { if (promptBox.keys(data)) lastEnter = now(); }
+  };
   let chained = 0;
   // A message the hub said this pod would deliver and nothing has taken yet.
   let paused = false;
@@ -172,15 +181,15 @@ function createNextTurnDelivery(options) {
 
   /** The agent's turn hooks: "prompt", "permission" and "question" mean it works; "stop" ends a turn and is
    * answered with the next one's text when there is something to deliver. */
-  async function turnEvent(event) {
+  async function turnEvent(event, { continued = false } = {}) {
     if (event === 'prompt' || event === 'permission' || event === 'question') {
       if (event === 'prompt') {
         lastPrompt = now();
+        if (!continued) promptBox.reported();
         if (typing) typedSubmitted = true;
         if (keysDuringTyping) {
           keysDuringTyping = false;
           lastPersonInput = lastPrompt;
-          countPromptKey(lastPrompt);
         }
       }
       state = 'busy';
@@ -226,6 +235,8 @@ function createNextTurnDelivery(options) {
     // narrowly) is not held back by keys that left none.
     const draftChecked = ignoreDraft || (actions.length > 0 && actions[0].ignoreDraft);
     if (!draftChecked && lastPersonInput > 0 && lastPersonInput >= lastPrompt) return 'person_typed';
+    // A late prompt report makes keys look older than the prompt it belongs to.
+    if (!draftChecked && promptBox.held) return 'person_typed';
     if (typing) return 'typing';
     if (now() - lastOutput < IDLE_QUIET_MS) return 'output';
     return screenSize ? null : 'no_screen';
@@ -237,7 +248,7 @@ function createNextTurnDelivery(options) {
    * is out). False means the text may still sit in the prompt box, null that nothing was typed.
    * A dialog can open during the pause, so each write checks again (#1032).
    */
-  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id, deferred } = {}) {
+  async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id, deferred, keys, leaves = 'report' } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
     // Without control characters no text can end the paste early and turn its rest into keys.
     text = typedText(text);
@@ -261,7 +272,7 @@ function createNextTurnDelivery(options) {
       typedIds.add(id);
       if (typedIds.size > 64) typedIds.delete(typedIds.values().next().value);
     }
-    term.write(PASTE_START + text + PASTE_END);
+    term.write(keys ?? PASTE_START + text + PASTE_END);
     const tail = shownTail(text);
     await wait(SUBMIT_PAUSE_MS);
     // Counted in polls rather than against the clock, so a clock that stands still cannot keep
@@ -276,12 +287,16 @@ function createNextTurnDelivery(options) {
     }
     if (!await guard(text)) return false;
     if (!confirm) {
-      term.write('\r');
+      if (leaves === 'text') promptBox.text();
+      if (leaves === 'nothing') term.write('\r');
+      else pressEnter(term);
       return true;
     }
     for (let attempt = 0; attempt < 2; attempt++) {
       if (attempt && !await guard(text)) return false;
-      term.write('\r');
+      // The second Enter is for the same message: together they bring one report.
+      if (attempt) term.write('\r');
+      else pressEnter(term);
       for (let poll = 0; poll < SUBMIT_CONFIRM_MS / POLL_MS && !typedSubmitted; poll++) await wait(POLL_MS);
       if (typedSubmitted) return true;
       log('next-turn: no prompt event ' + SUBMIT_CONFIRM_MS + ' ms after Enter' + (attempt ? '' : '; pressing it once more'));
@@ -335,13 +350,14 @@ function createNextTurnDelivery(options) {
       // take a key such as Ctrl+C, which interrupts a turn that did start and quits an OpenCode
       // whose box is already empty.
       held = messages.concat(held);
-      if (submitted === false) countPromptKey(lastPersonInput = now());
+      if (submitted === false) { lastPersonInput = now(); promptBox.text(); }
       state = 'idle';
       log('next-turn: typed message not submitted; ' + messages.length + ' message(s) wait for the next Stop');
       return false;
     } finally {
       typing = null;
       typedSubmitted = false;
+      countKeysAfterTyping();
       busyTaking = false;
       release();
     }
@@ -352,28 +368,33 @@ function createNextTurnDelivery(options) {
    * once it shows. Resolves false when the CLI did not take it; what is left in the prompt box
    * then counts as a draft, as on the idle path. With `unlessTyped` it resolves null and types nothing when a
    * person has used the prompt since the last submitted one (#1210).
+   * A whole text on a free prompt leaves it free at its Enter: the CLI has sent or queued it, and a second message in
+   * the same turn must arrive too. `leaves: 'text'` is for one that can stay there until the CLI reports it, 'nothing'
+   * for a command that brings no report. `keys` is what is written instead of a paste, without waiting for the report.
    */
-  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id, deferred, unlessTyped = false } = {}) {
+  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id, deferred, unlessTyped = false, keys, leaves } = {}) {
     while (typing) await typing.catch(() => {});
     // No await from here to `typing`: from then on a person's keys are held back until the text is submitted.
-    if (unlessTyped && lastPromptKey > 0 && lastPromptKey >= lastPrompt) return null;
+    if (unlessTyped && promptBox.held) return null;
     // During a turn the CLI queues the Enter and reports the prompt only when the turn ends —
     // Codex 0.160.0 when the running turn was done, which can be any time later. There is no
     // event to wait for then; the paste on the screen is the check.
-    const confirm = interrupt || state !== 'busy';
+    const confirm = keys === undefined && (interrupt || state !== 'busy');
     typedSubmitted = false;
-    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm, id, deferred })
+    typing = typeAndSubmit(term, text, scrollback, screenSize, { interrupt, confirm, id, deferred, keys, leaves })
       .then(async submitted => { await wait(SUBMIT_PAUSE_MS); return submitted; });
     try {
       const submitted = await typing;
       if (submitted === false) {
-        countPromptKey(lastPersonInput = now());
+        lastPersonInput = now();
+        promptBox.text();
         log('next-turn: typed priority message not submitted');
       }
       return Boolean(submitted);
     } finally {
       typing = null;
       typedSubmitted = false;
+      countKeysAfterTyping();
     }
   }
 
@@ -389,7 +410,7 @@ function createNextTurnDelivery(options) {
       if ((tail && screen.includes(tail)) || PASTE_PLACEHOLDER.test(screen)) {
         typedSubmitted = false;
         if (!await guard(text)) return false;
-        term.write('\r');
+        pressEnter(term);
         for (let poll = 0; poll < SUBMIT_CONFIRM_MS / POLL_MS && !typedSubmitted; poll++) await wait(POLL_MS);
         return typedSubmitted;
       }
@@ -438,21 +459,26 @@ function createNextTurnDelivery(options) {
       state = 'unknown';
       chained = 0;
       keysDuringTyping = false;
+      promptBox.settle();
     },
     agentOutput() { lastOutput = now(); },
-    personInput(data, { leavesPrompt = false } = {}) {
+    /** `idle` is what the server knows besides the hooks: a turn that was interrupted ends without one. */
+    personInput(data, { leavesPrompt = false, idle = false } = {}) {
       if (isTerminalReply(data)) return;
       lastPersonInput = now();
-      if (!leavesPrompt) countPromptKey(lastPersonInput);
       if (typing && !typedSubmitted) keysDuringTyping = true;
+      if (leavesPrompt) return;
+      if (typing) { keysAfterTyping.push(data); return; }
+      settlePrompt(idle);
+      if (promptBox.keys(data)) lastEnter = now();
     },
-    /** What the keys tell about the prompt now, for forgetPromptInput. */
-    promptInput() { return { at: lastPromptKey, keys: promptKeys }; },
-    /**
-     * Takes a text that did not stay in the prompt out of the count. What was there `before` it still counts, and a key
-     * that anybody pressed since `after` it does too.
-     */
-    forgetPromptInput(before, after) { if (promptKeys === after.keys) lastPromptKey = before.at; },
+    /** Whether a person may have left something in the prompt, and a number that changes with every key pressed there. */
+    promptInput: () => ({ held: promptBox.held, count: promptBox.count }),
+    /** The Enter of a text that the page wrote as a whole on a free prompt. `reports`: the CLI will report it. */
+    wholeTextSent({ reports }) {
+      if (reports) { lastEnter = now(); promptBox.enter(); }
+      promptBox.free();
+    },
     /** True while text is being typed in: person keys held back meanwhile go in after Enter. */
     isTyping() { return typing !== null; },
     get state() { return state; }
