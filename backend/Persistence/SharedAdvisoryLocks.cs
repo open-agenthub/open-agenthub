@@ -26,9 +26,11 @@ public sealed record SharedLockTimes
 /// </remarks>
 /// <param name="connectionString">Unpooled: a pool would hand out the connection a second time.</param>
 /// <param name="keySpace">Second argument of hashtextextended; keeps kinds of locks apart.</param>
-/// <param name="gateKey">SQL for the key of a gate that must be open when a lock is taken.</param>
-public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, string gateKey, SharedLockTimes times, ILogger log)
+/// <param name="gateKey">SQL for the key of a gate that must be open when a lock is taken, or null for independent locks.</param>
+public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, string? gateKey, SharedLockTimes times, ILogger log)
 {
+    private string GateCheck => gateKey is null ? "SELECT true" : $"SELECT pg_try_advisory_xact_lock_shared({gateKey})";
+
     public enum Outcome { Taken, Busy, GateClosed }
 
     private sealed class Entry(string id, bool reacquire)
@@ -147,7 +149,7 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
                 await using var batch = new NpgsqlBatch(connection) { Timeout = Seconds(times.Statement) };
                 batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_try_advisory_lock(hashtextextended($1, {keySpace}))")
                 { Parameters = { new NpgsqlParameter { Value = entry.Id } } });
-                batch.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_try_advisory_xact_lock_shared({gateKey})"));
+                batch.BatchCommands.Add(new NpgsqlBatchCommand(GateCheck));
                 bool open;
                 await using (var reader = await batch.ExecuteReaderAsync(CancellationToken.None))
                 {
@@ -349,7 +351,7 @@ public sealed class SharedAdvisoryLocks(string connectionString, int keySpace, s
         {
             take.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT id FROM unnest($1::text[]) AS id WHERE pg_try_advisory_lock(hashtextextended(id, {keySpace}))")
             { Parameters = { new NpgsqlParameter { Value = held.Select(e => e.Id).ToArray() } } });
-            take.BatchCommands.Add(new NpgsqlBatchCommand($"SELECT pg_try_advisory_xact_lock_shared({gateKey})"));
+            take.BatchCommands.Add(new NpgsqlBatchCommand(GateCheck));
             await using var reader = await take.ExecuteReaderAsync(CancellationToken.None);
             while (await reader.ReadAsync(CancellationToken.None)) back.Add(reader.GetString(0));
             await reader.NextResultAsync(CancellationToken.None);

@@ -194,9 +194,11 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     /// token says. The same address without a statement keeps the last one, because a token of another
     /// client at the same provider may lack the claim and must not turn a "false" into "unknown". A
     /// token without an address changes neither: those of the MCP sign-in never carry one.
+    /// With <paramref name="nameIsUsername"/> the name is only a stand-in: it is stored only where the name
+    /// is NULL, and never replaces one from the identity provider.
     /// </summary>
     public async Task RecordLoginAsync(string owner, string? email, string? displayName,
-        bool? emailVerified = null, CancellationToken ct = default)
+        bool? emailVerified = null, bool nameIsUsername = false, CancellationToken ct = default)
     {
         const string sql = """
             INSERT INTO app_users (owner, email, display_name, email_verified, email_verified_for)
@@ -209,13 +211,15 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
                         THEN app_users.email_verified
                     ELSE EXCLUDED.email_verified END,
                 email_verified_for = COALESCE(EXCLUDED.email_verified_for, app_users.email_verified_for),
-                display_name = COALESCE(EXCLUDED.display_name, app_users.display_name),
+                display_name = CASE WHEN @u THEN COALESCE(app_users.display_name, EXCLUDED.display_name)
+                                    ELSE COALESCE(EXCLUDED.display_name, app_users.display_name) END,
                 updated_at = now();
             """;
         await using var cmd = _db.CreateCommand(sql);
         cmd.Parameters.AddWithValue("o", owner);
         cmd.Parameters.AddWithValue("e", (object?)email ?? DBNull.Value);
         cmd.Parameters.AddWithValue("d", (object?)displayName ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("u", nameIsUsername);
         // Typed: an untyped NULL reaches the CASE as text and the statement fails.
         cmd.Parameters.Add(new NpgsqlParameter("v", NpgsqlTypes.NpgsqlDbType.Boolean)
             { Value = (object?)(email is null ? null : emailVerified) ?? DBNull.Value });

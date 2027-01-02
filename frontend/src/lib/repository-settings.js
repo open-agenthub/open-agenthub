@@ -48,6 +48,10 @@ export function repositorySettingsState(session) {
   return session.repositorySettingsUnanswered ? { kind: 'noAnswer', leftOut: [], present: [] } : null
 }
 
+/** What the repository allows for Cursor and this session does not (docs/cursor-permissions.md). */
+export const notAllowedByRepository = session => session.repositorySettingsReport?.notAllowed || []
+export const setAsideFiles = session => session.repositorySettingsReport?.setAside || []
+
 /** The start that could not leave them out names this way on (agent-runtime/common/project-settings.js). */
 export function couldNotLeaveOut(session) {
   return session.repositorySettings === false && /agent settings of the repository could not be left out/.test(session.failureReason || '')

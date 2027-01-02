@@ -2758,10 +2758,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await ConvertSessionCoreAsync(owner, id, req, ct);
     }
 
-    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, SessionLease held,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(held);
+        held.EnsureHolds(id);
         return ConvertSessionCoreAsync(owner, id, req, ct);
     }
 

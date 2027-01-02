@@ -7,7 +7,7 @@ import { BrowserBackendClient, SECRET_ERRORS, START_ERRORS } from './client.mjs'
 import { PageClient } from './page-client.mjs';
 import browserTexts from '../common/browser-texts.js';
 
-const { instructions } = browserTexts;
+const { instructions, unattended } = browserTexts;
 
 const text = value => ({
   content: [{ type: 'text', text: JSON.stringify(value) }]
@@ -62,7 +62,7 @@ const register = (name, config, handler) => server.registerTool(name, config, as
   let fault;
   const faulted = new Promise((_, reject) => { fault = reject; });
   inFlight.add(fault);
-  const lifecycle = ['browser_status', 'browser_download_status', 'browser_start', 'browser_stop', 'browser_dialog'].includes(name);
+  const lifecycle = ['browser_status', 'browser_download_status', 'browser_start', 'browser_stop', 'browser_blocked', 'browser_dialog'].includes(name);
   const run = async () => {
     const value = await handler(input ?? {}, extra.signal);
     if (value?.content) return value;
@@ -87,6 +87,13 @@ register('browser_status', {
 register('browser_stop', {
   description: 'Stop this session’s visible browser and release its resources.', inputSchema: z.object({})
 }, async () => browser.stop());
+// Only a run has nobody to ask, and only a run can end as failed.
+if (unattended(process.env)) register('browser_blocked', {
+  description: 'Report that the task of this run cannot be done, because the open page asks for a sign-in, a code or a captcha. '
+    + 'The run then ends as failed and its browser is closed for good. Use it only when the task itself cannot be done, '
+    + 'never for one source of several that you can do without. Afterwards finish with what you have done so far.',
+  inputSchema: z.object({ kind: z.enum(['sign_in', 'code', 'captcha']) })
+}, async ({ kind }) => browser.blocked(kind));
 register('browser_navigate', {
   description: 'Navigate the active browser tab to an HTTP or HTTPS URL.',
   inputSchema: z.object({ url: z.string().url().max(4096) })

@@ -20,6 +20,10 @@ public interface IBrowserService
     Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default);
     Task<SessionRecord?> LeaseSessionAsync(string leaseId, string token, CancellationToken ct, bool prepare = false)
         => Task.FromResult<SessionRecord?>(null);
+    /// <summary>Ends the browser of the caller's run for good: no call of this run gets one again.</summary>
+    Task BlockRunAsync(BrowserCaller caller, IPAddress agentPodIp, string reason, CancellationToken ct = default)
+        => throw new NotSupportedException();
+    Task<bool> IsRunBlockedAsync(string sessionId, string run, CancellationToken ct = default) => Task.FromResult(false);
     Task<BrowserStateUrls?> MintStateUrlsAsync(
         string leaseId, string token, CancellationToken ct = default);
     Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default);

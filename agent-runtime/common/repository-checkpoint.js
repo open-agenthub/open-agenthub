@@ -117,6 +117,8 @@ async function inspectRepository(root, configured, index, credentialFile) {
     const tracked = [...new Set([...staged, ...unstaged])];
     const untracked = names(await git(directory, ['ls-files', '--others', '--exclude-standard', '-z']));
     const ignored = await ignoredFiles(directory);
+    // Git ignores a file that was renamed for the agent, but it is a change of the person and would be lost.
+    untracked.push(...names(await git(directory, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', '*.agenthub-set-aside*'])));
     result.trackedChanges = tracked.length; result.untracked = untracked.length; result.ignored = ignored;
     const flags = names(await git(directory, ['ls-files', '-v', '-z']));
     // A file left out with the repository's agent settings is not in the folder, so it cannot hold work.

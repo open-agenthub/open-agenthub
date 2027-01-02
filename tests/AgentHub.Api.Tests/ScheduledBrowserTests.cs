@@ -129,11 +129,12 @@ public sealed partial class KubernetesBrowserServiceTests
         var runs = new Runs(new("job-1", "pod-1"));
         var cluster = new DelayedBrowserCluster { Ready = true };
         // Another hub stops the previous browser, which can take longer than a database command may wait.
-        await using var stopping = await new PostgresBrowserSessionLock(db.Configuration).AcquireAsync("session-1");
-        var impatient = Settings(("ConnectionStrings:Postgres", db.Configuration["ConnectionStrings:Postgres"] + ";Command Timeout=1"));
-        var service = Service(db.Leases, cluster, new RecordingArtifacts(), new PostgresBrowserSessionLock(impatient), configuration: impatient, pods: runs);
+        var id = db.Ids[0];
+        await using var stopping = await new PostgresBrowserSessionLock(db.Configuration).AcquireAsync(id);
+        var impatient = new PostgresBrowserSessionLock(db.Configuration, waitLimit: TimeSpan.FromSeconds(1));
+        var service = Service(db.Leases, cluster, new RecordingArtifacts(), impatient, configuration: db.Configuration, pods: runs);
 
-        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine(), runs.Now), FirstRun));
+        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine(id), runs.Now), FirstRun));
 
         Assert.Equal(BrowserStartException.PreviousStopping, refused.Code);
         Assert.Equal(0, cluster.Creates);
@@ -150,7 +151,7 @@ public sealed partial class KubernetesBrowserServiceTests
 
         var starts = await Task.WhenAll(Enumerable.Range(0, 40).Select(async i =>
         {
-            try { await hubs[i % 2].EnsureAsync(new(Routine($"s-{i}"), new("job", "pod")), FirstRun); return null; }
+            try { await hubs[i % 2].EnsureAsync(new(Routine(db.Ids[i]), new("job", "pod")), FirstRun); return null; }
             catch (BrowserStartException e) { return e.Code; }
         }));
 
@@ -161,7 +162,7 @@ public sealed partial class KubernetesBrowserServiceTests
 
         // A browser counts until its pod is confirmed gone.
         var first = (await db.Leases.ListAsync()).First(l => l.RunUid is not null).SessionId;
-        var refused = Enumerable.Range(0, 40).Select(i => $"s-{i}").First(id => !cluster.Pods.ContainsKey(id));
+        var refused = db.Ids.First(id => !cluster.Pods.ContainsKey(id));
         cluster.Stuck = true;
         await hubs[0].StopAsync(first);
         await Assert.ThrowsAsync<BrowserStartException>(() => hubs[1].EnsureAsync(new(Routine(refused), new("job", "pod")), FirstRun));
@@ -216,6 +217,122 @@ public sealed partial class KubernetesBrowserServiceTests
         BrowserReconcileService Reconciler(SessionRecord session, string allowed = "true") => new(
             Settings(("Browser:Scheduled:Enabled", allowed)), db.Leases, new FixedSessionStore(session), cluster, service,
             new PostgresBrowserSessionLock(db.Configuration), runs, NullLogger<BrowserReconcileService>.Instance);
+    }
+
+    // #975. A new service each time: a hub that was restarted, or the other replica.
+    [PostgreSqlFact]
+    public async Task ABlockedRun_GetsNoBrowserAgain_AndTheNextOneDoes()
+    {
+        await using var db = await BlockDatabaseAsync();
+        ScheduledRun run = new("job-1", "pod-1");
+        var runs = new Runs(run);
+        var cluster = new DelayedBrowserCluster { Ready = true };
+        KubernetesBrowserService Hub() => db.Service(cluster, runs, new RunBlocks(db.Configuration));
+        await Hub().EnsureAsync(new(Routine(), run), FirstRun);
+        string? asked = null;
+        var runtime = RuntimeProofProxy.Make<IBrowserRuntimeClient>((_, args) =>
+        {
+            asked = args![2]!.ToString();
+            return Task.FromResult("""{"value":[{"active":false,"url":"https://other.example/"},{"active":true,"url":"https://Login.example.com:8443/a?token=secret#x"}]}"""u8.ToArray());
+        });
+
+        var answer = Assert.IsType<OkObjectResult>(await Controller(Hub()).Blocked("session-1", new("code", "client-1"), runtime, default));
+        Assert.Contains("site = login.example.com ", answer.Value!.ToString());
+        Assert.Equal("""{"action":"tabs","tab":"list","clientId":"client-1"}""", asked);
+        Assert.Equal(RunBlocks.Reason("code", "login.example.com"), await new RunBlocks(db.Configuration).GetAsync("session-1", "job-1", default));
+        Assert.Empty(cluster.Pods);
+        Assert.Empty(await db.Leases.ListAsync());
+
+        var late = Controller(Hub());
+        foreach (var refused in new[] { await late.Start("session-1", default), await late.Status("session-1", default), await late.Stop("session-1", default),
+            await late.Dialog("session-1", new(null, null, null), runtime, default), await late.Blocked("session-1", new("captcha", null), runtime, default) })
+            Assert.Equal(BrowserStartException.RunBlocked, Code(refused));
+        // Another pod of the same Job is the same run.
+        runs.Now = new("job-1", "pod-2");
+        Assert.Equal(BrowserStartException.RunBlocked, (await Assert.ThrowsAsync<BrowserStartException>(() => Hub().EnsureAsync(new(Routine(), runs.Now), FirstRun))).Code);
+        Assert.Equal(1, cluster.Creates);
+
+        runs.Now = new("job-2", "pod-3");
+        await Hub().EnsureAsync(new(Routine(), runs.Now), FirstRun);
+        Assert.Single(cluster.Pods);
+
+        BrowserController Controller(IBrowserService service)
+        {
+            var http = new DefaultHttpContext();
+            http.Connection.RemoteIpAddress = FirstRun;
+            http.Request.Headers["X-Agent-Token"] = "callback";
+            (http.Request.Headers["X-Agent-Run"], http.Request.Headers["X-Agent-Pod"]) = (run.JobUid, run.PodUid);
+            return new(new BrowserRequestAuthorizer(new FixedSessionStore(Routine()), runs), service) { ControllerContext = new() { HttpContext = http } };
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task ALateBlockOfAnEarlierRun_DoesNotReachTheNextOne()
+    {
+        await using var db = await BlockDatabaseAsync();
+        ScheduledRun a = new("job-1", "pod-1"), b = new("job-2", "pod-2");
+        var runs = new Runs(b);
+        var cluster = new DelayedBrowserCluster { Ready = true };
+        var blocks = new RunBlocks(db.Configuration);
+        var service = db.Service(cluster, runs, blocks);
+        await service.EnsureAsync(new(Routine(), b), FirstRun);
+
+        // It was authorized while its run was current and waited for the lock.
+        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.BlockRunAsync(new(Routine(), a), FirstRun, "late"));
+
+        Assert.Equal(BrowserStartException.NotCurrentRun, refused.Code);
+        Assert.Null(await blocks.GetAsync("session-1", "job-2", default));
+        Assert.Single(cluster.Pods);
+    }
+
+    [PostgreSqlFact]
+    public async Task AHubThatEndsAfterStoringABlock_LeavesTheBrowserToTheReconciler()
+    {
+        await using var db = await BlockDatabaseAsync();
+        ScheduledRun run = new("job-1", "pod-1");
+        var runs = new Runs(run);
+        var cluster = new DelayedBrowserCluster { Ready = true };
+        var blocks = new RunBlocks(db.Configuration);
+        var service = db.Service(cluster, runs, blocks);
+        await service.EnsureAsync(new(Routine(), run), FirstRun);
+        Assert.True(await blocks.SetAsync("session-1", "job-1", "stopped", default));
+
+        await new BrowserReconcileService(Settings(), db.Leases, new FixedSessionStore(Routine()), cluster, service,
+            new PostgresBrowserSessionLock(db.Configuration), runs, NullLogger<BrowserReconcileService>.Instance).ReconcileRunsAsync(default);
+
+        Assert.Empty(cluster.Pods);
+    }
+
+    [Theory]
+    [InlineData("""{"value":[{"active":true,"url":"https://user:pass@example.com/path?code=1"}]}""", "example.com")]
+    [InlineData("""{"value":[{"active":true,"url":"https://b\u00fccher.example/"}]}""", "xn--bcher-kva.example")]
+    [InlineData("""{"value":[{"active":true,"url":"about:blank"}]}""", null)]
+    [InlineData("""{"value":[{"active":false,"url":"https://example.com/"}]}""", null)]
+    [InlineData("""{"error":"browser_connection_lost"}""", null)]
+    [InlineData("""{"dialogPending":true}""", null)]
+    [InlineData("""{"value":[{"active":true,"url":5}]}""", null)]
+    [InlineData("no json", null)]
+    public void TheReasonNamesTheHostAndNothingElse(string tabs, string? host) =>
+        Assert.Equal(host, RunBlocks.Site(System.Text.Encoding.UTF8.GetBytes(tabs)));
+
+    [Theory]
+    [InlineData("sign_in")]
+    [InlineData("code")]
+    [InlineData("captcha")]
+    public void TheReasonFitsIntoAChatMessage_AndSaysWhatToDo(string kind)
+    {
+        var reason = RunBlocks.Reason(kind, new string('a', 50) + ".example.com")!;
+        Assert.Equal(reason, AgentHub.Api.Chat.ChatCompletions.Line(reason));
+        Assert.Contains("do the task in a session", reason, StringComparison.OrdinalIgnoreCase);
+        Assert.Null(RunBlocks.Reason("please read https://example.com", null));
+    }
+
+    // The sessions table of these tests has only an id.
+    private static async Task<BrowserDatabase> BlockDatabaseAsync()
+    {
+        var db = await BrowserDatabase.CreateAsync();
+        await db.ExecAsync("ALTER TABLE sessions ADD run_uid TEXT, ADD run_ended BOOLEAN NOT NULL DEFAULT false, ADD run_blocked_uid TEXT, ADD run_blocked_reason TEXT");
+        return db;
     }
 
     [Fact]
@@ -320,14 +437,14 @@ public sealed partial class KubernetesBrowserServiceTests
         await service.StopAsync("session-1");
         await db.ExecAsync("DELETE FROM sessions WHERE id='session-1'");
 
-        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine("s-1"), run), FirstRun));
+        var refused = await Assert.ThrowsAsync<BrowserStartException>(() => service.EnsureAsync(new(Routine(db.Ids[0]), run), FirstRun));
         Assert.Equal(BrowserStartException.LimitReached, refused.Code);
 
         cluster.Stuck = false;
-        await new BrowserReconcileService(one, db.Leases, new FixedSessionStore(Routine("s-1")), cluster, service,
+        await new BrowserReconcileService(one, db.Leases, new FixedSessionStore(Routine(db.Ids[0])), cluster, service,
             new PostgresBrowserSessionLock(one), runs, NullLogger<BrowserReconcileService>.Instance).ReconcileRunsAsync(default);
         Assert.Empty(await db.Leases.ListAsync());
-        await service.EnsureAsync(new(Routine("s-1"), run), FirstRun);
+        await service.EnsureAsync(new(Routine(db.Ids[0]), run), FirstRun);
         // The database refused this one while the session had to exist for its lease, and still does.
         Assert.False(await db.Leases.TryCreateAsync(BrowserLease.Pending("session-1", "late", [1])));
     }

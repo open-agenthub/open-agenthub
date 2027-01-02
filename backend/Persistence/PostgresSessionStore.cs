@@ -382,6 +382,9 @@ public sealed class PostgresSessionStore : ISessionStore
             -- The current run of a scheduled session, written by RunReports only and left out of every upsert.
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_uid TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_ended BOOLEAN NOT NULL DEFAULT FALSE;
+            -- The run that cannot go on, and why. Written by RunBlocks only.
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_blocked_uid TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_blocked_reason TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS commit_trailer BOOLEAN;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS repository_settings BOOLEAN;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_as_root BOOLEAN NOT NULL DEFAULT FALSE;

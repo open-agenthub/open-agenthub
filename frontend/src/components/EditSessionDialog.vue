@@ -455,11 +455,11 @@ async function save() {
         <div v-if="!scheduled" class="card sect">
           <label>Repositories</label>
           <RepoPicker v-model="repos" @connected="connected = $event" @listed="listedRepos.push($event)" />
-          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" />
+          <RepositorySettings v-if="repos.length" v-model="useSettings" :several="repos.length > 1" :agent="f.agent" />
         </div>
         <div v-else-if="repos.length" class="card sect">
           <label>Repositories</label>
-          <RepositorySettings v-model="useSettings" :several="repos.length > 1" note="Applies from the next run." />
+          <RepositorySettings v-model="useSettings" :several="repos.length > 1" :agent="f.agent" note="Applies from the next run." />
         </div>
         <div class="card sect">
           <label>Git access</label>

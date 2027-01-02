@@ -10,7 +10,7 @@ results) stays out of the repository.
 ## Setup
 
 ```bash
-npm i @openai/codex@0.167.0 opencode-ai@1.18.35 openclaw@2026.7.1-2   # into <clis>; claude 2.1.318 at /usr/local/bin
+npm i @openai/codex@0.167.0 opencode-ai@1.19.6 openclaw@2026.7.1-2   # into <clis>; claude 2.1.318 at /usr/local/bin
 npm i @xterm/headless@5.5.0                                            # into <xterm>
 export CLIS=<clis> XTERM=<xterm>
 ```

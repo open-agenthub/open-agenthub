@@ -28,7 +28,7 @@ function ownArguments(args) {
 // or model name contains it.
 function assertTaskIsText(driver, env, allowResume) {
   const probe = randomUUID();
-  const { args } = driver.buildCommand({ ...env, AGENTHUB_PROMPT: probe }, allowResume);
+  const { args } = driver.buildCommand({ ...env, AGENTHUB_PROMPT: probe }, allowResume, { trial: true });
   args.forEach((arg, index) => {
     if (!String(arg).includes(probe) || arg === `--prompt=${probe}`) return;
     const last = index === args.length - 1 && arg.trim() === probe;

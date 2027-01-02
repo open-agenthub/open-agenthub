@@ -23,7 +23,8 @@ already decided for C.
   watch, collaborators can also control. The form says that people with access see the pages.
 - **After the run** the pane closes. The result is in the conversation. If a sign-in stopped the agent,
   the result has to begin with that: "Stopped at a sign-in: example.com asked for a code." The same
-  text goes out with the completion message in chat. The run itself still counts as finished.
+  text goes out with the completion message in chat. If the task could not be done because of it, the run
+  counts as failed and gives the site and what to do instead (see *A run that cannot go on*).
 - **The administrator** has `browser.scheduled.enabled`, default true. Off, the switch is disabled with
   that reason, no run gets a browser, and the reconciler ends one that is running. It does the same,
   within minutes, when the owner turns the switch off during a run. A second value,
@@ -162,6 +163,7 @@ their policies.
 | Browser dies during the run, for example out of memory | The next call fails, and `browser_start` gives a new, signed-out one. |
 | Job reaches its six hours | The Job ends the agent, the reconciler the browser. As a second limit the browser pod gets `activeDeadlineSeconds`, the time the Job has left. |
 | Hub restarts | The lease is in the database; the reconciler continues. |
+| A sign-in, a code or a captcha makes the task impossible | The agent calls `browser_blocked`. Its browser is closed, the run gets no other one and ends as failed. |
 | API server does not answer | Nothing is stopped or replaced. Unknown is not gone. |
 | Routine deleted, or moved with its run stopped | The browser is stopped with the run. |
 | Handover | A running browser blocks it, as for other sessions. |
@@ -180,8 +182,9 @@ profile lies in an `emptyDir` and goes with the pod.
 
 In a run (`AGENTHUB_MODE` is `Scheduled`) the browser server's instructions and the capability text do
 not say that a person watches. They say: nobody can help; do not solve a captcha, guess a code or
-repeat a refused password; stop the browser when done. If a sign-in, a code or a captcha stops the
-work, begin the last message with "Stopped at a sign-in:", the site and what it asked for.
+repeat a refused password; stop the browser when done. If a sign-in, a code or a captcha makes the task
+impossible, call `browser_blocked`, then begin the last message with "Stopped at a sign-in:", the site and
+what it asked for.
 
 The texts come with the runtime image, so switching the browser on also updates the runtime of a routine that has an
 older one, in the same patch and from its next run. A hint to press *Update now* first would be missed, and an older
@@ -190,15 +193,55 @@ runtime gets no browser: it does not name its run. An image of the owner's own i
 Rejected: a flag of its own in the template. Every template already says the mode, so a second value
 could only be missing from an old one or contradict it.
 
-This is an instruction, not a guarantee, and a run that gave up still counts as finished. The proof
-of B2 checked the sentence with the pinned Claude Code only; the other CLIs get the same text. A tool that ends the run as failed with a fixed
-reason (`browser_blocked`, #975) is a separate step: it touches the exit code of five runtimes and
-must survive a restart of the hub. Asking a person and waiting for the answer is a later step too.
+This is an instruction, not a guarantee. An agent that gives up without calling the tool leaves a run that
+counts as finished. The proof of B2 checked the sentence with the pinned Claude Code only; the other CLIs get
+the same text. Asking a person and waiting for the answer is a later step.
 
 Pages nobody has checked, automatic approval and no witness come together here, and a page can try to
 instruct the agent. That is why the switch is off by default. Allow list, auto-approve and sharing
 policy apply unchanged. With auto-approve off, browser tools have to be on the allow list, or they
 are denied; the form says so next to the switch.
+
+## A run that cannot go on (#975)
+
+A run that stopped at a sign-in used to count as finished, so its owner learned it only by reading the
+result. The agent can now say so with `browser_blocked` and one of three words: `sign_in`, `code` or
+`captcha`. Only a run has this tool.
+
+- **The hub writes the reason.** For example: "The run stopped: example.com asks for a code. Do the task in a
+  session and enter the code in its browser." The agent chooses the word and nothing else. A page can instruct
+  the agent, and a free text would carry the page's words into a message that the owner trusts.
+- **The site is the host of the open page**, asked from the browser by the hub, never the path or the query,
+  which can hold tokens. A name outside ASCII is shown in its `xn--` form, so that it cannot imitate another. Without
+  an answer from the browser the text says "a website".
+- **The text says what is possible today.** Nobody can sign in for a routine before step C, so for a
+  sign-in it names the browser secret and a session.
+- **The block belongs to the run and is final.** It is stored with the run's UID (`run_blocked_uid`,
+  `run_blocked_reason`), under the lock of a browser start and after the run was read again. A later start of
+  the same run is refused with `browser_run_blocked`, also by another hub, after a restart and for a second pod of
+  the Job. The next run has another UID and is not affected. A late request of an earlier run is refused.
+- **Stored first, then closed.** If the hub ends in between, the reconciler closes the browser.
+- **The agent may finish its turn.** Its last message goes out with the reason, so what it has done so far is
+  not lost.
+- **The run ends as failed, whatever the agent's exit code.** The hub turns the final report into a failure
+  and answers it with `{"status":"Failed"}`; the pod then exits with 1, so that the Job fails too. All
+  runtimes report their end in one place, so none needs a change of its own. A block that arrives while the
+  end is being handled makes the pod repeat its report. So does an answer that breaks off; if no whole one follows
+  within the minute, the pod exits with 1, because the hub answers 200 only for a failed run. The Job does not
+  retry this failed exit (`backoffLimit: 0`, `restartPolicy: Never`).
+
+A run with a complete result that calls the tool late counts as failed too. The tool's text therefore says that it is
+for a task that cannot be done, not for one source of several.
+
+With auto-approve off, the tool has to be on the allow list like the other browser tools. Without it, and with an older
+runtime, which does not have the tool, a run ends as before.
+
+Rejected: recognising the sentence "Stopped at a sign-in:" in the last message. It is free text, in any language, and a
+page can contain it. Rejected: ending the pod at once. The text of what was done would be lost. Rejected: lifting the
+block when the agent tries again. The person would read "failed" for a run that then went on.
+
+Proven with two hubs, a hub killed between the block and the end, the real Claude Code with a stand-in for the model, and
+a real Chromium: [`tests/BrowserBlockedProof`](../tests/BrowserBlockedProof/README.md).
 
 ## Cost
 
