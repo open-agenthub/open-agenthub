@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { startLine } = require('../../common/start-line');
@@ -43,6 +44,45 @@ for (const agent of AGENTS) {
   });
 }
 
+// What a driver reads from the saved state does not come from the hub: a person can have chosen it.
+function savedHome(t, files) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'start-line-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const [name, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+    fs.writeFileSync(path.join(home, name), text);
+  }
+  return home;
+}
+function resumedLine(agent, home, more = {}) {
+  const env = { HOME: home, AGENTHUB_MODE: 'interactive', AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1', ...more };
+  return startLine(require(path.join(ROOT, agent, 'driver.js')).buildCommand(env, true, { trial: true }));
+}
+const chats = key => ({ '.openclaw/agents/main/sessions/sessions.json': JSON.stringify({ [key]: { sessionId: 'native', updatedAt: 1 } }),
+  '.openclaw/agents/main/sessions/native.jsonl': '{}\n' });
+
+test('the name a person gave a chat is a text too', t => {
+  for (const name of ['über uns:mai', 'unique-name', '11111111-1111-4111-8111-111111111111', 'main2']) {
+    const key = `agent:main:${name}`;
+    assert.equal(resumedLine('openclaw', savedHome(t, chats(key))), `openclaw tui --local --session <${key.length} characters>`);
+  }
+  assert.equal(resumedLine('openclaw', savedHome(t, chats('agent:main:main'))), 'openclaw tui --local --session agent:main:main');
+  // The name of the agent comes from a variable of the session.
+  assert.equal(startLine({ cmd: 'openclaw', args: ['agent', '--local', '--agent', 'unique-agent'] }), 'openclaw agent --local --agent <12 characters>');
+});
+
+test('the saved ids of the other agents stay readable', t => {
+  const id = 'ses_0123456789abcdefABCDEFGHIJ';
+  assert.match(resumedLine('claude', savedHome(t, { '.claude/agenthub-session-id': SESSION })), new RegExp(` --resume ${SESSION}$`));
+  const codex = savedHome(t, { '.codex/agenthub-thread-id': SESSION });
+  for (const [mode, end] of [['interactive', ''], ['autonomous', ' -- <7 characters>']]) {
+    assert.match(resumedLine('codex', codex, { AGENTHUB_MODE: mode, AGENTHUB_PROMPT: 'go on!!', CODEX_HOME: path.join(codex, '.codex') }),
+      new RegExp(` resume ${SESSION}${end}$`));
+  }
+  assert.match(resumedLine('cursor', savedHome(t, {}), { AGENTHUB_CURSOR_SESSION_ID: SESSION }), new RegExp(` --resume ${SESSION}$`));
+  assert.match(resumedLine('opencode', savedHome(t, { '.opencode/agenthub-session-id': id })), new RegExp(` --session ${id}$`));
+});
+
 test('an argument that nobody has listed shows its length only', () => {
   assert.equal(startLine({ cmd: 'sample', args: ['--new', 'text', '--new=text', 'one word'] }),
     'sample <5 characters> <4 characters> <10 characters> <8 characters>');
@@ -50,6 +90,10 @@ test('an argument that nobody has listed shows its length only', () => {
   assert.equal(startLine({ cmd: 'sample', args: ['--message', '--model', 'more'] }), 'sample --message <7 characters> <4 characters>');
   assert.equal(startLine({ cmd: 'sample', args: ['--', '--model', 'more'] }), 'sample -- <7 characters> <4 characters>');
   assert.equal(startLine({ cmd: 'codex', args: ['resume', 'unique-task'] }), 'codex resume <11 characters>');
+  // A value that does not look like the option's own ones.
+  for (const option of ['--model', '--resume', '--session', '--session-id', '--settings', '--mcp-config', '--permission-mode', '--sandbox']) {
+    assert.equal(startLine({ cmd: 'sample', args: [option, 'unique text'] }), `sample ${option} <11 characters>`);
+  }
   assert.equal(startLine({ cmd: 'bash', args: ['/home/agent/unique.sh'] }), 'bash <21 characters>');
 });
 

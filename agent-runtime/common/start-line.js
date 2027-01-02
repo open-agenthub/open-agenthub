@@ -13,9 +13,18 @@ const WORDS = new Set([
   '--disable-project-configs', '--force', '--include-partial-messages', '--json', '--last', '--local', '--no-alt-screen',
   '--no-daemon', '--sandbox', '--skip-git-repo-check', '--trust', '--verbose'
 ]);
-// Their value is an id, a path, a name or one of a few words.
-const VALUES = new Set(['--agent', '--ask-for-approval', '--input-format', '--mcp-config', '--model', '--output-format',
-  '--permission-mode', '--resume', '--sandbox', '--session', '--session-id', '--settings']);
+// An id a program or the hub has made, or OpenClaw's first chat. A person can name a chat of OpenClaw freely with
+// /session, and that name then stands where the others have an id.
+const ID = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|ses_[A-Za-z0-9]{16,}|agent:main:main)$/i;
+const FILE = /^\/[\w./-]+$/;
+// Their value is shown when it looks like this, and any other value as its length.
+const VALUES = new Map(Object.entries({
+  '--agent': /^main$/, '--ask-for-approval': /^never$/, '--input-format': /^stream-json$/, '--mcp-config': FILE,
+  '--model': /^[\w.:/@[\]-]+$/, '--output-format': /^stream-json$/, '--permission-mode': /^acceptEdits$/, '--resume': ID,
+  '--sandbox': /^danger-full-access$/, '--session': ID, '--session-id': ID, '--settings': FILE,
+  // A command of Codex with the id behind it.
+  'resume': ID
+}));
 // Their value is a text, also when it looks like an option.
 const TEXTS = new Set(['--', '--allowedTools', '--append-system-prompt', '--message', '--prompt']);
 
@@ -29,9 +38,9 @@ function startLine({ cmd, args }) {
     const option = before;
     before = null;
     if (behind || TEXTS.has(option)) return length(arg);
-    if (VALUES.has(option)) return arg;
-    // `resume` is a command of Codex with the id behind it.
-    if (option === 'resume' && /^[0-9a-f-]{36}$/i.test(arg)) return arg;
+    // Codex also takes an option behind `resume`, so an argument that is no value of the last one is looked at below.
+    if (VALUES.get(option)?.test(arg)) return arg;
+    if (VALUES.has(option) && option !== 'resume') return length(arg);
     // Our scripts, which sign in or prepare something and then start the program; one can start another.
     if (cmd === 'bash' && scripts === index && path.extname(arg) === '.sh' && path.dirname(path.dirname(arg)) === ROOT) {
       scripts++;
