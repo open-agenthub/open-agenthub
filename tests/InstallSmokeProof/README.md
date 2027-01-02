@@ -28,6 +28,24 @@ For a negative control, dispatch this workflow on the branch with
 `deliberate-startup-failure`. This dispatch is intentionally red. Dispatch again
 with the default false for the healthy install and upgrade proof.
 
+## Docker Hub
+
+PostgreSQL, Garage and the images of k3s itself come from Docker Hub, which limits pulls without a sign-in
+by address. Hosted runners share their addresses, and one run on main failed with `429 Too Many Requests` for
+PostgreSQL, reported only as "agenthub-backend not ready" (#1157). `image-source.sh` therefore gives k3s a
+`registries.yaml` with a pull-through mirror. When the mirror does not have an image, k3s asks Docker Hub after all.
+If a pull fails anyway, `pull-errors.sh` names the image and the registry's answer before the other diagnostics.
+
+Rejected: a Docker Hub account, because pull requests from forks get no secrets; loading the images with `docker pull`
+before the installation, because that asks the same Docker Hub from the same address; the mirror as the default in the
+chart or the installer, because it would decide for every installation whom it asks for images.
+
+Two proofs, as `docker_hub` of a manual run:
+
+- `blocked`: Docker Hub cannot be reached from the runner. The run must be green, so every image came from the mirror.
+- `refused`: Docker Hub is blocked and the mirror answers 429 for PostgreSQL. The run is red on purpose, and the step
+  "Image pulls that failed" must name `postgres:16-alpine` and the 429.
+
 Nightly runs use main's checkout; PR runs use the tested merge SHA, matching the
 container workflow's application version convention.
 
