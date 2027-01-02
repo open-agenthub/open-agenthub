@@ -34,65 +34,111 @@ async function switchEffort(agent, model, effort, tools, { now, wait }) {
     : new RegExp('^\\s*• Model changed to ' + escapeRegExp(model) + ' ' + effort + ' for this session only\\s*$');
   const matches = lines => lines.filter(line => confirmation.test(line));
   const before = matches(await tools.before()).length;
-  await tools.type('/model');
-  if (claude) {
-    const current = new RegExp('^❯\\s+\\d+\\. ' + escapeRegExp(label) + '\\s+✔');
-    function read(lines) {
-      if (!lines.includes('Select model') || !lines.some(line => line.includes('s to use this session only'))) return;
-      if (!lines.some(line => current.test(line))) return;
-      for (const line of lines) {
-        const match = /^\S+ (low|medium|high|xhigh|max) effort .*to adjust/i.exec(line);
-        if (match) return match[1].toLowerCase();
-      }
-    }
-    let selected = await screen(read);
-    const visited = new Set();
-    while (selected !== effort) {
-      if (visited.has(selected)) fail();
-      visited.add(selected);
-      await tools.keys(levels.indexOf(selected) < levels.indexOf(effort) ? '\x1b[C' : '\x1b[D');
-      selected = await screen(lines => read(lines) !== selected && read(lines));
-    }
-  } else {
-    await screen(lines => lines.includes('Select Model and Effort') && lines.some(line => {
-      const row = /^›\s+\d+\. (.+?) \(current\)/.exec(line);
-      return row && normalize(row[1]) === normalize(label);
-    }));
-    await tools.keys('\r');
-    async function choose(advanced) {
+  try {
+    await tools.type('/model');
+    if (claude) {
+      // The named alias and Default can be the same model. Match the CLI's
+      // resolved IDs, never a guess based on a shared prefix of two labels.
+      const aliases = catalog.models.filter(row => row === entry ||
+        (entry.resolvedId && row.resolvedId === entry.resolvedId && row.capabilities?.reasoningEfforts?.includes(effort)));
+      const current = aliases.map(row => new RegExp('^❯\\s+\\d+\\. ' + escapeRegExp(row.label || row.id) + '\\s+✔'));
       function read(lines) {
-        if (!lines.some(line => advanced ? line === 'Advanced Reasoning'
-          : normalize(line) === normalize('Select Reasoning Level for ' + label))) return;
-        const rows = lines.map(line => /^(› )?(\d+)\. (Extra high|More reasoning|Low|Medium|High|Max|Ultra)\b/i.exec(line)).filter(Boolean);
-        const selected = rows.find(row => row[1]);
-        const target = rows.find(row => normalize(row[3]).replace('extrahigh', 'xhigh') === effort)
-          || (!advanced && ['max', 'ultra'].includes(effort) && rows.find(row => row[3] === 'More reasoning'));
-        const action = target?.[3] === 'More reasoning' ? 'enter select' : 's session';
-        if (selected === target && !lines.some(line => line.includes(action) && line.includes('esc back'))) return;
-        if (selected && target) return { index: +selected[2], target: +target[2], more: target[3] === 'More reasoning' };
+        if (!lines.includes('Select model') || !lines.some(line => line.includes('s to use this session only'))) return;
+        if (!lines.some(line => current.some(pattern => pattern.test(line)))) return;
+        for (const line of lines) {
+          const match = /^\S+ (low|medium|high|xhigh|max) effort .*to adjust/i.exec(line);
+          if (match) return match[1].toLowerCase();
+        }
       }
-      let row = await screen(read);
-      while (row.index !== row.target) {
-        const step = Math.sign(row.target - row.index);
-        await tools.keys(step > 0 ? down : up);
-        row = await screen(lines => {
-          const next = read(lines);
-          return next?.index === row.index + step && next;
-        });
+      let selected = await screen(read);
+      const visited = new Set();
+      while (selected !== effort) {
+        if (visited.has(selected)) fail();
+        visited.add(selected);
+        await tools.keys(levels.indexOf(selected) < levels.indexOf(effort) ? '\x1b[C' : '\x1b[D');
+        selected = await screen(lines => read(lines) !== selected && read(lines));
       }
-      return row.more;
-    }
-    if (await choose(false)) {
+    } else {
+      await screen(lines => lines.includes('Select Model and Effort') && lines.some(line => {
+        const row = /^›\s+\d+\. (.+?) \(current\)/.exec(line);
+        return row && normalize(row[1]) === normalize(label);
+      }));
       await tools.keys('\r');
-      await choose(true);
+      async function choose(advanced) {
+        function read(lines) {
+          if (!lines.some(line => advanced ? line === 'Advanced Reasoning'
+            : normalize(line) === normalize('Select Reasoning Level for ' + label))) return;
+          const rows = lines.map(line => /^(› )?(\d+)\. (Extra high|More reasoning|Low|Medium|High|Max|Ultra)\b/i.exec(line)).filter(Boolean);
+          const selected = rows.find(row => row[1]);
+          const target = rows.find(row => normalize(row[3]).replace('extrahigh', 'xhigh') === effort)
+            || (!advanced && ['max', 'ultra'].includes(effort) && rows.find(row => row[3] === 'More reasoning'));
+          const action = target?.[3] === 'More reasoning' ? 'enter select' : 's session';
+          if (selected === target && !lines.some(line => line.includes(action) && line.includes('esc back'))) return;
+          if (selected && target) return { index: +selected[2], target: +target[2], more: target[3] === 'More reasoning' };
+        }
+        let row = await screen(read);
+        while (row.index !== row.target) {
+          const step = Math.sign(row.target - row.index);
+          await tools.keys(step > 0 ? down : up);
+          row = await screen(lines => {
+            const next = read(lines);
+            return next?.index === row.index + step && next;
+          });
+        }
+        return row.more;
+      }
+      if (await choose(false)) {
+        await tools.keys('\r');
+        await choose(true);
+      }
     }
+    // Enter writes a default. Both pickers explicitly offer s for this session alone.
+    await tools.keys('s');
+  } catch (error) {
+    // Escape only a picker we can still identify. Never interrupt a turn, a
+    // different dialog or the replacement process after a failed switch.
+    await closePicker(claude, tools, wait);
+    throw error;
   }
-  // Enter writes a default. Both pickers explicitly offer s for this session alone.
-  await tools.keys('s');
   return until(async () => {
     const seen = matches(await tools.lines());
     return seen.length > before && { effort, confirmation: seen.at(-1).trim() };
   });
 }
 
-module.exports = { switchEffort };
+async function closePicker(claude, tools, wait) {
+  const seen = new Set();
+  for (;;) {
+    const lines = (await tools.screen()).map(line => line.trim());
+    const title = lines.find(line => claude ? line === 'Select model'
+      : line === 'Select Model and Effort' || line === 'Advanced Reasoning' || line.startsWith('Select Reasoning Level for '));
+    if (!title || seen.has(title) || !lines.some(line => /esc (?:to )?(cancel|back|close)/i.test(line))) return;
+    seen.add(title);
+    await tools.keys('\x1b');
+    await wait(POLL_MS);
+  }
+}
+
+async function supportsSavedEffort(env, catalog) {
+  const effort = env.AGENTHUB_MODEL_EFFORT;
+  if (!levels.includes(effort)) return false;
+  const list = await catalog.get({ refresh: true });
+  return list.models?.some(row => row.id === env.AGENTHUB_MODEL_NAME &&
+    row.capabilities?.reasoningEfforts?.includes(effort)) === true;
+}
+
+// The requested startup argument and old confirmations can both disagree with the
+// terminal after a manual switch. Only the current prompt footer can supply this label.
+function effortFrame(agent, rows) {
+  if (agent !== 'Claude' && agent !== 'Codex') return {};
+  const footer = rows.slice(-6).map(row => row.trim()).reverse();
+  for (const line of footer) {
+    const match = agent === 'Claude'
+      ? /^\S+ (low|medium|high|xhigh|max) · \/effort$/i.exec(line)
+      : /^GPT-[\d.]+(?: [a-z]+)? (low|medium|high|xhigh|max|ultra)(?: fast)? · /i.exec(line);
+    if (match) return { effort: match[1].toLowerCase() };
+  }
+  return { effort: null };
+}
+
+module.exports = { switchEffort, effortFrame, supportsSavedEffort };

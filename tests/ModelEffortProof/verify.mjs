@@ -16,6 +16,23 @@ export async function verify({ agent, home, screen, wait, write, step }) {
     catalog: () => ({ models: [{ id: model, label: claude ? 'Opus' : 'GPT-6-Sol',
       capabilities: { reasoningEfforts: step.efforts } }] })
   }
+  // Stop after opening the picker. Cleanup must see the real screen again.
+  let interrupted = false
+  const stop = { ...tools, screen: async () => {
+    const rows = await lines()
+    if (!interrupted && rows.some(line => /esc (?:to )?(cancel|back)/i.test(line))) {
+      interrupted = true
+      throw new Error('proof stopped after opening')
+    }
+    return rows
+  } }
+  await assert.rejects(effort.switchEffort(claude ? 'Claude' : 'Codex', model, step.efforts[0], stop,
+    { now: Date.now, wait }), /proof stopped/)
+  await wait(600)
+  assert.doesNotMatch(screen(), /Select model|Select Model and Effort/)
+  assert.match(screen(), claude ? /❯\s*$/m : /› Ask Codex/)
+  assert.equal(saved()?.toString(), original?.toString())
+  console.log('Interrupted picker closed and empty prompt returned')
   for (const level of step.efforts) {
     try {
       const result = await effort.switchEffort(claude ? 'Claude' : 'Codex', model, level, tools, { now: Date.now, wait })

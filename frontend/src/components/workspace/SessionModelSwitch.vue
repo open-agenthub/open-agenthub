@@ -16,6 +16,9 @@ import { currentModel, switchErrorText, switchModeNote, validModelId } from '../
 const progress = useProgressWarnings()
 const props = defineProps({
   session: { type: Object, required: true },
+  // An older image says nothing. A supported one sends null while the footer is hidden.
+  effort: { type: String, default: undefined },
+  effortDropped: Boolean,
   // Why a switch would be refused now (lib/model-switch.js busyReason), '' when it would not.
   busy: { type: String, default: '' },
   // 'up' opens the picker above the chip: at the bottom of the conversation a panel opening
@@ -46,6 +49,17 @@ const listed = computed(() => models.value.find(m => m.id === shown.value) ||
   models.value.find(m => m.resolvedId === shown.value))
 const highlighted = computed(() => listed.value?.id || shown.value)
 const label = computed(() => listed.value?.label || shown.value || 'CLI default')
+const levelNames = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' }
+const effortModel = computed(() => listed.value || (!shown.value && models.value.find(row => row.isDefault)))
+const levels = computed(() => {
+  if (!view.value?.canSwitchEffort || props.effort === undefined || mode.value !== 'live'
+    || !['Claude', 'Codex'].includes(props.session.agent)) return []
+  return (effortModel.value?.capabilities?.reasoningEfforts || []).filter(level =>
+    Object.hasOwn(levelNames, level) && (props.session.agent === 'Codex' || level !== 'ultra'))
+})
+const normal = computed(() => levels.value.filter(level => ['low', 'medium', 'high'].includes(level)))
+const higher = computed(() => levels.value.filter(level => !normal.value.includes(level)))
+const currentEffort = computed(() => levels.value.includes(props.effort) ? props.effort : '')
 const matchesSelected = computed(() => {
   const selected = view.value?.selected
   return selected === reported.value || models.value.some(m => m.id === selected && m.resolvedId === reported.value)
@@ -60,7 +74,7 @@ const detail = computed(() => {
 const heading = computed(() => mode.value === 'live' ? 'Model from the next message on' : 'Model from the next restart on')
 const chipTitle = computed(() => description.value + newerText.value + (unread.value ? '' : ` — ${switchModeNote(mode.value, props.session.agent)}`))
 const description = computed(() => [
-  label.value, shown.value !== label.value && shown.value, detail.value
+  label.value, levelNames[currentEffort.value], shown.value !== label.value && shown.value, detail.value
 ].filter(Boolean).join(' · '))
 // Only for people who can act on it, and not while another pick already waits for the restart.
 const newerListed = computed(() => canSwitch.value && !pending.value && props.session.authMode !== 'CustomEndpoint'
@@ -147,21 +161,29 @@ function toggle() {
   if (open.value) { draft.value = current.value; result.value = null; void load() }
 }
 function pick(id) { draft.value = id; void apply() }
-async function apply() {
-  if (!ready.value) return
+function apply() { return submit() }
+function changeEffort(event) {
+  const level = event.target.value
+  event.target.value = currentEffort.value
+  if (levels.value.includes(level) && level !== currentEffort.value) void submit(level)
+}
+async function submit(level) {
+  if (level ? !canSwitch.value || applying.value || blocked.value : !ready.value) return
   const asked = target
-  const model = choice.value
+  const model = level ? effortModel.value.id : choice.value
   if (mode.value === 'restart' && !await progress.confirm(props.session.id, 'Save')) return
   if (asked !== target) return
   const from = root.value?.contains(document.activeElement)
   applying.value = true
   result.value = null
   try {
-    const outcome = await props.client.switchSessionModel(props.session.id, model)
+    const outcome = level
+      ? await props.client.switchSessionModel(props.session.id, model, level)
+      : await props.client.switchSessionModel(props.session.id, model)
     if (asked !== target) return
     if (outcome.mode === 'live') {
       confirmed.value = outcome.model
-      result.value = { tone: 'ok', text: `Now on ${outcome.model}.${outcome.confirmation ? ` The agent said: “${outcome.confirmation}”` : ''}` }
+      result.value = { tone: 'ok', text: level ? 'Thinking effort updated for this session.' : `Now on ${outcome.model}.${outcome.confirmation ? ` The agent said: “${outcome.confirmation}”` : ''}` }
     } else {
       result.value = { tone: 'ok', text: `Saved: ${outcome.model} is used from the next restart.` }
     }
@@ -203,7 +225,7 @@ onBeforeUnmount(() => {
     <button v-if="canSwitch || unread" type="button" class="chip" data-model-switch-toggle :aria-expanded="open" aria-haspopup="dialog"
       :aria-label="`Model: ${description}${newerText}`" :title="chipTitle" @click="toggle">
       <svg class="mark" aria-hidden="true" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h8v8H5zM7 2v3M11 2v3M7 13v3M11 13v3M2 7h3M2 11h3M13 7h3M13 11h3" /></svg>
-      <span class="value" data-model-current>{{ label }}</span><NavIcon name="up" class="chevron" />
+      <span class="value" data-model-current>{{ label }}{{ currentEffort ? " · " + levelNames[currentEffort] : "" }}</span><NavIcon name="up" class="chevron" />
       <span v-if="newer" class="newer-mark" aria-hidden="true" data-model-newer-mark></span>
     </button>
     <span v-else class="chip readonly" tabindex="-1" data-model-readonly :title="`The model this session runs on: ${description}`">
@@ -213,6 +235,19 @@ onBeforeUnmount(() => {
       <strong v-if="!unread" class="heading">{{ heading }}</strong>
       <p v-if="reported && !unread" class="note" data-model-report>{{ description }}</p>
       <p v-if="!unread" class="note" :class="mode" data-model-switch-mode>{{ switchModeNote(mode, session.agent) }}</p>
+      <p v-if="effortDropped" class="note restart">Could not verify your saved thinking effort. The agent started with its default.</p>
+      <div v-if="levels.length" class="effort">
+        <label class="heading">Thinking effort
+          <select :value="currentEffort" :disabled="applying || blocked" data-model-effort @change="changeEffort">
+            <option disabled value="">Choose level</option>
+            <option v-for="level in normal" :key="level" :value="level">{{ levelNames[level] }}</option>
+            <optgroup v-if="higher.length" label="Uses much more of your allowance">
+              <option v-for="level in higher" :key="level" :value="level">{{ levelNames[level] }}</option>
+            </optgroup>
+          </select>
+        </label>
+        <p class="note">Higher levels take longer and use more of your allowance.</p>
+      </div>
       <!-- Above the list, which scrolls: further down the entry could be out of sight. -->
       <button v-if="newerEntry" type="button" class="option newer" data-model-newer :disabled="applying || blocked" @click="pick(newerEntry.id)">
         <span class="about"><span class="name">Switch to {{ newerEntry.name }}</span>
@@ -264,13 +299,15 @@ onBeforeUnmount(() => {
 .chip .value { font-weight: 600; }
 .chevron { width: 16px; height: 16px; }
 .chip .value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.pop { position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 18px; background: var(--panel); box-shadow: 0 8px 28px var(--shadow-lg); }
+.effort .heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.effort select { max-width: 55%; }
+.pop { max-height: 75dvh; overflow-y: auto; position: absolute; z-index: 30; top: calc(100% + 6px); right: 0; width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 12px; border: 1px solid var(--border); border-radius: 18px; background: var(--panel); box-shadow: 0 8px 28px var(--shadow-lg); }
 .pop.up { top: auto; bottom: calc(100% + 8px); }
 .model-switch.inline { flex-direction: column; align-items: flex-start; max-width: 100%; }
 .pop.inline { position: static; width: 100%; box-sizing: border-box; margin-top: 6px; box-shadow: none; }
 /* The picker's rows sit close together and the panel can scroll, so on a touch screen each reserves
    the whole touch height rather than reaching past its edge (#654, review of #713). */
-@media (pointer: coarse) { .pop :is(button, input) { min-height: var(--composer-hit, 44px); box-sizing: border-box; } }
+@media (pointer: coarse) { .pop :is(button, input, select) { min-height: var(--composer-hit, 44px); box-sizing: border-box; } }
 .heading { display: block; margin: 0 4px 4px; color: var(--muted); font-size: 14px; font-weight: 500; }
 .note { overflow-wrap: anywhere; margin: 0 4px 8px; font-size: 12px; line-height: 1.5; color: var(--muted-3); }
 .note.restart { color: var(--warn); }

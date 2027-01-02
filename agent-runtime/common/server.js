@@ -7,7 +7,7 @@ const { listSlashCommands } = require('./slash-commands');
 const { createModelCatalog, MODEL_ID } = require('./model-catalog');
 const { detectMenu } = require('./cli-menu');
 const { openDialog } = require('./input-guard');
-const { switchEffort } = require('./model-effort');
+const { switchEffort, effortFrame, supportsSavedEffort } = require('./model-effort');
 const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
 const { slimRecord } = require('./transcript-records');
 
@@ -904,6 +904,8 @@ function createCommonServer(options = {}) {
     const ready = agentReady && Boolean(term) && !exited && restartReason === null && !runtimeDraining;
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
+      ...(details && effortDropped ? { effortDropped: true } : {}),
+      ...(ready && details && terminalScreen && driver.modelSwitch ? effortFrame(driver.name, terminalRows()) : {}),
       ...(reason === 'approval' && hubAway() ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
@@ -1665,8 +1667,7 @@ function createCommonServer(options = {}) {
       retriedFresh = false;
       remember(message);
       broadcast(message);
-      startAgent(true);
-      flushDeferredMessages();
+      startAgent(true, flushDeferredMessages);
       return;
     }
 
@@ -1829,8 +1830,32 @@ function createCommonServer(options = {}) {
   }
 
   let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
-  function startAgent(allowResume) {
+  let effortDropped = false;
+  function startAgent(allowResume, after) {
     if (waitingForFiles) return;
+    function launch() {
+      spawnAgent(allowResume);
+      after?.();
+    }
+    if (!env.AGENTHUB_MODEL_EFFORT) return launch();
+    // An account change can remove a level. The saved preference must never
+    // prevent the CLI from resuming, even if discovery itself is unavailable.
+    agentReady = false;
+    void supportsSavedEffort(env, modelCatalog).catch(() => false).then(supported => {
+      if (shuttingDown) return;
+      effortDropped = !supported;
+      if (!supported) {
+        delete env.AGENTHUB_MODEL_EFFORT;
+        delete agentEnv.AGENTHUB_MODEL_EFFORT;
+        const line = '\r\n[agent] Could not verify the saved thinking effort. Using the CLI default.\r\n';
+        remember(line);
+        broadcast(line);
+      }
+      launch();
+    }).catch(() => handleAgentExit(1));
+  }
+
+  function spawnAgent(allowResume) {
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -2806,6 +2831,7 @@ function createCommonServer(options = {}) {
       // its command from that: a CLI that reads its model at start would come back on the old
       // one while the Workspace shows the new one. The next restart starts from what the hub
       // stores.
+      effortDropped = false;
       if (result.effort) env.AGENTHUB_MODEL_EFFORT = result.effort;
       else delete env.AGENTHUB_MODEL_EFFORT;
       env.AGENTHUB_MODEL_NAME = model;

@@ -12,3 +12,14 @@ START_MODEL=gpt-6-sol EXTRA_ARGS='["--model","gpt-6-sol","-c","model_reasoning_e
 The test drives the production picker with a fixed catalog and the real CLI screen. Each
 selection needs a new session-only confirmation. Claude's settings must be byte-identical
 after every selection. The fixture supplies a local provider and no real credentials.
+
+Each PTY run first simulates a failure after opening the picker. It checks that Escape
+returns to an empty prompt before starting the selections. The Claude proof seeds a
+different default in the settings file.
+
+For the page, run the frontend with Vite and set ORIGIN to its loopback URL,
+PLAYWRIGHT_FROM to an absolute package.json next to playwright-core, and OUT to
+an existing directory outside the checkout. Run `node tests/ModelEffortProof/browser.mjs`.
+It uses fixture API and WebSocket responses. The before pictures omit the runtime
+capability. It checks keyboard operation and the live value in both themes at 390
+and 1440 pixels.

@@ -1224,7 +1224,7 @@ function interruptWorkspaceAgent() {
               :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
           </template>
           <template v-if="chatComposer" #model>
-            <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+            <SessionModelSwitch :effort="agentActivity.effort" :effort-dropped="agentActivity.effortDropped" v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
             <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
@@ -1276,7 +1276,7 @@ function interruptWorkspaceAgent() {
         </div>
         <!-- A streaming session has no conversation toolbar; its strip keeps the shell and the controls. -->
         <div v-if="isChat && !chatComposer && (showModelSwitch || showAutoApprove)" class="drawer-toolbar">
-          <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+          <SessionModelSwitch :effort="agentActivity.effort" :effort-dropped="agentActivity.effortDropped" v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
           <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
             :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
@@ -1292,7 +1292,7 @@ function interruptWorkspaceAgent() {
               :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
           </template>
           <template #model>
-            <SessionModelSwitch v-if="controlsAt === 'composer' && showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+            <SessionModelSwitch :effort="agentActivity.effort" :effort-dropped="agentActivity.effortDropped" v-if="controlsAt === 'composer' && showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
             <SessionAccount v-if="controlsAt === 'composer' && showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceComposer>
@@ -1335,7 +1335,7 @@ function interruptWorkspaceAgent() {
       <!-- A Workspace without a composer (a Viewer, a stopped or autonomous session): the controls that
            sat in the conversation's toolbar until #712. In ⋯ when the bar is compact (barCompact). -->
       <template v-if="controlsAt === 'toolbar' && !barCompact">
-        <SessionModelSwitch v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+        <SessionModelSwitch :effort="agentActivity.effort" :effort-dropped="agentActivity.effortDropped" v-if="showModelSwitch" placement="up" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
         <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
         <AutoApproveToggle v-if="showAutoApprove" :on="autoApprove" :busy="autoApproveBusy" :run-as-root="!!session.runAsRoot"
           :can-toggle="canToggleAutoApprove" @toggle="toggleAutoApprove" />
@@ -1465,7 +1465,7 @@ function interruptWorkspaceAgent() {
         <button v-if="!hasRepo" type="button" class="menu-item" data-menu-closes data-open-changes @click="pressPane('changes', $event)">Changes</button>
         <button v-if="secretsPast && !sharedToken" type="button" class="menu-item" data-secret-record @click="openSecretRecord">Secret requests ({{ secretsPast }})</button>
         <div v-if="controlsAt === 'toolbar' && barCompact && (showModelSwitch || showAutoApprove)" class="menu-controls" data-menu-session-controls>
-          <SessionModelSwitch v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
+          <SessionModelSwitch :effort="agentActivity.effort" :effort-dropped="agentActivity.effortDropped" v-if="showModelSwitch" placement="inline" :session="session" :busy="modelSwitchBusy" @switched="emit('runtime-updated')" />
           <!-- The account the session runs on, as in the bar; the switch below it exists only for a
                running session with two accounts, and without this a stopped or autonomous session
                on a phone named only its billing type (review of #713). -->

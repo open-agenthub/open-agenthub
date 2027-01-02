@@ -421,3 +421,39 @@ describe('closing the picker', () => {
     wrapper.unmount()
   })
 })
+
+describe('live thinking effort', () => {
+  function account() {
+    const view = catalog()
+    view.canSwitchEffort = true
+    view.catalog.models[0].capabilities = { reasoningEfforts: ['low', 'high', 'max', 'persistent'] }
+    return client({ sessionModels: vi.fn().mockResolvedValue(view),
+      switchSessionModel: vi.fn().mockResolvedValue({ mode: 'live', model: session.modelName, effort: 'high' }) })
+  }
+
+  it('only shows a level confirmed by the current terminal', async () => {
+    const api = account()
+    const wrapper = await opened({ session, client: api, effort: 'low' })
+    const select = wrapper.get('[data-model-effort]')
+    expect(select.element.value).toBe('low')
+    expect(select.text()).not.toContain('persistent')
+    await select.setValue('high')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', session.modelName, 'high')
+    await wrapper.setProps({ effort: 'max' })
+    expect(select.element.value).toBe('max')
+    await wrapper.setProps({ effort: null })
+    expect(select.element.value).toBe('')
+    await wrapper.setProps({ busy: 'turn_running' })
+    expect(select.element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('hides the control for old images and unsupported agents', async () => {
+    const wrapper = await opened({ session, client: account() })
+    expect(wrapper.find('[data-model-effort]').exists()).toBe(false)
+    await wrapper.setProps({ effort: 'high', session: { ...session, agent: 'Cursor' } })
+    expect(wrapper.find('[data-model-effort]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
