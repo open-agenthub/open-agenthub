@@ -25,6 +25,7 @@ console.log(process.argv[1], "image CRITICAL/HIGH:", count(process.argv[2]), "op
 }
 
 scan before
+node "$SRC/tests/OpenClawDependencyPinsProof/reader.mjs" "$R$PKG" >"$W/reader-before"
 mkdir -p "$R/tmp/openclaw-pins"
 cp "$SRC/agent-runtime/openclaw/dependency-pins.json" "$SRC/agent-runtime/openclaw/pin-dependencies.js" "$R/tmp/openclaw-pins/"
 # The same three steps as agent-runtime/openclaw/Dockerfile.
@@ -37,6 +38,8 @@ echo "pins verified"
 STEPS
 "$T/proot" -0 -r "$R" -b /etc/resolv.conf -w / /bin/sh /tmp/openclaw-pins/apply.sh
 scan after
+node "$SRC/tests/OpenClawDependencyPinsProof/reader.mjs" "$R$PKG" >"$W/reader-after"
+cmp "$W/reader-before" "$W/reader-after"
 
 echo "== patched CLI: version, backup create --verify, archive extraction, SDK streamable HTTP"
 H="$W/home"; mkdir -p "$H/.openclaw/workspace" "$H/out" "$W/extract-ok" "$W/extract-link"

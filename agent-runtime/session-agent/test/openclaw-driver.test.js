@@ -392,3 +392,31 @@ test('OpenClaw dependency pins raise direct and transitive packages and catch a 
 
   assert.throws(() => apply(root, { ...pins, openclaw: '2.0.0' }), /checked against openclaw 2\.0\.0/);
 });
+
+test('the reader pin must be reviewed before overriding a newer copy, including a nested one', t => {
+  const { apply } = require('../../openclaw/pin-dependencies');
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'reader-pin-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pins = { openclaw: '1.0.0', pins: { domutils: '4.1.0' } };
+  const manifest = (dir, version) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version }));
+  };
+  manifest(root, pins.openclaw);
+  const direct = path.join(root, 'node_modules/domutils');
+  const nested = path.join(root, 'node_modules/linkedom/node_modules/domutils');
+  manifest(direct, '4.2.0');
+  manifest(nested, '3.2.2');
+  assert.throws(() => apply(root, pins), /domutils/);
+  manifest(direct, '3.2.2');
+  manifest(nested, '4.1.0');
+  assert.throws(() => apply(root, pins), /domutils/);
+  manifest(nested, '3.2.2');
+  apply(root, pins);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'))).overrides.domutils, '4.1.0');
+  manifest(direct, '4.1.0');
+  manifest(nested, '4.1.0');
+  apply(root, pins);
+  manifest(nested, '4.2.0');
+  assert.throws(() => apply(root, pins), /domutils/);
+});

@@ -165,9 +165,14 @@ Seven medium findings remain because their only fix is a major that a dependent 
 Every one of them is reachable only from input the session itself controls, so it gives an agent
 nothing it could not do in its own pod. They close with the next verified OpenClaw bump.
 
-domutils 3.2.2 has findings too, two of them high (fixed in 4.1.0; css-select 5 and htmlparser2 10 ask for `^3`). It comes
-with linkedom as well. The high findings, and why each is accepted for now, are listed in
-`scripts/accepted-image-findings.json` ([image-os-packages.md](image-os-packages.md)).
+The web reader uses domutils through linkedom. Both css-select 5 and htmlparser2 10
+request version 3. The image pins 4.1.0 inside OpenClaw because waiting for a CLI
+update can leave the same older nested copy. Compare text and Markdown output with
+the [reader proof](../tests/OpenClawDependencyPinsProof/README.md) and check a real
+`web_fetch` turn. Both versions ship the same BSD-2-Clause notice in `LICENSE`.
+Before applying the override, the build checks that every installed copy is still
+3.2.2. If a new tree already supplies a fixed version, remove the pin. If only some
+copies are fixed, reassess the nested dependency separately to avoid a downgrade.
 
 The pins name the OpenClaw version they were checked against. A bump fails the image build
 until `dependency-pins.json` is rechecked: scan the new tree (`npm install -g --prefix <dir>
