@@ -26,6 +26,7 @@ public sealed class SharedSlackChat(SlackOptions options, SlackClient slack, Use
     public int MaxLength => 3000;
     public bool OneThread => true;
     public string ReplyHint => "↩️ Reply in the thread of this message to answer in your own words.";
+    public string AnswerHint => "Reply in the thread of this message to answer.";
     public string Encode(string text) => SlackSocketModeService.Escape(text);
 
     // Slack limits lookups to about 50 a minute, and a long answer for several people asks for each part. An answer

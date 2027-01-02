@@ -421,7 +421,8 @@ input's blur would close the list before the click landed.
 ## Private chat copies for direct Collaborators (#949)
 
 A direct Collaborator gets questions, decisions, results and failures of the session in their own chats: the
-private Telegram chat linked to the account and the bot's direct message in Slack. With both, they get both.
+private Telegram chat linked to the account, the bot's direct message in Slack and their verified Signal number.
+With several, they get the messages in each.
 Existing and new direct shares start on. One switch, **Send me messages**, turns all chats off for one session
 without changing its owner's notifications. Rejected: a switch for each chat. Somebody who wants quiet would have
 to find each one.
@@ -438,7 +439,7 @@ arrive and why not in the others. Without that line a missing message would look
 
 The first message in each chat explains the share and offers a way to turn messages off.
 Copies name the owner. Results and failures are informational. A decision can
-be answered by a button or a reply to that exact copy, in Slack in its thread. A command approval
+be answered by a button or a reply to that exact copy, in Slack in its thread, in Signal by quoting it. A command approval
 only identifies who must act. A message sent before removal stays in the chat,
 but its buttons and replies stop working. Sharing again creates a fresh grant.
 

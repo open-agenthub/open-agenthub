@@ -1,0 +1,245 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text.Json;
+using AgentHub.Api.Chat;
+using AgentHub.Api.Ee.Sharing;
+using AgentHub.Api.Models;
+using AgentHub.Api.Permissions;
+using AgentHub.Api.Persistence;
+using Xunit;
+
+namespace AgentHub.Api.Tests;
+
+/// <summary>The copies in Signal (docs/chat-relay.md): no buttons and no edits, so quotes and lines of their own.</summary>
+public partial class SharedTelegramTests
+{
+    private const string NumberOne = "+15550000001", NumberTwo = "+15550000002", NumberReader = "+15550000003";
+    private static readonly string Invalid = SharedChatRelay.Invalid;
+
+    private static async Task<(PostgresSharingDatabase Db, SignalService Signal)> SetupSignal()
+    {
+        var db = await Setup();
+        await new ChatBindingStore(db.Configuration).InitializeAsync();
+        await new PermissionStore(db.Configuration).InitializeAsync();
+        var users = new UserDirectory(db.Configuration);
+        foreach (var (name, number) in new[] { ("one", NumberOne), ("two", NumberTwo), ("reader", NumberReader) })
+        {
+            await users.ClearTelegramLinkAsync(name);
+            await users.SetSignalNumberAsync(name, number);
+            await users.SetSignalVerifiedAsync(name, true);
+        }
+        return (db, new());
+    }
+
+    private static Replica With(PostgresSharingDatabase db, SignalService signal, DecisionRelayPostgresTests.RecordingTelegram? bot = null) =>
+        new(db, bot ?? new(), signal: signal);
+
+    [PostgreSqlFact]
+    public async Task SignalCopiesAreAnsweredByQuotingAndTheOthersGetOneLine()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        await new UserDirectory(db.Configuration).SetTelegramLinkAsync("two", "22", false);
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        Replica a = With(db, signal, bot), b = With(db, signal, bot);
+        var request = await a.Ask();
+
+        Assert.Equal([NumberOne, NumberTwo], signal.Sent.Select(m => m.To).Order());
+        Assert.Single(bot.Calls); // "two" has both chats and gets both
+        Assert.All(signal.Sent, m =>
+        {
+            Assert.Contains("owner shared this session with you. Quote a message with !off", m.Text);
+            Assert.Contains("Continue ***?\n1. Yes\n2. No", m.Text);
+            Assert.Contains("with the number of an option", m.Text);
+            Assert.DoesNotContain("private-value", m.Text);
+        });
+
+        string first = signal.To(NumberOne).Single().Id, second = signal.To(NumberTwo).Single().Id;
+        await Task.WhenAll(a.HandleSignal(NumberOne, "2", first), b.HandleSignal(NumberTwo, "Use main", second));
+        await Task.WhenAll(a.Drain(), b.Drain());
+
+        var result = (await a.Requests.GetAsync(request.Id))!;
+        Assert.Equal("signal", result.AnsweredVia);
+        Assert.Equal(result.AnsweredBy == "one" ? "No" : "Use main", result.Answer);
+        var (winner, other) = result.AnsweredBy == "one" ? (NumberOne, NumberTwo) : (NumberTwo, NumberOne);
+        Assert.Equal("Answer accepted.", Assert.Single(signal.To(winner).Skip(1)).Text);
+        Assert.Single(signal.To(other), m => m.Text == $"Already answered by {result.AnsweredBy}.");
+        Assert.Single(signal.To(other), m => m.Text.Contains($"by {result.AnsweredBy} via Signal"));
+        Assert.Contains($"by {result.AnsweredBy} via Signal", Assert.Single(bot.Calls, c => c.Method == "editMessageText").Text);
+        Assert.Equal(5, signal.Sent.Count);
+    }
+
+    public static TheoryData<string, string?> Numbers => new()
+    {
+        { "verified", null }, { "not verified", "unverified" }, { "none", "unverified" }, { "off", "off" }, { "viewer", null }, { "switched off", null }
+    };
+
+    [PostgreSqlTheory, MemberData(nameof(Numbers))]
+    public async Task OnlyAVerifiedNumberOfAWriterGetsASignalCopy(string state, string? problem)
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        await db.Shares.DeleteDirectAsync("owner", "s", "two");
+        await ChangeSignalAsync(db, state);
+        var a = With(db, signal);
+        await a.Ask();
+        Assert.Equal(state == "verified" ? [NumberOne] : Array.Empty<string>(), signal.Sent.Select(m => m.To));
+        Assert.Equal(problem, (await a.Relay.StatesAsync("one", Ct)).Single(s => s.Chat == "signal").Problem);
+    }
+
+    private static async Task ChangeSignalAsync(PostgresSharingDatabase db, string state)
+    {
+        var users = new UserDirectory(db.Configuration);
+        switch (state)
+        {
+            case "not verified": await users.SetSignalVerifiedAsync("one", false); break;
+            case "none": await users.SetSignalNumberAsync("one", null); break;
+            case "off": await users.SetSignalEnabledAsync("one", false); break;
+            case "viewer": await db.Shares.UpsertDirectAsync("owner", "s", "one", ShareRole.Viewer); break;
+            case "removed": await db.Shares.DeleteDirectAsync("owner", "s", "one"); break;
+            case "switched off": await db.ExecuteAsync("UPDATE session_shares SET send_messages = false WHERE recipient_owner = 'one'"); break;
+            case "new number": await users.SetSignalNumberAsync("one", "+15550000009"); await users.SetSignalVerifiedAsync("one", true); break;
+            // A recycled number: the copy was sent to it, but to somebody else.
+            case "number of another person":
+                await users.SetSignalNumberAsync("one", null);
+                await users.SetSignalNumberAsync("two", NumberOne);
+                await users.SetSignalVerifiedAsync("two", true);
+                break;
+        }
+    }
+
+    [PostgreSqlTheory]
+    [InlineData("not verified", false)]
+    [InlineData("off", false)]
+    [InlineData("new number", false)]
+    [InlineData("viewer", true)]
+    [InlineData("removed", true)]
+    [InlineData("switched off", true)]
+    [InlineData("number of another person", true)]
+    public async Task ASignalCopyEndsWithTheShareTheNumberAndTheSwitch(string change, bool told)
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        var a = With(db, signal);
+        var request = await a.Ask();
+        var copy = signal.To(NumberOne).Single().Id;
+        await ChangeSignalAsync(db, change);
+        var before = signal.Sent.Count;
+
+        await a.HandleSignal(NumberOne, "1", copy);
+        await a.HandleSignal(NumberOne, "!off", copy);
+        Assert.Equal("pending", (await a.Requests.GetAsync(request.Id))!.Status);
+        // Nobody answers a number that no longer belongs to anyone here.
+        Assert.Equal(told ? [Invalid, Invalid] : Array.Empty<string>(), signal.Sent.Skip(before).Select(m => m.Text));
+
+        // And the closing line goes only to whoever still has the copy.
+        before = signal.Sent.Count;
+        await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web", Ct);
+        await a.Drain();
+        Assert.DoesNotContain(signal.Sent.Skip(before), m => m.To == NumberOne);
+    }
+
+    [PostgreSqlFact]
+    public async Task OnlyTheQuotedCopyIsAnsweredAndNothingElseIsTyped()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        await db.Shares.DeleteDirectAsync("owner", "s", "two");
+        var a = With(db, signal);
+        var strict = await a.Ask(allowText: false);
+        var copy = signal.Sent.Single().Id;
+        async Task<string> Says(string text, string? quoted, object? files = null)
+        {
+            var count = signal.Sent.Count;
+            await a.HandleSignal(NumberOne, text, quoted, files);
+            await a.Drain();
+            return Assert.Single(signal.Sent.Skip(count)).Text;
+        }
+
+        Assert.Equal("No active session. !sessions lists them.", await Says("1", null)); // never the chat's current session
+        Assert.Equal(SharedSignalChat.OffHint, await Says("!off", null));
+        Assert.Equal(Invalid, await Says("1", "4711"));
+        foreach (var wrong in new[] { "3", "0", "-1", "Yes please", "!use #s" })
+            Assert.Contains("only the listed options", await Says(wrong, copy));
+        Assert.Contains("Files are not accepted", await Says("", copy, new[] { new { contentType = "image/png" } }));
+        Assert.Equal("pending", (await a.Requests.GetAsync(strict.Id))!.Status);
+        Assert.Equal("Answer accepted.", await Says(" 2 ", copy, new[] { new { contentType = "text/x-signal-plain" } }));
+        Assert.Equal("No", (await a.Requests.GetAsync(strict.Id))!.Answer);
+
+        // "off" is an answer, "!off" is the switch.
+        var open = await a.Ask();
+        copy = signal.Sent.Last().Id;
+        Assert.DoesNotContain("shared this session with you", signal.Sent.Last().Text); // only the first one explains
+        Assert.Equal("Answer accepted.", await Says("off", copy));
+        Assert.Equal("off", (await a.Requests.GetAsync(open.Id))!.Answer);
+        Assert.Equal("Messages turned off.", await Says("!OFF", copy));
+        var sent = signal.Sent.Count;
+        await a.Ask();
+        Assert.Equal(sent, signal.Sent.Count);
+    }
+
+    [PostgreSqlFact]
+    public async Task ALongQuestionIsClosedWithOneShortLine()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        var a = With(db, signal);
+        // The secret crosses the place where the line is cut.
+        var request = await a.Decisions.CreateAsync((await db.Sessions.GetByIdAsync("s"))!,
+            new(new string('x', 180) + " private-value " + string.Concat(Enumerable.Repeat("word ", 60)), ["Yes"], true, null, null, null));
+        await a.Drain();
+        var before = signal.Sent.Count;
+        // Two hubs hear of the answer.
+        await a.Decisions.AnswerAsync("owner", request.Id, new(null, "Done"), "web", Ct);
+        await With(db, signal).Relay.ResolvedAsync((await a.Requests.GetAsync(request.Id))!, Ct);
+        await a.Drain();
+        var line = Assert.Single(signal.To(NumberOne), m => m.Text.Contains("by owner via the web app"));
+        Assert.True(line.Text.Length < 400, line.Text);
+        Assert.DoesNotContain("private", line.Text);
+        Assert.Equal(2, signal.Sent.Count - before); // one for each person
+    }
+
+    [PostgreSqlFact]
+    public async Task AQuestionOfTheTerminalInSeveralPartsIsClosedOnce()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        await db.Shares.DeleteDirectAsync("owner", "s", "two");
+        var a = With(db, signal);
+        var session = (await db.Sessions.GetByIdAsync("s"))!;
+        await a.AskQuestion(string.Concat(Enumerable.Repeat("a long answer first\n", 500)) + "Which one?");
+        var parts = signal.Sent.Count;
+        Assert.True(parts > 2);
+        Assert.EndsWith("Quote this message to answer.", signal.Sent.Last().Text);
+        await a.Relay.RetireAsync(session, Ct);
+        await a.Drain();
+        Assert.Equal("📨 Shared by owner\nThis question is closed.", Assert.Single(signal.Sent.Skip(parts)).Text);
+
+        // One that only points to AgentHub asked for nothing in the chat, so nothing has to be closed there.
+        var prompt = new SharedChatRelay.Prompt(Guid.NewGuid());
+        await db.Sessions.AskAsync("s", prompt.Id, Ct);
+        await a.Relay.AskAsync((await db.Sessions.GetByIdAsync("s"))!, "Choose two", prompt);
+        await a.Drain();
+        Assert.Contains("Please answer this one in AgentHub.", signal.Sent.Last().Text);
+        parts = signal.Sent.Count;
+        await a.Relay.RetireAsync(session, Ct);
+        await a.Drain();
+        Assert.Equal(parts, signal.Sent.Count);
+    }
+
+    private sealed class SignalService : HttpMessageHandler
+    {
+        private readonly ConcurrentQueue<(string To, string Text, string Id)> _sent = new();
+        private long _clock = 1752900000000;
+        public List<(string To, string Text, string Id)> Sent => _sent.ToList();
+        public List<(string To, string Text, string Id)> To(string number) => Sent.Where(m => m.To == number).ToList();
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
+            var id = Interlocked.Increment(ref _clock).ToString();
+            _sent.Enqueue((body.RootElement.GetProperty("recipients")[0].GetString()!, body.RootElement.GetProperty("message").GetString()!, id));
+            return new(HttpStatusCode.Created) { Content = new StringContent($$"""{"timestamp":"{{id}}"}""") };
+        }
+    }
+}

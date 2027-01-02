@@ -4,6 +4,7 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
+using System.Globalization;
 using AgentHub.Api.Chat;
 using AgentHub.Api.Chat.Telegram;
 using AgentHub.Api.Licensing;
@@ -23,7 +24,14 @@ public interface ISharedChat
     /// <summary>The parts of a long message follow in the thread of the first one. Only that one is a copy then: it has
     /// the buttons, and a reply in its thread refers to it.</summary>
     bool OneThread { get; }
+    /// <summary>Without buttons an option is chosen by its number.</summary>
+    bool Buttons => true;
+    /// <summary>Without edits, what became of a question follows as one line of its own.</summary>
+    bool Edits => true;
     string ReplyHint { get; }
+    /// <summary>How to answer a question of the terminal.</summary>
+    string AnswerHint => "Reply to this message to answer.";
+    string TurnOffHint => "Turn off messages below or in Shared with you.";
     /// <summary>The text as this chat wants it, after masking and before it is split.</summary>
     string Encode(string text);
     /// <summary>The person's own conversation, or null when they cannot be reached there.</summary>
@@ -98,7 +106,10 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
 
     public Task OpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct = default) =>
         request.ResumeBinding is not null ? Task.CompletedTask
-            : Queue(session.Id, token => DeliverAsync(session, chat => TelegramDecisionRelay.Body(request, chat.ReplyHint), request, token));
+            : Queue(session.Id, token => DeliverAsync(session, chat => Body(chat, request), request, token));
+
+    private static string Body(ISharedChat chat, DecisionRequest request) => TelegramDecisionRelay.Body(request, chat.ReplyHint) +
+        (chat.Buttons || request.Options.Count == 0 ? "" : "\n🔢 Quote this message with the number of an option to choose it.");
 
     /// <summary>For each chat of this hub: null when the person gets copies there, otherwise why not.</summary>
     public async Task<IReadOnlyList<SharedChatState>> StatesAsync(string person, CancellationToken ct)
@@ -118,12 +129,11 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         // Mask before splitting. Button labels use numbers so an option cannot bypass masking.
         Task<string> MaskAsync(string text) => sessions.MaskSessionSecretsAsync(session.Id, text, ct);
         var header = Prefix + await MaskAsync(session.Owner + "\n" + ChatFormatting.Header(session.Id, title) + "\n");
-        var intro = targets.All(t => t.Introduced) ? ""
-            : await MaskAsync($"{session.Owner} shared this session with you. Turn off messages below or in Shared with you.\n");
         foreach (var group in targets.GroupBy(t => t.Platform))
         {
             var chat = ChatOf(group.First())!;
             var body = await MaskAsync(message(chat));
+            var intro = group.All(t => t.Introduced) ? "" : await MaskAsync($"{session.Owner} shared this session with you. {chat.TurnOffHint}\n");
             foreach (var target in group)
                 ForRecipient(target, token => SendAsync(chat, target, header, target.Introduced ? "" : intro, body, question, ordinary, token));
         }
@@ -179,12 +189,19 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
     {
         var target = receipt.Target;
         if (request.SessionId != target.Session || request.Owner != target.Owner) return;
-        await EditAsync(receipt, $"{target.Owner}\n{request.Question}\n{DecisionRelayText.Closed(request)}", ct);
+        // A line of its own only has to say which question it was. Mask before shortening: half a secret is not found.
+        var question = ChatOf(target) is { Edits: false }
+            ? ChatFormatting.ShortenAnswer(await sessions.MaskSessionSecretsAsync(target.Session, request.Question, ct), 200) : request.Question;
+        // Whoever answered here was told so already.
+        await EditAsync(receipt, $"{target.Owner}\n{question}\n{DecisionRelayText.Closed(request)}", ct,
+            request.AnsweredBy == target.Recipient && request.AnsweredVia == target.Platform);
     }
 
-    private async Task EditAsync(SharedReceipt receipt, string text, CancellationToken ct)
+    private async Task EditAsync(SharedReceipt receipt, string text, CancellationToken ct, bool known)
     {
         if (ChatOf(receipt.Target) is not { } chat) return;
+        // A line that repeats is noise where an edit would have changed nothing: once for all parts and hubs.
+        if (!chat.Edits && (known || !await CurrentAsync(receipt.Target, ct) || !await store.TellAsync(receipt, ct))) return;
         var shown = Prefix + await sessions.MaskSessionSecretsAsync(receipt.Target.Session, text, ct);
         await chat.EditAsync(receipt.Target, receipt.Message, chat.Encode(shown), () => CurrentAsync(receipt.Target, ct), ct);
     }
@@ -222,6 +239,8 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
             if (!int.TryParse(button, out var index)) return Invalid;
             answer = new(index, null);
         }
+        else if (!chat.Buttons && int.TryParse(reply.Text?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number) &&
+            await requests.GetAsync(id, ct) is { } asked && number >= 1 && number <= asked.Options.Count) answer = new(number - 1, null);
         else answer = new(null, reply.Text);
 
         if (await sessions.GetSessionAsync(target.Owner, target.Session, ct) is null ||
@@ -239,7 +258,8 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
                 var name = await sessions.MaskSessionSecretsAsync(target.Session, actor, ct);
                 return await CurrentAsync(target, ct) ? $"Already answered by {name}." : Invalid;
             }
-            return DecisionRelayText.Refused(e.Code);
+            return e.Code == "option_required" && !chat.Buttons
+                ? "The agent accepts only the listed options here. Please quote the message with the number of one." : DecisionRelayText.Refused(e.Code);
         }
     }
 }

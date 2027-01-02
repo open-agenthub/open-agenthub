@@ -342,7 +342,7 @@ messages, with the owner's secret store.
 
 ## Copies for direct Collaborators
 
-On Enterprise, a private Telegram chat or the bot's direct message in Slack can receive results, failures
+On Enterprise, a private Telegram chat, the bot's direct message in Slack or a verified Signal number can receive results, failures
 and decisions from a session shared directly with its account as Collaborator.
 A command approval notice names the owner and offers no approval action.
 See [session sharing](session-sharing.md#private-chat-copies-for-direct-collaborators-949) for eligibility and removal.
@@ -365,6 +365,24 @@ delivery receipt and the same conditional update as a web answer.
 In Slack the parts of a long message follow in the thread of the first one. Only the first has buttons and a receipt:
 a reply in the thread names no part. Parts beside each other would leave open which one a reply belongs to.
 Slack copies need the app token. Without it the button that turns them off would do nothing.
+
+Signal has neither buttons nor edits:
+
+- A copy is answered by quoting it. A number chooses an option, other text is an answer in the person's own words. The
+  quote is looked up before the commands of the chat, so whatever quotes a copy never reaches the sender's own
+  session, and a copy never becomes the chat's current session.
+- Quoting with `!off` turns the messages off. Rejected: "off" alone. It can be the answer to "on or off?", which would
+  then be lost while the messages stop. `!off` without a quote gets a hint.
+- What became of a question follows as one short line for each person, for decisions and for questions that could be
+  answered in the chat. Whoever answered there gets no second line, and a copy that only points to AgentHub gets none.
+  `shared_chat_receipts.told` keeps it to one line for all parts and hubs. Rejected: Signal's own editing. An edited
+  message gets a new timestamp, so a quote of it would no longer find its receipt.
+- A quote that fits nothing gets "This message is no longer valid." instead of "No active session". The share may have ended.
+- The number decides, as for the owner: verified, switched on, and unique in the database. A receipt also keeps the number
+  it was sent to, so a number that now belongs to somebody else answers nothing.
+
+While two hubs overlap in an update, both receive each Signal message. The conditional update still accepts one answer,
+but the person can get two replies to it.
 
 The queue is in memory. A clean shutdown finishes what is running; a crash or a full queue can drop a copy. We chose
 this over replay across restarts because the bot may already have accepted a

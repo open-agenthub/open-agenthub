@@ -44,7 +44,7 @@ public sealed partial class SharedChatRelay
             return;
         }
         foreach (var (chat, mid) in prompt.Messages) await store.RecordOwnerAsync(id, chat, mid, ct);
-        await DeliverAsync(session, chat => $"{message}\n{(chat.OneThread ? "Reply in the thread of this message to answer." : "Reply to this message to answer.")}", null, ct, id);
+        await DeliverAsync(session, chat => $"{message}\n{chat.AnswerHint}", null, ct, id);
     });
 
     public async Task RetireAsync(SessionRecord session, CancellationToken ct)
@@ -77,7 +77,9 @@ public sealed partial class SharedChatRelay
         var question = await store.QuestionAsync(copy.Question!.Value, ct);
         // A fast turn-start can arrive between Enter and the end of SendInputAsync.
         if (question?.State is "reserved" or "sending") return;
-        await EditAsync(copy, $"{copy.Target.Owner}\n{Status(question)}", ct);
+        // Whoever answered from a copy was told so. A copy that only pointed to AgentHub asked for nothing in the chat.
+        await EditAsync(copy, $"{copy.Target.Owner}\n{Status(question)}", ct,
+            question is null or { Dialog: null } || question.State == "sent" && question.Actor == copy.Target.Recipient);
     }
 
     private async Task<string> AnswerCopyAsync(SharedReceipt copy, Guid id, string text, CancellationToken ct)
