@@ -109,3 +109,29 @@ The conversation shows each receipt for 24 hours so it does not follow every new
 names are displayed as text, with control and formatting characters removed.
 The remaining ids let old attachment cards indicate deletion. The conversation
 itself and previously delivered chat messages are not rewritten.
+
+## Selecting several files
+
+Files requests the slot count with the listing. The registry uses the same
+state filter as reservation, so pending and failed uploads count even though
+only Ready files have visible metadata. Counting visible rows would understate
+usage. A second request could disagree with the list. Older clients still get
+an array and newer clients omit quota information when a hub returns an array.
+
+At 80 percent the count includes the configured maximum. Search still shows
+matches. The owner or a collaborator can select several completed files,
+review their names including any hidden by search and confirm once. Each
+request uses the existing permission and preview checks. A bulk endpoint
+would duplicate those checks. Sequential requests keep load bounded and
+allow retrying only failed files.
+
+Failed uploads occupy slots without appearing in the ready list. The existing
+reservation sweep now expires failed rows 24 hours after creation and uses
+the same storage cleanup as for abandoned uploads. This leaves time for an
+agent to list and remove its own failed attempts sooner without keeping
+unusable files indefinitely. The registry records creation time, not the
+instant the upload failed.
+
+Select all shown and Clear shown affect only deletable matches of the current
+search. Clearing everything would silently change choices from earlier searches.
+The confirmation lists every selected file, even one outside the current filter.

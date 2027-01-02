@@ -34,6 +34,57 @@ namespace AgentHub.Api.Tests;
 public sealed class SessionFileDeleteHttpPostgresTests
 {
     [PostgreSqlFact]
+    public async Task Sweep_releases_failed_uploads_after_a_day_with_their_content()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 3);
+        var old = await rig.UploadAsync("alice", "old.txt");
+        var recent = await rig.UploadAsync("alice", "recent.txt");
+        var ready = await rig.UploadAsync("alice", "ready.txt");
+        var locator = rig.Locator(old);
+        await using var db = new Npgsql.NpgsqlConnection(rig.Database.Configuration.GetConnectionString("Postgres"));
+        await db.OpenAsync();
+        await using var cmd = new Npgsql.NpgsqlCommand("""
+            UPDATE session_files SET state = CASE WHEN id = $1 THEN 'Ready' ELSE 'Failed' END,
+                created_at = now() - CASE WHEN id = $2 THEN interval '23 hours' ELSE interval '25 hours' END
+            WHERE session_id = 's1'
+            """, db);
+        cmd.Parameters.AddWithValue(ready);
+        cmd.Parameters.AddWithValue(recent);
+        Assert.Equal(3, await cmd.ExecuteNonQueryAsync());
+        var cleanup = new SessionFileCleanup(rig.Registry, rig.Artifacts, DispatchProxy.Create<IAgentFileClient, Unused>(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<SessionFileCleanup>.Instance);
+        var expired = Assert.Single(await rig.Registry.ExpireReservationsAsync(DateTime.UtcNow.AddMinutes(-15)));
+        Assert.Equal(old, expired.Id);
+        await cleanup.DeleteExpiredAsync(expired, null);
+        Assert.False(rig.Artifacts.Objects.ContainsKey(locator));
+        Assert.Equal(2, rig.Artifacts.Objects.Count);
+        Assert.Equal(SessionFileState.Deleted, (await rig.Registry.GetAsync("s1", old))!.State);
+        Assert.Equal(SessionFileState.Failed, (await rig.Registry.GetAsync("s1", recent))!.State);
+        Assert.Equal(new[] { "ready.txt" }, await rig.ListAsync("alice"));
+        await rig.ReserveAsync("alice", "next.txt");
+    }
+
+    [PostgreSqlFact]
+    public async Task Listing_can_count_pending_slots_without_showing_their_names()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 5);
+        await rig.ReserveAsync("alice", "pending.txt");
+        await rig.UploadAsync("alice", "done.txt");
+        foreach (var user in new[] { "bob", null })
+        {
+            var url = user is null ? $"/api/shared/{rig.ViewerLink}/files" : "/api/sessions/s1/files";
+            using var response = await rig.Send(user, HttpMethod.Get, url + "?includeUsage=true");
+            response.EnsureSuccessStatusCode();
+            var value = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(2, value.GetProperty("count").GetInt32());
+            Assert.Equal(5, value.GetProperty("limit").GetInt32());
+            Assert.Equal(1, value.GetProperty("files").GetArrayLength());
+            Assert.DoesNotContain("pending.txt", value.GetRawText());
+        }
+        Assert.Equal(new[] { "done.txt" }, await rig.ListAsync("alice"));
+    }
+
+    [PostgreSqlFact]
     public async Task Agent_batch_releases_only_its_own_slots_and_records_a_shared_receipt()
     {
         await using var rig = await Rig.StartAsync(maxSessionFiles: 2);
