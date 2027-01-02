@@ -29,7 +29,7 @@ public sealed class StartupConcurrencyPostgresTests
 
         await StartTogetherAsync(db, replicas: 2, chatEnabled);
 
-        Assert.Equal(4, await db.CountAsync(
+        Assert.Equal(5, await db.CountAsync(
             "SELECT count(*) FROM pg_constraint WHERE connamespace = current_schema()::regnamespace AND conname LIKE '%_session_fk'"));
     }
 
@@ -62,7 +62,7 @@ public sealed class StartupConcurrencyPostgresTests
 
         await StartTogetherAsync(db, replicas: 2, chatEnabled: true);
 
-        Assert.Equal(4, await db.CountAsync(
+        Assert.Equal(5, await db.CountAsync(
             "SELECT count(*) FROM pg_constraint WHERE connamespace = current_schema()::regnamespace AND conname LIKE '%_session_fk'"));
         Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM session_shares"));
         Assert.Equal(0, await db.CountAsync(
