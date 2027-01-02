@@ -84,6 +84,191 @@ public class RunReportTests
         Assert.Equal(expected == "The real answer.", notice!.Contains("The real answer."));
     }
 
+    // #1146. The session agent sends its first "Running" and "question-state" at once. The one that came second got 503 and
+    // was repeated after five seconds, when a short run had ended already.
+    [PostgreSqlTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AShortRunSendsItsCompletionMessage_WhicheverRequestRecordsIt(bool overtaken)
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        await EndedRunAsync(db, runs, A, "The first answer.");
+        runs.Now(B);
+        var second = new Hub(db, runs, B);
+        if (overtaken)
+            runs.AfterLook = async () =>
+            {
+                runs.AfterLook = null;
+                Assert.IsType<NoContentResult>(await OpenAsync(new Hub(db, runs, B)));
+            };
+        Assert.IsType<NoContentResult>(await second.StatusAsync("Running"));
+        Assert.IsType<NoContentResult>(await second.StatusAsync("Succeeded", "The second answer."));
+
+        await AssertStateAsync(db, "Succeeded", asks: false, completed: true);
+        Assert.Contains("The second answer.", await SentAsync(db));
+    }
+
+    // "Running" is lost altogether, or comes after the end: the message must not depend on it.
+    [PostgreSqlFact]
+    public async Task ARunWhoseRunningNeverArrives_SendsItsCompletionMessage()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        await EndedRunAsync(db, runs, A, "The first answer.");
+        runs.Now(B);
+        await OpenAsync(new Hub(db, runs, B));
+        await new Hub(db, runs, B).StatusAsync("Succeeded", "The second answer.");
+        await new Hub(db, runs, B).StatusAsync("Running");
+
+        await AssertStateAsync(db, "Succeeded", asks: false, completed: true);
+        Assert.Contains("The second answer.", await SentAsync(db));
+    }
+
+    [PostgreSqlFact]
+    public async Task ManyFirstRequestsOfOneRunAtOnce_AreAllAccepted()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        await EndedRunAsync(db, runs, A, "The first answer.");
+        runs.Now(B);
+        // All have read the previous run before the first of them records the new one.
+        var looked = 0;
+        var all = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runs.AfterLook = () => { if (Interlocked.Increment(ref looked) == 8) all.SetResult(); return all.Task.WaitAsync(TimeSpan.FromSeconds(20)); };
+        var hubs = Enumerable.Range(0, 8).Select(_ => new Hub(db, runs, B)).ToList();
+
+        var answers = await Task.WhenAll(hubs.Select((hub, i) => i % 2 == 0 ? hub.StatusAsync("Running") : OpenAsync(hub)));
+
+        Assert.All(answers, answer => Assert.IsType<NoContentResult>(answer));
+        Assert.Equal(8, looked);
+        await hubs[0].StatusAsync("Succeeded", "The second answer.");
+        Assert.Contains("The second answer.", await SentAsync(db));
+    }
+
+    [PostgreSqlFact]
+    public async Task ARunOvertakenByAnotherOne_IsStillRefused()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        await EndedRunAsync(db, runs, A, "The first answer.");
+        runs.Now(B);
+        runs.AfterLook = async () =>
+        {
+            runs.AfterLook = null;
+            runs.Now(C);
+            await new Hub(db, runs, C).StatusAsync("Running");
+        };
+        await RefusedAsync(new Hub(db, runs, B).StatusAsync("Running"));
+        Assert.IsType<NoContentResult>(await new Hub(db, runs, C).StatusAsync("Succeeded", "The third answer."));
+        Assert.Contains("The third answer.", await SentAsync(db));
+    }
+
+    // Neither is ever recorded, so its "Running" still has to forget the message of the run before.
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunThatIsNotRecorded_SendsItsCompletionMessage(bool byHand)
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns();
+        if (byHand) runs.ByHand.UnionWith([A, B]);
+        await EndedRunAsync(db, runs, byHand ? A : null, "The first answer.");
+        await EndedRunAsync(db, runs, byHand ? B : null, "The second answer.");
+    }
+
+    [PostgreSqlFact]
+    public async Task WithoutAChat_RecordingARunLeavesTheMessagesAlone()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var first = new Hub(db, runs, A);
+        await first.StatusAsync("Running");
+        await first.StatusAsync("Succeeded", "The first answer.");
+        runs.Now(B);
+
+        Assert.Equal(new RunReports.Entry(true, B), await new RunReports(db.Configuration, runs, first).EnterAsync("s1", B, chat: false, default));
+
+        Assert.Contains("The first answer.", await SentAsync(db));
+    }
+
+    private static Task<IActionResult> OpenAsync(Hub hub) => hub.Controller.QuestionState("s1", new InternalController.QuestionStateBody(false, null), default);
+
+    private static async Task EndedRunAsync(PostgresSharingDatabase db, FakeRuns runs, string? run, string answer)
+    {
+        var hub = new Hub(db, runs, run);
+        await hub.StatusAsync("Running");
+        await hub.StatusAsync("Succeeded", answer);
+        Assert.Contains(answer, await SentAsync(db));
+    }
+
+    // What the worker sends once the message is due.
+    private static async Task<string> SentAsync(PostgresSharingDatabase db)
+    {
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+        return (await new ChatCompletions(db.Configuration).ClaimAsync(default))?.Text ?? "(no message)";
+    }
+
+    // #975: the agent ends normally, or not, and has written what it found.
+    [PostgreSqlTheory]
+    [InlineData("Succeeded", null)]
+    [InlineData("Succeeded", "Two of three reports are done.")]
+    [InlineData("Failed", null)]
+    public async Task ABlockedRunEndsAsFailed_WithItsReasonAndItsText_AndTheNextOneDoesNot(string status, string? summary)
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var blocks = new RunBlocks(db.Configuration);
+        var reason = RunBlocks.Reason("code", "example.com")!;
+        var hub = new Hub(db, runs, A);
+        await hub.StatusAsync("Running");
+        await db.Sessions.SetTranscriptAsync("s1", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Stopped at a sign-in: example.com\"}]}}\n");
+        Assert.True(await blocks.SetAsync("s1", A, reason, default));
+        // The first reason stays.
+        Assert.True(await blocks.SetAsync("s1", A, "other", default));
+
+        // Another hub gets the report, twice: the runtime must exit with an error each time.
+        foreach (var _ in new[] { 1, 2 })
+        {
+            var answer = Assert.IsType<OkObjectResult>(await new Hub(db, runs, A).StatusAsync(status, summary));
+            Assert.Equal("{\"status\":\"Failed\"}", System.Text.Json.JsonSerializer.Serialize(answer.Value));
+        }
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal(("Failed", reason), (session.Status, session.FailureReason));
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
+        var notice = (await new ChatCompletions(db.Configuration).ClaimAsync(default))!.Value.Text;
+        Assert.Contains("failed", notice);
+        Assert.Contains(reason, notice);
+        Assert.Contains(summary ?? "Stopped at a sign-in: example.com", notice);
+
+        runs.Now(B);
+        var next = new Hub(db, runs, B);
+        await next.StatusAsync("Running");
+        Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.FailureReason);
+        Assert.IsType<NoContentResult>(await next.StatusAsync("Succeeded"));
+        session = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal(("Succeeded", null), (session.Status, session.FailureReason));
+        Assert.False(await blocks.SetAsync("s1", B, reason, default));
+    }
+
+    [PostgreSqlFact]
+    public async Task ABlockStoredWhileTheEndIsHandled_MakesThePodRepeatItsReport()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var hub = new Hub(db, runs, A) { HoldFinalStatus = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await hub.StatusAsync("Running");
+        var end = hub.StatusAsync("Succeeded");
+        await hub.Holding.Task;
+        Assert.True(await new RunBlocks(db.Configuration).SetAsync("s1", A, "stopped", default));
+        hub.HoldFinalStatus.SetResult();
+        await RefusedAsync(end);
+        Assert.Equal("Running", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+
+        Assert.IsType<OkObjectResult>(await new Hub(db, runs, A).StatusAsync("Succeeded"));
+        Assert.Equal("Failed", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+    }
+
     [PostgreSqlFact]
     public async Task OnlyTheCurrentRunReportsItsModel()
     {
@@ -454,7 +639,7 @@ public class RunReportTests
         public Plain Webhook { get; } = new();
         public InternalController Controller { get; }
 
-        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run, string? pod = null, IBrowserService? browsers = null)
+        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run, string? pod = null, IBrowserService? browsers = null, RunBlocks? blocks = null)
         {
             var store = DispatchProxy.Create<ISessionStore, StoreProxy>();
             ((StoreProxy)store).Hub = this;
@@ -465,7 +650,7 @@ public class RunReportTests
             if (pod is not null) http.Request.Headers["X-Agent-Pod"] = pod;
             Controller = new InternalController(store, [Chat, Webhook], DispatchProxy.Create<ISessionService, ServiceProxy>(),
                 null!, [], [], null!, null!, browsers, interruptions: new PostgresSessionInterruptionStore(db.Configuration),
-                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this))
+                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this), blocks: blocks ?? new RunBlocks(db.Configuration))
             { ControllerContext = new ControllerContext { HttpContext = http } };
         }
 

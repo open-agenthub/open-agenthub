@@ -73,6 +73,7 @@ test('a scheduled run is told that nobody helps and how to report a sign-in', ()
     for (const told of [capabilityBlock(allOn({ AGENTHUB_MODE: mode }), runtimeDir), instructions({ AGENTHUB_MODE: mode })]) {
       assert.match(told, /begin your last message with "Stopped at a sign-in:"/);
       assert.match(told, /starts signed out in every run, and nobody can help/);
+      assert.match(told, /makes the task impossible, call browser_blocked/);
       assert.doesNotMatch(told, /user watches|shown live|they can type/);
     }
   for (const mode of ['Interactive', 'Autonomous', undefined])

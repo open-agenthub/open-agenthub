@@ -52,6 +52,8 @@ public sealed class BrowserController(
         try
         {
             if (await AuthorizedAsync(id, ct) is not { } caller) return Unauthorized();
+            if (caller.Run is { } current && await browsers.IsRunBlockedAsync(id, current.JobUid, ct))
+                return Refused(BrowserStartException.RunBlocked, "This run is blocked.");
             return await answer(caller, caller.Run is { } run ? await browsers.RunLeaseAsync(id, run, ct) : null);
         }
         catch (BrowserStartException error) { return Refused(error.Code, error.Message); }
@@ -60,6 +62,33 @@ public sealed class BrowserController(
     [HttpGet]
     public Task<IActionResult> Status(string id, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
         Ok(caller.Run is null ? await browsers.GetSummaryAsync(id, ct) : await browsers.GetSummaryAsync(lease, ct)), ct);
+
+    public sealed record BlockRequest(string? Kind, string? ClientId);
+
+    /// <summary>A site wants something that only a person can do, and this run has none (#975).</summary>
+    [HttpPost("blocked")]
+    [RequestSizeLimit(1024)]
+    public Task<IActionResult> Blocked(string id, [FromBody] BlockRequest request,
+        [FromServices] IBrowserRuntimeClient runtime, CancellationToken ct) => ForCallerAsync(id, async (caller, lease) =>
+    {
+        if (caller.Run is null || RunBlocks.Reason(request.Kind, null) is null) return BadRequest();
+        string? site = null;
+        if (request.ClientId is { Length: > 0 and <= 64 } && await TargetAsync(caller, lease, ct) is { } target)
+        {
+            // From the browser and not from the agent, whose words a page can influence. Without an answer the reason
+            // names no site: a browser that hangs must not keep the run from being blocked.
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(TimeSpan.FromSeconds(10));
+            try
+            {
+                site = RunBlocks.Site(await runtime.PageAsync(target.Item1, target.Item2,
+                    JsonSerializer.SerializeToElement(new { action = "tabs", tab = "list", clientId = request.ClientId }), wait.Token));
+            }
+            catch (Exception e) when (e is HttpRequestException || e is OperationCanceledException && !ct.IsCancellationRequested) { }
+        }
+        await browsers.BlockRunAsync(caller, HttpContext.Connection.RemoteIpAddress!, RunBlocks.Reason(request.Kind, site)!, ct);
+        return Ok(new { blocked = true, site });
+    }, ct);
 
     [HttpPost("uploads")]
     [RequestSizeLimit(32768)]

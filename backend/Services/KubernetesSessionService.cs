@@ -1822,9 +1822,17 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Persist session row before registering ephemerals so a failed Upsert
         // cannot leave orphaned session-scoped API sources.
         IReadOnlyCollection<string> selected = [.. secretIds ?? [], .. secretGrants.Select(g => g.SecretId)];
-        if (once is null && rec.Mode == SessionMode.Scheduled && _startMarker is not null) await _store.AddRoutineAsync(rec, selected, preparedEphemeral.Count > 0, ct);
-        else if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
-        else await _store.AddCreatedAsync(rec, selected, once, ct);
+        try
+        {
+            if (once is null && rec.Mode == SessionMode.Scheduled && _startMarker is not null) await _store.AddRoutineAsync(rec, selected, preparedEphemeral.Count > 0, ct);
+            else if (once is null) await _store.UpsertSelectingAsync(rec, selected, ct);
+            else await _store.AddCreatedAsync(rec, selected, once, ct);
+        }
+        catch (SessionOwnerChangedException)
+        {
+            // Creation uses a generated id. No caller can resolve a collision by editing the existing session.
+            throw new ArgumentException("Could not start this session. Please try again.");
+        }
         // From here on there is a session. Its start does not end with the connection of the page that asked for it.
         using var unattended = new CancellationTokenSource(UnattendedStart);
         await using var stopping = _lifetime?.ApplicationStopping.Register(() => unattended.CancelAfter(StoppingStart)) ?? default;
@@ -2758,10 +2766,10 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         return await ConvertSessionCoreAsync(owner, id, req, ct);
     }
 
-    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, IAsyncDisposable held,
+    public Task<SessionInfo> ConvertHeldSessionAsync(string owner, string id, ConvertSessionRequest req, SessionLease held,
         CancellationToken ct = default)
     {
-        ArgumentNullException.ThrowIfNull(held);
+        held.EnsureHolds(id);
         return ConvertSessionCoreAsync(owner, id, req, ct);
     }
 

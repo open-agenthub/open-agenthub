@@ -67,6 +67,11 @@ on:
         description: "Proof only: replace the backend entrypoint with an immediate failure"
         type: boolean
         default: false
+      docker_hub:
+        description: "Proof only: block Docker Hub, or also let the mirror refuse PostgreSQL (fails on purpose)"
+        type: choice
+        options: [normal, blocked, refused]
+        default: normal
 
 permissions:
   contents: read
@@ -174,6 +179,11 @@ jobs:
         env:
           INJECT_STARTUP_FAILURE: ${{ github.event_name == 'workflow_dispatch' && inputs.inject_startup_failure || false }}
         run: bash tests/InstallSmokeProof/prepare-images.sh
+
+      - name: Pull Docker Hub images through a mirror
+        env:
+          DOCKER_HUB: ${{ github.event_name == 'workflow_dispatch' && inputs.docker_hub || 'normal' }}
+        run: bash tests/InstallSmokeProof/image-source.sh "$DOCKER_HUB"
 
       - name: Block k3s channel for outage proof
         if: github.event_name == 'workflow_dispatch' && inputs.block_k3s_channel
@@ -291,6 +301,12 @@ jobs:
           PROOF_REPOSITORY: ${{ inputs.prove_provider_emptydir && '1' || '0' }}
           PROOF_RECOVERY_SCOPE: ${{ inputs.provider_recovery_scope || 'journal' }}
         run: bash tests/ProviderSwitchProof/prove.sh
+
+      - name: Image pulls that failed
+        if: failure()
+        env:
+          KUBECONFIG: /etc/rancher/k3s/k3s.yaml
+        run: bash tests/InstallSmokeProof/pull-errors.sh || true
 
       - name: Diagnostics
         if: failure()

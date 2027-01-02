@@ -6,7 +6,7 @@ No history rows are injected into the native store: the real OpenCode server cre
 Only model replies and hub policy callbacks are deterministic local stand-ins.
 
 ```sh
-npm install --prefix <scratch>/cli opencode-ai@1.18.35
+npm install --prefix <scratch>/cli opencode-ai@1.19.6
 OPENCODE_BIN=<scratch>/cli/node_modules/.bin/opencode \
 PROOF_OUT=<scratch>/run PROOF_KEEP_RUNNING=1 \
 PROOF_NODE_MODULES=/opt/session-agent/node_modules \

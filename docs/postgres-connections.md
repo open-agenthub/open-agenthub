@@ -13,8 +13,9 @@ managed Postgres plans, and it caused the repeated `53300: sorry, too many clien
 | Connection | Count | Lifetime |
 |---|---|---|
 | Shared pool (`application_name=open-agenthub`), used by every store | up to `Postgres:MaxPoolSize` | closed after 5 minutes idle |
-| Lock pool (`open-agenthub-locks`), held advisory locks | up to `Postgres:LockPoolSize` (9) | opened on demand, closed after 5 minutes idle |
+| Lock pool (`open-agenthub-locks`), held advisory locks | up to `Postgres:LockPoolSize` (8) | opened on demand, closed after 5 minutes idle |
 | Session locks (`open-agenthub-session-locks`), unpooled | 1 for all of them | while a session lock is held, closed after 1 minute without one |
+| Browser locks (`open-agenthub-browser-locks`), unpooled | 1 for all of them | on demand, closed after 1 minute without a lock |
 | Event bus `LISTEN` | 1 | process lifetime |
 | Schema migration lock (#373), unpooled | 1 | startup only |
 
@@ -27,11 +28,11 @@ Measured with the real backend against Postgres 15 (`tests/PostgresConnectionsPr
 | after, `Postgres:MaxPoolSize=5` | 3 | 6 | 3.98 s |
 
 The ceiling per replica is `MaxPoolSize` (shared pool) + `LockPoolSize` (lock pool) + 1
-(session locks) + 1 (`LISTEN`) + 1 (migration at startup), or 32 with the defaults. For the whole
+(session locks) + 1 (browser locks) + 1 (`LISTEN`) + 1 (migration at startup), or 32 with the defaults. For the whole
 install, multiply by `backend.replicas`, plus one surge pod while a rolling update runs: 64 with two
 replicas, and briefly 96. Many managed Postgres plans allow only
 `max_connections=100`, with a few of them reserved for the provider. On such a plan, lower
-`backend.database.maxPoolSize` (say to 15) if anything else connects to the database as well,
+`backend.database.maxPoolSize` (say to 15) to leave room for reserved connections and other clients,
 and before you add a third replica. The pools
 almost never reach their ceiling (about 20 at the load above), but the database has to allow for
 it.
@@ -43,22 +44,16 @@ it.
   constructors. The roughly 300 places in the tests that build a store by hand share one pool per test
   schema, as `new NpgsqlConnection(cs)` always did, so the suite's own connection count drops as
   well.
-- **A second pool for advisory locks.** The browser, execution, provider-login and role-change locks
-  keep a connection for as long as the lock is held. A waiter in `pg_advisory_lock` also keeps
-  its connection while it waits. In a single bounded pool, enough requests waiting for one
-  session's browser lock would take every connection. The holder could then not get a
-  connection for the queries it has to run before it releases, and everything would stall until
-  Npgsql's 15-second acquire timeout failed it. Lock waiters can only exhaust their own pool.
-- **The lock pool is sized on its own: `Postgres:LockPoolSize`, default 9.** Browser
-  creation and stop cleanup hold a connection; readiness polling does not. The in-process gate
-  serializes critical sections per session and replica. Other users hold one briefly for token
-  refresh, callbacks of an agent and role changes. The session locks have a connection of their own, see below.
-  A request beyond the pool size waits up to the connection string's `Timeout` (15 seconds by
-  default). This limit bounds simultaneous critical sections, rather than browsers waiting to
-  become ready.
-  - 9 keeps two replicas and a surge pod at 3 × (20 + 9 + 3) = 96, below a plan's 100. It was 10 until the
-    session locks got a connection of their own (#914); the total stayed.
-  - 5 would have brought that to 84, but would allow only five concurrent critical sections per replica.
+- **A second pool for advisory locks.** Execution, provider-login and role-change locks keep a
+  connection while held. If waiters used every connection in the query pool, the holder could
+  stall waiting for the queries it must run before release. A separate pool leaves those queries
+  free to proceed. Its size defaults to 8 (`Postgres:LockPoolSize`). A request beyond that waits
+  up to the connection string's `Timeout` (15 seconds by default).
+  - Moving browser operations to their own connection frees the pool slot that a single slow
+    creation could hold for tens of seconds. Eight concurrent execution, login or role locks
+    remain available even during a browser burst. Additional callers queue until release.
+    Keeping nine would allow 99 connections during an update, above the 97 usable on a server
+    with 100 connections and three reserved. Eight keeps the previous ceiling of 96.
   - A pool size or minimum in the connection string does not apply to this pool.
   - Measured in `PostgresDataSourcesTests.LockPool_AtCapacity_StarvesNeitherQueriesNorQueuedLocks`
     with a pool of 10: 10 locks held and 4 more queued, during 1000 queries with 64 in flight.
@@ -100,6 +95,9 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
 - **A table in the process decides first.** PostgreSQL gives a connection a lock it already holds once
   more. Two requests for one session in the same replica are kept apart by the table, two replicas by the
   database.
+- **A full session write matches the current owner in the update itself.** Checking before the write would
+  require holding the row across two statements. Only a refused write needs a second query to distinguish
+  a change of owner from a project being deleted.
 - **What has to exclude session locks must run on another connection**, for the same reason. The owner handover does:
   it closes its gate and reads `pg_locks` on a connection of the shared pool. On the shared lock
   connection only the shared side of the gate is used. No other code takes these locks (key space 1).
@@ -155,7 +153,7 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
   `Retry-After` (`DatabaseBusy`). A statement that ran out of time stays an error 500: it may have
   been carried out, and "try again" would be wrong advice.
 
-*Rejected: a larger lock pool.* 40 instead of 9 would allow 189 connections with two replicas and a surge
+*Rejected: a larger lock pool.* 40 instead of 8 would allow 192 connections with two replicas and a surge
 pod, and the forty-first operation would fail the same way. *Rejected: a limit on starts at the same time.*
 It keeps a slow cluster from using up the pool, but ten sessions being saved do that as well. Starts that wait in
 memory are also gone when their replica dies. *Rejected: a row with an expiry instead of a lock.* It needs no
@@ -170,8 +168,7 @@ not notice that its time is over.
   #373. It would also make every query pay a TCP and authentication handshake.
 - **A lock pool as large as the shared pool.** An earlier revision of this change did that, which
   allowed 42 connections per replica and briefly 126 for two replicas and a surge pod. That is
-  over a small plan's 100, and 20 simultaneous browser starts per replica is more than a team
-  needs.
+  over a small plan's 100 and only postpones exhaustion during slow cluster operations.
 - **Registering `NpgsqlDataSource` in the container and injecting it.** This is cleaner for
   production, but it changes about 30 constructors and about 300 hand-built stores in the tests, for the
   same pool. It also adds a second constructor with one parameter, which the container reports as
