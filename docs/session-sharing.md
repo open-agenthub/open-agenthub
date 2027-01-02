@@ -467,3 +467,9 @@ Listing only known servers would silently withdraw rules when a server was
 removed or a lookup failed. Saved names therefore remain individual rows until
 explicitly unchecked. A separate input covers future names. Unlike a text-only
 editor, the checkboxes keep saved names intact even when they contain a comma.
+
+Refreshing the shares and saving the policy both replay local additions and
+removals onto the latest server and tool lists. If the read before Save fails,
+nothing is sent. A change made between that read and the write can still be
+overwritten. A versioned conditional write would close that gap but needs an
+API change beyond the dialog.

@@ -54,9 +54,11 @@ try {
       await pop.getByRole('button', { name: 'Add', exact: true }).press('Enter')
       await refreshed
       assert.ok(await box('agenthub_files').isChecked())
+      // A second window saved while the original form was open.
+      policy = { blockedServers: ['old', 'elsewhere'], blockedTools: ['mcp__notes__write', 'mcp__other__read'] }
       await pop.getByRole('button', { name: 'Save MCP policy' }).press('Enter')
       await box('extra').waitFor()
-      assert.deepEqual(policy, { blockedServers: ['old', 'notes', 'catalog', 'reports', 'agenthub_files', 'extra'], blockedTools: ['mcp__notes__write'] })
+      assert.deepEqual(policy, { blockedServers: ['old', 'elsewhere', 'notes', 'catalog', 'reports', 'agenthub_files', 'extra'], blockedTools: ['mcp__notes__write', 'mcp__other__read'] })
       assert.ok(await pop.evaluate(e => e.scrollWidth <= e.clientWidth))
       await page.keyboard.press('Escape')
       await pop.waitFor({ state: 'hidden' })

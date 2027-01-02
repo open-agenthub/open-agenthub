@@ -117,21 +117,28 @@ const links = computed(() => data.value.links || [])
 const projectShares = computed(() => data.value.projectShares || [])
 const supportsToolRestrictions = computed(() => !['cursor', 'openclaw'].includes(String(props.session.agent).toLowerCase()))
 function list(value) { return value.split(/[\n,]/).map(item => item.trim()).filter(Boolean) }
-function applyPolicy(policy, saved) {
-  const previous = data.value.mcpPolicy
-  const servers = new Set(policy?.blockedServers || [])
-  const tools = (policy?.blockedTools || []).join('\n')
-  if (!policyLoaded.value || saved) {
-    additionalServers.value = ''
-    blockedTools.value = tools
-  } else {
-    // Adding a person also refreshes the overview. Replay only the owner's unsaved choices.
-    const before = new Set(previous?.blockedServers || [])
-    for (const name of before) if (!checkedServers.value.includes(name)) servers.delete(name)
-    for (const name of checkedServers.value) if (!before.has(name)) servers.add(name)
-    if (blockedTools.value === (previous?.blockedTools || []).join('\n')) blockedTools.value = tools
+// A refresh can follow an unrelated share edit. Only replay choices changed in this window.
+function replay(previous, draft, current) {
+  const before = new Set(previous || [])
+  const selected = new Set(draft)
+  const result = new Set(current || [])
+  for (const name of before) if (!selected.has(name)) result.delete(name)
+  for (const name of selected) if (!before.has(name)) result.add(name)
+  return [...result]
+}
+function mergedPolicy(current) {
+  const before = data.value.mcpPolicy
+  return {
+    blockedServers: replay(before?.blockedServers, checkedServers.value, current?.blockedServers),
+    blockedTools: replay(before?.blockedTools, list(blockedTools.value), current?.blockedTools)
   }
-  checkedServers.value = [...servers]
+}
+function applyPolicy(policy, saved) {
+  const reset = !policyLoaded.value || saved
+  const next = reset ? policy : mergedPolicy(policy)
+  if (reset) additionalServers.value = ''
+  checkedServers.value = [...(next?.blockedServers || [])]
+  blockedTools.value = (next?.blockedTools || []).join('\n')
   policyLoaded.value = true
 }
 
@@ -205,11 +212,22 @@ async function createLink() {
 }
 async function saveLink(link) { const draft = linkDrafts.value[link.id]; await change(() => api.updateShareLink(props.session.id, link.id, { role: draft.role, expiresAt: draft.expiresAt || null })) }
 async function removeLink(link) { await change(() => api.deleteShareLink(props.session.id, link.id)) }
+const savingPolicy = ref(false)
 async function savePolicy() {
-  const names = new Set([...checkedServers.value, ...list(additionalServers.value)])
-  await change(() => api.updateMcpPolicy(props.session.id, {
-    blockedServers: [...names], blockedTools: list(blockedTools.value)
-  }), { policySaved: true })
+  if (savingPolicy.value) return
+  const id = props.session.id
+  savingPolicy.value = true
+  try {
+    await change(async () => {
+      let current
+      try { current = (await api.listSessionShares(id)).mcpPolicy }
+      catch { throw new Error('Could not read the current MCP policy. Nothing was saved. Try again.') }
+      if (id !== props.session.id) return
+      const policy = mergedPolicy(current)
+      policy.blockedServers = [...new Set([...policy.blockedServers, ...list(additionalServers.value)])]
+      await api.updateMcpPolicy(id, policy)
+    }, { policySaved: true })
+  } finally { savingPolicy.value = false }
 }
 async function copyLink() { await navigator.clipboard?.writeText(oneTimeUrl.value) }
 onMounted(() => { load(); loadGit(); loadGroups() })
@@ -335,7 +353,7 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
       <p class="sub" v-else>Tool-level changes apply on the next MCP call.</p>
       <div class="field"><label>Blocked exact tool names (one per line)
         <textarea v-model="blockedTools" :disabled="!supportsToolRestrictions" data-blocked-tools placeholder="mcp__server__tool"></textarea></label></div>
-      <button @click="savePolicy">Save MCP policy</button>
+      <button :aria-disabled="savingPolicy" @click="savePolicy">Save MCP policy</button>
     </section>
     </template>
 
