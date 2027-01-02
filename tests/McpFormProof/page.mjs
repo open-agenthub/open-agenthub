@@ -33,7 +33,7 @@ const README_MANY = JSON.stringify({ inputs: [{ id: 'key' }], mcpServers: { issu
   docs: { type: 'http', url: 'https://docs.example.com/mcp', headers: { Authorization: 'Bearer ${DOCS_TOKEN}' } }, notes: { command: 'npx', args: ['-y', '@example/notes'], env: { KEY: '${input:key}' } } } }, null, 2)
 const paste = async (page, text) => {
   await page.locator('[data-mcp-paste]').focus()
-  await page.evaluate(value => { const box = document.querySelector('[data-mcp-paste]'); box.value = value; box.dispatchEvent(new Event('input', { bubbles: true })); box.dispatchEvent(new Event('paste', { bubbles: true })) }, text)
+  await page.evaluate(value => { const box = document.querySelector('[data-mcp-paste]'); box.value = value; box.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true })) }, text)
   await page.locator('[data-mcp-paste-read], [data-mcp-paste-error]').first().waitFor()
 }
 const CASES = { empty: async () => {}, 'paste-one': page => paste(page, README_ONE), 'paste-many': page => paste(page, README_MANY) }

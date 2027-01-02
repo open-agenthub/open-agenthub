@@ -36,9 +36,15 @@ async function removeRow(index) {
   // The button that was pressed is gone; the next row or "Add" takes the focus.
   root.value?.querySelector(`[data-row="${list.value}.${Math.min(index, form.value[list.value].length - 1)}"] input, [data-mcp-add-row]`)?.focus()
 }
+// Each of these buttons goes away with its own click.
+async function focusField(selector) {
+  await nextTick()
+  root.value?.querySelector(selector)?.focus()
+}
 function dropOthers() {
   const known = new Set(['enabled', 'enabledTools', 'disabledTools', 'envHeaders', 'bearerTokenEnvVar', 'disabled', 'autoApprove', 'alwaysAllow'])
   for (const key of others.value) if (!known.has(key)) delete props.draft.base[key]
+  focusField('[data-mcp-url], [data-mcp-command]')
 }
 // The token typed so far is worth keeping: the person needs it for the secret, or changes their mind.
 function takeFromSecret() {
@@ -46,8 +52,14 @@ function takeFromSecret() {
   if (!row) return
   replaced.value = { row, value: row.value }
   row.value = `Bearer \${${secretName(props.draft.name)}}`
+  focusField('[data-mcp-secret-undo]')
 }
-function undo() { replaced.value.row.value = replaced.value.value; replaced.value = null }
+function undo() {
+  const index = form.value.headers.indexOf(replaced.value.row)
+  replaced.value.row.value = replaced.value.value
+  replaced.value = null
+  focusField(`[data-row="headers.${index}"] [data-mcp-value]`)
+}
 </script>
 
 <template>

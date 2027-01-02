@@ -19,8 +19,11 @@ async function open() {
   await wrapper.get('[data-mcp-add]').trigger('click')
 }
 async function paste(text) {
-  await wrapper.get('[data-mcp-paste]').setValue(text)
-  await wrapper.get('[data-mcp-paste]').trigger('paste')
+  // As a browser does it: first the event, then the text, then "input".
+  const box = wrapper.get('[data-mcp-paste]')
+  await box.trigger('paste')
+  box.element.value = text
+  box.element.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste', bubbles: true }))
   await flushPromises()
 }
 const submit = async () => { await wrapper.get('[data-mcp-form]').trigger('submit'); await flushPromises() }
@@ -104,4 +107,27 @@ it('saves an edited entry with its unknown fields', async () => {
   await wrapper.get('[data-mcp-url]').setValue('https://b.example/mcp')
   await submit()
   expect(JSON.parse(api.updateMcpServer.mock.calls[1][1].configJson)).toEqual({ type: 'http', url: 'https://b.example/mcp', 'x-own': { a: 1 } })
+})
+
+it('never leaves the keyboard without a place when a button goes away', async () => {
+  await open()
+  const at = selector => expect(document.activeElement).toBe(wrapper.get(selector).element)
+  await wrapper.get('[data-mcp-name]').setValue('mine')
+  await paste(JSON.stringify({ url: 'https://a.example/mcp', headers: { Authorization: 'Bearer abc' }, weird: 1 }))
+  await wrapper.get('[data-mcp-paste-keep]').trigger('click'); await flushPromises()
+  at('[data-mcp-paste]')
+  await wrapper.get('[data-mcp-paste-read-button]').trigger('click'); await flushPromises()
+  await wrapper.get('[data-mcp-paste-replace]').trigger('click'); await flushPromises()
+  at('[data-mcp-name]')
+  await wrapper.get('[data-mcp-drop-fields]').trigger('click'); await flushPromises()
+  at('[data-mcp-url]')
+  await wrapper.get('[data-mcp-use-secret]').trigger('click'); await flushPromises()
+  at('[data-mcp-secret-undo]')
+  expect(wrapper.get('[data-mcp-value]').element.value).toMatch(/^Bearer \$\{MCP_.*TOKEN\}$/)
+  await wrapper.get('[data-mcp-secret-undo]').trigger('click'); await flushPromises()
+  at('[data-mcp-value]')
+  expect(wrapper.get('[data-mcp-value]').element.value).toBe('Bearer abc')
+  await wrapper.get('[data-mcp-name]').setValue('a')
+  await submit()
+  at('[data-mcp-add]')
 })

@@ -46,6 +46,7 @@ const form = ref(emptyForm())
 const formError = ref('')
 const saving = ref(false)
 const card = ref(null)
+const addButton = ref(null)
 const pasted = ref('')
 const pasteNote = ref({ error: '', text: '', waiting: null })
 const savedName = computed(() => items.value.find(item => item.id === editingId.value)?.name)
@@ -84,7 +85,12 @@ function choose(kind) {
 
 // Read when it is pasted, without a request and without starting anything. What was entered before is
 // replaced only when the person says so.
-async function onPaste() { await nextTick(); readPasted() }
+// Not the paste event: it comes before the browser has put the text into the field.
+function onPasted(event) {
+  if (!['insertFromPaste', 'insertFromDrop'].includes(event.inputType)) return
+  pasted.value = event.target.value
+  readPasted()
+}
 function readPasted() {
   const found = readSnippet(pasted.value)
   pasteNote.value = { error: found.error, text: '', waiting: null }
@@ -110,6 +116,17 @@ function summary(one) {
   return config?.command || config?.url || ''
 }
 // A reference in a header is filled from a secret, which the form explains; only the rest is the person's to type.
+// The button that closed the form is gone with it, so the keyboard goes on where the form was opened.
+async function close() {
+  formOpen.value = false
+  await nextTick()
+  addButton.value?.focus()
+}
+async function keepEntered() {
+  pasteNote.value = { error: '', text: '', waiting: null }
+  await nextTick()
+  card.value?.querySelector('[data-mcp-paste]')?.focus()
+}
 const openItems = one => placeholders(configOf(one)).filter(item => !(configOf(one)?.url && referenceIn(item.text))).length
 
 function parseApiConfig(configJson) {
@@ -180,10 +197,10 @@ async function save() {
       if (drafts.value.length > 1) { drafts.value.splice(at.value, 1); at.value = 0 }
       else break
     }
-    formOpen.value = false
+    await close()
     await load()
   } catch (e) {
-    if (await savedButPending(e)) formOpen.value = false
+    if (await savedButPending(e)) await close()
     else { formError.value = String(e.message || e); if (!editingId.value) await load() }
   }
   finally { saving.value = false }
@@ -233,21 +250,21 @@ const note = computed(() => isOrg.value
       <p class="note">{{ note }}</p>
 
       <div v-if="!formOpen" class="row start">
-        <button class="primary" data-mcp-add @click="openCreate">Add MCP server</button>
+        <button ref="addButton" class="primary" data-mcp-add @click="openCreate">Add MCP server</button>
       </div>
       <form v-else ref="card" class="card form-card" data-mcp-form novalidate @submit.prevent="save">
         <h4>{{ editingId ? 'Edit MCP server' : 'New MCP server' }}</h4>
         <div v-if="!editingId" class="field paste">
           <label for="mcp-paste">Paste a configuration <span class="dim">— from the server's instructions, or just its address</span></label>
           <textarea id="mcp-paste" v-model="pasted" rows="3" spellcheck="false" autocomplete="off" :maxlength="MAX_SNIPPET * 2" data-mcp-paste aria-describedby="mcp-paste-note"
-            placeholder='{ "mcpServers": { … } }' @paste="onPaste"></textarea>
+            placeholder='{ "mcpServers": { … } }' @input="onPasted"></textarea>
           <div id="mcp-paste-note" aria-live="polite">
             <p v-if="pasteNote.error" class="err name-note" data-mcp-paste-error>{{ pasteNote.error }}</p>
             <p v-else-if="pasteNote.text" class="name-note read" data-mcp-paste-read>{{ pasteNote.text }}</p>
             <div v-else-if="pasteNote.waiting" class="replace" data-mcp-paste-waiting>
               <span>Replace what you entered below?</span>
               <button type="button" data-mcp-paste-replace @click="take(pasteNote.waiting)">Replace</button>
-              <button type="button" @click="pasteNote = { error: '', text: '', waiting: null }">Keep</button>
+              <button type="button" data-mcp-paste-keep @click="keepEntered">Keep</button>
             </div>
             <p v-else class="note name-note">It is only read here. Nothing is started, and no address is opened.</p>
           </div>
@@ -304,7 +321,7 @@ const note = computed(() => isOrg.value
         <p v-if="!isApi && draft.view === 'json' && hasLiteralMcpValues(draft.json)" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
         <p v-if="formError" class="err" role="alert" data-mcp-form-error>{{ formError }}</p>
         <div class="row">
-          <button type="button" @click="formOpen = false">Cancel</button>
+          <button type="button" @click="close">Cancel</button>
           <button type="submit" class="primary" data-mcp-save :disabled="saving">{{ saving ? 'Saving…' : drafts.length > 1 ? `Save ${chosen.length} servers` : 'Save' }}</button>
         </div>
       </form>
