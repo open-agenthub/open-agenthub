@@ -39,7 +39,8 @@ still does this with its "Running".
 
 **A message of the previous run that still waits is sent all the same** (#1150). Messages wait about three seconds. If
 the next run begins meanwhile, the message moves to `chat_earlier_results` in the same transaction, keeps its time and
-is sent before the new run's own.
+is taken before the new run's own. The order in which the two arrive is not guaranteed: with several hubs one can still
+be sending the first while another takes the second.
 
 The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
 attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any

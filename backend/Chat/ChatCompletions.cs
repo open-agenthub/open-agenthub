@@ -235,7 +235,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     public async Task<(string Id, string Owner, string Platform, string Text)?> ClaimAsync(CancellationToken ct)
-        // The earlier run first, so that the chat reads in order.
+        // The earlier run is taken first. That is no promise for the order of arrival: another hub can pass a slow send.
         => await TakeAsync("""
             DELETE FROM chat_earlier_results WHERE id = (
                 SELECT id FROM chat_earlier_results WHERE due <= now() ORDER BY due, id LIMIT 1 FOR UPDATE SKIP LOCKED)
