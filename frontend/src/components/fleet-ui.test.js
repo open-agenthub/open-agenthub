@@ -325,9 +325,9 @@ describe('messaging the agent from the session view', () => {
         const wrapper = await openForm({ mode, agent })
         expect(wrapper.find('[data-send-message-priority]').exists()).toBe(false)
         expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(false)
-        // A routine's run cannot be paused, and deleting it would delete the routine.
         expect(wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')).toBe('This run works without a person. '
-          + 'It sees the message only if it checks its messages.' + (mode === 'Autonomous' ? ' To stop it, pause or delete the session.' : ''))
+          + 'It sees the message only if it checks its messages. To stop it, choose Stop run in the conversation.')
+        expect(wrapper.text()).toContain('Stop run')
 
         await write(wrapper, 'use the other branch')
         expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'use the other branch', priority: false, interrupt: false })
@@ -338,7 +338,7 @@ describe('messaging the agent from the session view', () => {
 
   it('keeps both options for an unattended Claude run and says so when it could not take the message', async () => {
     const wrapper = await openForm({ mode: 'Autonomous', agent: 'Claude' })
-    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+To stop it, pause or delete the session\.$/)
+    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+To stop it, choose Stop run in the conversation\.$/)
     await wrapper.get('[data-send-message-interrupt]').setValue(true)
     await write(wrapper, 'look here')
     expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'look here', priority: true, interrupt: true })
@@ -349,7 +349,7 @@ describe('messaging the agent from the session view', () => {
     expect(wrapper.get('[data-send-message-note]').text()).toBe('Nothing was stopped.')
   })
 
-  // The form tells how to stop the run, and only who manages the session may pause or delete it.
+  // The form tells how to stop the run. Who cannot send a message gets no advice either.
   it.each([['Collaborator', {}, false], ['Viewer', {}, false], ['Owner', { sharedToken: 'token' }, false], ['Owner', {}, true]])(
     'the form of an unattended run is only for who manages the session: %s %o', async (accessRole, props, offered) => {
       const wrapper = mountTerminal({ session: session({ mode: 'Autonomous', agent: 'Codex', accessRole }), ...props })
@@ -358,8 +358,24 @@ describe('messaging the agent from the session view', () => {
       expect(toggle.exists()).toBe(offered)
       if (offered) await toggle.trigger('click')
       expect(wrapper.find('[data-send-message-form]').exists()).toBe(offered)
-      expect(wrapper.text().includes('pause or delete the session')).toBe(offered)
+      expect(wrapper.text().includes('To stop it')).toBe(offered)
     })
+
+  // Where the button is not there: the run has not started, waits for its files, or was stopped.
+  it.each([
+    ['Autonomous', { phase: 'Pending' }, 'To stop it, pause or delete the session.'],
+    ['Autonomous', { waitingForFiles: true }, 'To stop it, pause or delete the session.'],
+    ['Autonomous', { stoppedBy: 'alice' }, ''],
+    ['Autonomous', { uiMode: 'chat', agent: 'Claude' }, 'To stop it, pause or delete the session.'],
+    // A routine's run cannot be paused, and deleting it would delete the routine.
+    ['Scheduled', { waitingForFiles: true }, '']
+  ])('names no button that is not there: %s %o', async (mode, state, advice) => {
+    const wrapper = await openForm({ mode, agent: 'Codex', ...state })
+    const text = wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')
+    expect(text.includes('To stop it')).toBe(!!advice)
+    expect(text).toContain(advice)
+    expect(text).not.toContain('Stop run')
+  })
 
   it('says nothing about an unattended run in an interactive session', async () => {
     const wrapper = await openForm({ agent: 'Codex' })
