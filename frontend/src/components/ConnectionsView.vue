@@ -1,4 +1,5 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 // Everything an agent may use, from one place (#783): what is connected, and one button to the
 // settings pane that holds it. The rows are built in lib/connections.js.
 import { computed, inject, nextTick, onMounted, ref } from 'vue'
@@ -7,6 +8,7 @@ import { docsUrl } from '../lib/docs.js'
 import { connectGitProvider } from '../lib/git-sign-in.js'
 import { agentRows, codeRows, kindName, messageRows, replacedToken, toolRows } from '../lib/connections.js'
 
+const actionDialog = ref(null)
 const emit = defineEmits(['open'])
 const isAdmin = inject('isAdmin', ref(false))
 
@@ -58,7 +60,7 @@ async function press(row) {
   rowError.value = { id: '', text: '' }
   if (row.edition) return emit('open', 'license')
   if (!row.signIn) return emit('open', row.tab)
-  try { await connectGitProvider(row.provider) } catch (e) { rowError.value = { id: row.id, text: e?.message || 'The sign-in could not be started.' } }
+  try { await connectGitProvider(row.provider, actionDialog.value) } catch (e) { rowError.value = { id: row.id, text: e?.message || 'The sign-in could not be started.' } }
 }
 
 // --- Another Git server ------------------------------------------------------------------------
@@ -148,6 +150,7 @@ function jump(id) {
 </script>
 <template>
   <div class="connections" data-connections>
+    <ActionDialog ref="actionDialog" />
     <header><h2 ref="title" tabindex="-1">Connections</h2><p>Everything your agents may use, in one place. This page does not show a stored key again.</p></header>
     <p v-if="!loaded" class="loading" role="status">Loading connections…</p>
     <template v-else>

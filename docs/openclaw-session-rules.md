@@ -6,8 +6,9 @@ session before every start of the CLI, asks OpenClaw what is in effect, and does
 
 With auto-approve nothing is limited. Without it:
 
-- Only commands on the list of the session run.
-- The agent's file tools write in the project, in its own notes, in skills, and for temporary files in `/tmp/work` and `~/tmp/work`.
+- Only commands on the list of the session run, without variables of their own (an empty `env` passes).
+- The agent's file tools write in the project, in its own notes, in skills, and for temporary files in `/tmp/work` and `~/tmp/work`. Only the
+  main agent may use a relative path; a sub-agent names the full one. The folder a sub-agent works in (`cwd`) is checked in the same way.
 - Plugins, hooks and settings of the person that can start something are set aside. They are back with auto-approve.
 - MCP servers of the person start in an empty folder, not in the project. Their arguments need full paths; the terminal names a server with another one.
 - Models that run in another agent's CLI (`claude-cli`, `google-gemini-cli`) are not available, because that agent does not know the list.

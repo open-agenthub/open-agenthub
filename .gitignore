@@ -29,3 +29,6 @@ core.[0-9]*
 # Python writes these next to a script that another one imports, such as the support bundle in its checks.
 __pycache__/
 *.pyc
+
+/tests/*Proof/.vite/
+/tests/*Proof/node_modules/

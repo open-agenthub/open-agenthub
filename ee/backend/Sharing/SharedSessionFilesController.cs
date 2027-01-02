@@ -30,13 +30,12 @@ public sealed class SharedSessionFilesController(
     }
 
     [HttpGet]
-    public async Task<IActionResult> List(string token, CancellationToken ct)
+    public async Task<IActionResult> List(string token, CancellationToken ct, [FromQuery] bool includeUsage = false)
     {
         var actor = await ResolveActorAsync(token, ct);
         if (actor is null) return NotFound();
         var listed = await files.ListAsync(actor, ct);
-        return Ok(listed.Where(file => file.State == SessionFileState.Ready)
-            .Select(SessionFileApi.Response).ToArray());
+        return Ok(SessionFileApi.ListResponse(listed, options, includeUsage));
     }
 
     [HttpGet("deletions")]

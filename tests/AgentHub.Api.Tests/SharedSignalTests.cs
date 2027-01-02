@@ -201,8 +201,10 @@ public partial class SharedTelegramTests
         Assert.Equal(NumberOne, copy.To);
         Assert.EndsWith("An approval is waiting for owner.", copy.Text);
         foreach (var message in new[] { copy.Id, "1752900000777" }) // the copy, and the owner's own prompt
-        foreach (var emoji in new[] { "👍", "👎" })
-            await a.ReactInSignal(NumberOne, emoji, message);
+        {
+            foreach (var emoji in new[] { "👍", "👎" })
+                await a.ReactInSignal(NumberOne, emoji, message);
+        }
         Assert.Single(signal.Sent);
         foreach (var text in new[] { "always", "1", "yes" })
         {
@@ -241,8 +243,10 @@ public partial class SharedTelegramTests
         await db.Shares.DeleteDirectAsync("owner", "s", "one");
         var count = signal.Sent.Count;
         foreach (var message in copies.Append("1752900000777"))
-        foreach (var emoji in new[] { "👍", "👎" })
-            await a.ReactInSignal(NumberOne, emoji, message);
+        {
+            foreach (var emoji in new[] { "👍", "👎" })
+                await a.ReactInSignal(NumberOne, emoji, message);
+        }
         Assert.Null(await permissions.GetDecisionAsync("p1"));
         Assert.Equal("pending", (await a.Requests.GetAsync(request.Id))!.Status);
         Assert.Equal(count, signal.Sent.Count);

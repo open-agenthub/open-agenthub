@@ -158,6 +158,7 @@ public static class TelegramSessionScenario
                 await bindings.UpsertAsync(new("telegram", "bbbb1234", "owner", "5", null, null, false));
                 await bindings.SetActiveAsync("telegram", "5", "bbbb1234");
             }
+            await new PostgresSessionStore(cfg).InitializeAsync(); // Its table is there in a hub, and filing a request reads it.
             var permissions = new PermissionStore(cfg); await permissions.InitializeAsync();
             var opts = new TelegramOptions { Enabled = true, BotToken = "stand-in" };
             using var factory = new LocalBotFactory(new Uri($"http://127.0.0.1:{port}/"));

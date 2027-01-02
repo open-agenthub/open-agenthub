@@ -51,7 +51,7 @@ describe('Connections page', () => {
     const wrapper = await open()
     await row(wrapper, 'provider-gh').get('button').trigger('click')
     await flushPromises()
-    expect(mocks.connect).toHaveBeenCalledWith(expect.objectContaining({ id: 'gh' }))
+    expect(mocks.connect).toHaveBeenCalledWith(expect.objectContaining({ id: 'gh' }), expect.anything())
     expect(row(wrapper, 'provider-gh').get('[role="alert"]').text()).toBe('No sign-in today')
     expect(wrapper.emitted('open')).toBeUndefined()
   })
