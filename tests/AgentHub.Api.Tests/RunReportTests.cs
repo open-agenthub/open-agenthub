@@ -84,6 +84,66 @@ public class RunReportTests
         Assert.Equal(expected == "The real answer.", notice!.Contains("The real answer."));
     }
 
+    // #975: the agent ends normally, or not, and has written what it found.
+    [PostgreSqlTheory]
+    [InlineData("Succeeded", null)]
+    [InlineData("Succeeded", "Two of three reports are done.")]
+    [InlineData("Failed", null)]
+    public async Task ABlockedRunEndsAsFailed_WithItsReasonAndItsText_AndTheNextOneDoesNot(string status, string? summary)
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var blocks = new RunBlocks(db.Configuration);
+        var reason = RunBlocks.Reason("code", "example.com")!;
+        var hub = new Hub(db, runs, A);
+        await hub.StatusAsync("Running");
+        await db.Sessions.SetTranscriptAsync("s1", "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Stopped at a sign-in: example.com\"}]}}\n");
+        Assert.True(await blocks.SetAsync("s1", A, reason, default));
+        // The first reason stays.
+        Assert.True(await blocks.SetAsync("s1", A, "other", default));
+
+        // Another hub gets the report, twice: the runtime must exit with an error each time.
+        foreach (var _ in new[] { 1, 2 })
+        {
+            var answer = Assert.IsType<OkObjectResult>(await new Hub(db, runs, A).StatusAsync(status, summary));
+            Assert.Equal("{\"status\":\"Failed\"}", System.Text.Json.JsonSerializer.Serialize(answer.Value));
+        }
+        var session = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal(("Failed", reason), (session.Status, session.FailureReason));
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
+        var notice = (await new ChatCompletions(db.Configuration).ClaimAsync(default))!.Value.Text;
+        Assert.Contains("failed", notice);
+        Assert.Contains(reason, notice);
+        Assert.Contains(summary ?? "Stopped at a sign-in: example.com", notice);
+
+        runs.Now(B);
+        var next = new Hub(db, runs, B);
+        await next.StatusAsync("Running");
+        Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.FailureReason);
+        Assert.IsType<NoContentResult>(await next.StatusAsync("Succeeded"));
+        session = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal(("Succeeded", null), (session.Status, session.FailureReason));
+        Assert.False(await blocks.SetAsync("s1", B, reason, default));
+    }
+
+    [PostgreSqlFact]
+    public async Task ABlockStoredWhileTheEndIsHandled_MakesThePodRepeatItsReport()
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns(A);
+        var hub = new Hub(db, runs, A) { HoldFinalStatus = new(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await hub.StatusAsync("Running");
+        var end = hub.StatusAsync("Succeeded");
+        await hub.Holding.Task;
+        Assert.True(await new RunBlocks(db.Configuration).SetAsync("s1", A, "stopped", default));
+        hub.HoldFinalStatus.SetResult();
+        await RefusedAsync(end);
+        Assert.Equal("Running", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+
+        Assert.IsType<OkObjectResult>(await new Hub(db, runs, A).StatusAsync("Succeeded"));
+        Assert.Equal("Failed", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+    }
+
     [PostgreSqlFact]
     public async Task OnlyTheCurrentRunReportsItsModel()
     {
@@ -454,7 +514,7 @@ public class RunReportTests
         public Plain Webhook { get; } = new();
         public InternalController Controller { get; }
 
-        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run, string? pod = null, IBrowserService? browsers = null)
+        public Hub(PostgresSharingDatabase db, IScheduledRuns runs, string? run, string? pod = null, IBrowserService? browsers = null, RunBlocks? blocks = null)
         {
             var store = DispatchProxy.Create<ISessionStore, StoreProxy>();
             ((StoreProxy)store).Hub = this;
@@ -465,7 +525,7 @@ public class RunReportTests
             if (pod is not null) http.Request.Headers["X-Agent-Pod"] = pod;
             Controller = new InternalController(store, [Chat, Webhook], DispatchProxy.Create<ISessionService, ServiceProxy>(),
                 null!, [], [], null!, null!, browsers, interruptions: new PostgresSessionInterruptionStore(db.Configuration),
-                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this))
+                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this), blocks: blocks ?? new RunBlocks(db.Configuration))
             { ControllerContext = new ControllerContext { HttpContext = http } };
         }
 
