@@ -277,7 +277,8 @@ export class BrowserSession {
       return parts === 1 ? { parts } : { parts, clip: { x: 0, y: (part - 1) * step, width: 1_000_000, height } };
     } finally {
       clearTimeout(timer);
-      await session.detach().catch(() => undefined);
+      // Not awaited: that, too, waits for a busy page.
+      void session.detach().catch(() => undefined);
     }
   }
 

@@ -190,7 +190,10 @@ Pictures of 1280 x 1900 arrive unchanged in all four. Cursor was not measured, b
 - Two parts overlap by 100 pixels, so that a line cut at the end of one is whole in the next.
 - The number of parts is the one of now. Nothing is remembered between two calls, so a page that has grown has more parts,
   and one that loads more while it is scrolled has those that exist at that moment. A part behind the end is an error with
-  the number of parts.
+  the number of parts. They are counted just before the picture, so for a page that gets shorter at that moment the number
+  can be too high. The next call corrects it.
+- A browser that was started before the parts existed sends the whole page for every part. For a part after the first the
+  agent then gets an error that says so, instead of a picture that looks like the part.
 - An element that stays in place while the page scrolls, such as a header, is in the picture once, where the person's view
   has it.
 - The line of text has only the two numbers, nothing of the page.

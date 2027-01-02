@@ -24,6 +24,7 @@ const ACTION_ERRORS = {
   browser_picture_unchecked: 'The page changed too fast, or shows too much, to cover secrets in the picture, so there is none. '
     + 'Read the text with browser_snapshot, or try again once the page is still.',
   browser_picture_too_large: 'The picture of the whole page is too large. Take one part after the other (fullPage true, part 1, 2, ...), or read the text with browser_snapshot.',
+  browser_parts_unknown: 'This browser is older than this session and cannot show parts yet. Restart it with browser_stop and browser_start, or read the text with browser_snapshot.',
   browser_part_of_view: 'Parts exist only of the whole page. Set fullPage to true as well.',
   browser_text_not_entered: 'The field did not take the text; nothing was typed. Take a new snapshot.',
   browser_text_unconfirmed: 'It could not be confirmed that the field holds the text. Take a new snapshot or a screenshot, and do not type again before you have looked.'
@@ -202,6 +203,8 @@ register('browser_screenshot', {
   if (part > 1 && !fullPage) throw new Error('browser_part_of_view');
   const { data, mimeType, parts } = await browser.screenshot(format, fullPage, fullPage ? part : undefined);
   if (part > parts) return { ...text({ error: 'browser_part_missing', message: `The page has ${parts} part${parts === 1 ? '' : 's'} now.` }), isError: true };
+  // A browser from before the parts sends the whole page, whatever part it is asked for.
+  if (part > 1 && !parts) throw new Error('browser_parts_unknown');
   const answer = image(data, mimeType);
   if (parts) answer.content.push({ type: 'text', text: `Part ${part} of ${parts} of the page.` + (part < parts ? ` Ask for part ${part + 1} to see more.` : '') });
   return answer;

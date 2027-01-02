@@ -7,8 +7,8 @@ import { PageText } from '../page-text.mjs';
 import { readPng } from '../png.mjs';
 import { launchBrowser } from './launch-browser.mjs';
 
-const lines = count => Array.from({ length: count }, (_, at) => `<p style="height:20px;margin:0;color:hsl(${at * 7} 80% 40%)">line ${at}</p>`).join('');
-const page = content => `<!doctype html><body style="margin:0">${content}`;
+const lines = count => Array.from({ length: count }, (_, at) => `<p style="height:20px;line-height:20px;overflow:hidden;margin:0;color:hsl(${at * 7} 80% 40%)">line ${at}</p>`).join('');
+const page = content => `<!doctype html><body style="margin:0;font:12px sans-serif">${content}`;
 
 for (const scale of [1, 1.25, 1.5, 2]) {
   test(`real browser: the parts of a long page are together the whole page, scale ${scale}`, {
@@ -56,7 +56,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     await show(page(lines(600)));
     assert.equal((await shot(1)).parts, Math.ceil((12000 * scale - 100) / 1900));
 
-    await show(page(lines(30)));
+    await show(page(lines(25)));
     const short = await session.screenshot('png', true, 1);
     assert.deepEqual(short, await session.screenshot('png', true), 'a short page is as before');
     assert.deepEqual(await shot(2), { part: 2, parts: 1, image: undefined });

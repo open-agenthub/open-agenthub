@@ -33,6 +33,9 @@ test('browser_screenshot says which part it is, and nothing of the page', async 
     assert.equal(none.isError, true);
     assert.deepEqual(JSON.parse(none.text), { error: 'browser_part_missing', message: 'The page has 3 parts now.' });
 
+    const old = await shot(picture, { fullPage: true, part: 2 });
+    assert.deepEqual([old.isError, old.kinds, JSON.parse(old.text).error], [true, ['text'], 'browser_parts_unknown']);
+
     const before = requests.length;
     const view2 = await client.callTool({ name: 'browser_screenshot', arguments: { part: 2 } });
     assert.equal(view2.isError, true);
