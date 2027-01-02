@@ -34,6 +34,43 @@ public class ModelSwitchTests
         Assert.Equal("unsupported", ModelSwitchPolicy.ModeFor(session));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EffortRequiresConfirmationOfBothValues(bool confirmed)
+    {
+        var pod = new Pod(HttpStatusCode.OK, confirmed
+            ? """{"model":"gpt-6-sol","effort":"high","confirmation":"session only"}"""
+            : """{"model":"gpt-6-sol","confirmation":"model only"}""");
+        var store = new Store();
+        var session = Record(AgentKind.Codex, AgentAuthMode.Subscription);
+        var change = Switcher(pod, store, running: true).SwitchAsync(session, "gpt-6-sol", default, "high");
+        if (confirmed)
+        {
+            Assert.Equal("high", (await change).Effort);
+            Assert.Equal("high", store.Effort);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<ModelSwitchRefusedException>(() => change);
+            Assert.Empty(store.Writes);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task SessionKeepsEffortUntilAnotherModelIsChosen()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await db.AddSessionAsync("alice", "s");
+        await db.Sessions.SetModelNameAsync("s", "opus", effort: "high");
+        var saved = (await db.Sessions.GetAsync("alice", "s"))!;
+        Assert.Equal("high", saved.ModelEffort);
+        await db.Sessions.UpsertAsync(saved);
+        Assert.Equal("high", (await db.Sessions.GetAsync("alice", "s"))!.ModelEffort);
+        await db.Sessions.SetModelNameAsync("s", "sonnet");
+        Assert.Null((await db.Sessions.GetAsync("alice", "s"))!.ModelEffort);
+    }
+
     [Fact]
     public async Task ALiveSwitchIsStoredOnlyAfterTheCliConfirmedIt()
     {
@@ -200,7 +237,8 @@ public class ModelSwitchTests
     private sealed class Store : ISessionStore
     {
         public readonly List<(string, string?)> Writes = [];
-        public Task SetModelNameAsync(string id, string? model, CancellationToken ct = default) { Writes.Add((id, model)); return Task.CompletedTask; }
+        public string? Effort;
+        public Task SetModelNameAsync(string id, string? model, CancellationToken ct = default, string? effort = null) { Effort = effort; Writes.Add((id, model)); return Task.CompletedTask; }
         public Task InitializeAsync(CancellationToken ct = default) => throw new NotSupportedException();
         public Task UpsertAsync(SessionRecord r, CancellationToken ct = default) => throw new NotSupportedException();
         public Task<SessionRecord?> GetAsync(string owner, string id, CancellationToken ct = default) => throw new NotSupportedException();
@@ -217,7 +255,7 @@ public class ModelSwitchTests
     {
         public int Calls;
         public ModelSwitchRefusedException? Refusal;
-        public Task<ModelSwitchOutcome> SwitchAsync(SessionRecord session, string? model, CancellationToken ct)
+        public Task<ModelSwitchOutcome> SwitchAsync(SessionRecord session, string? model, CancellationToken ct, string? effort = null)
         {
             Calls++;
             return Refusal is not null ? throw Refusal : Task.FromResult(new ModelSwitchOutcome { Model = model!, Mode = "live" });

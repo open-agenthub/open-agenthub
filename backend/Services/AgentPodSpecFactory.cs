@@ -378,6 +378,9 @@ public static class AgentPodSpecFactory
         if (record.AuthMode != AgentAuthMode.CustomEndpoint && !string.IsNullOrEmpty(record.ModelName))
             env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_NAME", Value = record.ModelName });
 
+        if (record.ModelEffort is { } effort && ModelSwitchPolicy.SupportsEffort(record, effort))
+            env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_EFFORT", Value = effort });
+
         if (hasMcp)
         {
             volumes.Add(new V1Volume { Name = "mcp", Secret = new V1SecretVolumeSource { SecretName = $"mcp-{record.Id}", DefaultMode = 0x1A0 } });

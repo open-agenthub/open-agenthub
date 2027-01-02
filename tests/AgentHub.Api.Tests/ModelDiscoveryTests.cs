@@ -88,6 +88,18 @@ public class ModelDiscoveryTests
         Assert.DoesNotContain(none.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_NAME");
     }
 
+    [Theory]
+    [InlineData(AgentKind.Claude)]
+    [InlineData(AgentKind.Codex)]
+    public void ReplacementPodGetsTheConfirmedPair(AgentKind agent)
+    {
+        var record = Record(agent, AgentAuthMode.ApiKey, "model-x");
+        record.ModelEffort = "high";
+        var request = new CreateSessionRequest { Agent = agent, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive };
+        var pod = AgentPodSpecFactory.Build(record, request, Context());
+        Assert.Equal("high", Assert.Single(pod.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_EFFORT").Value);
+    }
+
     // ---------- keys and owners ----------
 
     [Fact]

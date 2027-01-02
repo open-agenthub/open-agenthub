@@ -48,7 +48,8 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
         return Ok(ModelCatalogSanitizer.View(stored, _time.GetUtcNow(), session.ModelName) with
         {
             SwitchMode = ModelSwitchPolicy.ModeFor(session),
-            CanSwitch = canProbe
+            CanSwitch = canProbe,
+            CanSwitchEffort = canProbe && ModelSwitchPolicy.SupportsEffort(session, "high")
         });
     }
 
@@ -59,6 +60,7 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
     /// terminal, where the CLI's own /model does the same. Viewers read the current model.
     /// </summary>
     [HttpPost("~/api/sessions/{id}/model")]
+    [HttpPost("~/api/sessions/{id}/model/effort")]
     public async Task<IActionResult> Switch(string id, [FromBody] ModelSwitchRequest request, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
@@ -72,7 +74,7 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
         if (switcher is null) return StatusCode(503, new { error = "model_switch_unavailable" });
         try
         {
-            return Ok(await switcher.SwitchAsync(session, request?.Model, ct));
+            return Ok(await switcher.SwitchAsync(session, request?.Model, ct, request?.Effort));
         }
         catch (ModelSwitchRefusedException refused)
         {
