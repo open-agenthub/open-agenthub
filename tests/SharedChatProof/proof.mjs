@@ -16,7 +16,8 @@ if (!licenceKey || !PROOF_DB || !PSQL || !WS_MODULE) {
 const { WebSocketServer } = createRequire(import.meta.url)(WS_MODULE)
 const wait = ms => new Promise(ok => setTimeout(ok, ms))
 const listen = (server, port) => new Promise(ok => server.listen(port, '127.0.0.1', ok))
-const sql = text => execFileSync('sh', ['-c', `${PSQL} -qAt -v ON_ERROR_STOP=1`], { input: text, encoding: 'utf8' }).trim()
+const [psql, ...options] = PSQL.split(' ')
+const sql = text => execFileSync(psql, [...options, '-qAt', '-v', 'ON_ERROR_STOP=1'], { input: text, encoding: 'utf8' }).trim()
 let failed = 0
 const same = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ' instead of ' + JSON.stringify(want)}`) }
 async function until(what, test, ms = 15000) { for (const end = Date.now() + ms; Date.now() < end; await wait(50)) if (await test()) return; throw new Error('not seen: ' + what) }
@@ -44,8 +45,8 @@ const openssl = (...args) => execFileSync('openssl', args, { stdio: 'ignore' })
 openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=proof', '-keyout', file('key.pem'), '-out', file('cert.pem'),
   '-addext', 'subjectAltName=DNS:slack.com,DNS:api.telegram.org')
 const at = name => `${name}@example.com`
-const people = {}, calls = [], sockets = new Set(), updates = []
-let polls = [], counter = 0, updateId = 1, slow = null
+const people = {}, calls = [], sockets = new Set()
+let counter = 0, slow = null
 const json = (res, value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value))
 const outside = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'https://' + req.headers.host), method = url.pathname.split('/').pop()
@@ -62,11 +63,8 @@ const outside = http.createServer(async (req, res) => {
     calls.push({ chat: 'slack', method, to: body.channel, text: body.text, ts, thread: body.thread_ts, user: body.user, body })
     return json(res, { ok: true, ts })
   }
-  if (method === 'getUpdates') {
-    const offset = Number(url.searchParams.get('offset') || 0), due = updates.filter(u => u.update_id >= offset)
-    if (due.length) return json(res, { ok: true, result: due })
-    const timer = setTimeout(() => json(res, { ok: true, result: [] }), 1500); polls.push(timer); return
-  }
+  // Held open: an immediate answer would make the hub ask in a tight loop.
+  if (method === 'getUpdates') return void setTimeout(() => json(res, { ok: true, result: [] }), 1500)
   const id = body.message_id ?? ++counter
   calls.push({ chat: 'telegram', method, to: String(body.chat_id ?? ''), text: body.text, ts: String(id), body })
   json(res, { ok: true, result: { message_id: Number(id), username: 'proof_bot', id: 1 } })
@@ -170,7 +168,7 @@ for (const [name, want] of [['bob', [['telegram', 'unlinked'], ['slack', null]]]
   same(`where ${name} gets messages`, (await call(a, name, 'GET', '/api/sessions/shared/chats')).json.map(c => [c.chat, c.problem ?? null]), want)
 
 mark = calls.length
-const open = (await agent(old, 'decisions', { question: 'Which colour?', options: ['Red', 'Blue'], allowText: true })).json.id
+await agent(old, 'decisions', { question: 'Which colour?', options: ['Red', 'Blue'], allowText: true })
 await quiet(); same('asked at the released hub', posted(mark).map(c => [c.chat, c.to]), [['telegram', '22']])
 mark = calls.length
 const second = (await agent(a, 'decisions', { question: `Deploy with ${callback}?`, options: ['Now', 'Later'], allowText: true })).json.id
@@ -229,6 +227,5 @@ one = await ask('Without bob?'); same('no copy either', one.list.some(c => c.to 
 await press(a.socket, one.list.find(c => c.to === 'DUCAROL'), 'UCAROL', 'off'); one = await ask('Carol is off'); same('turned off in Slack, quiet in both chats', one.list.length, 0)
 same('never in a channel', copies(0).filter(c => c.chat === 'slack' && !/^DU(BOB|CAROL)$/.test(c.to)).length, 0)
 same('never to Viewer, silent or unconfirmed', copies(0).some(c => /VERA|DAVE|ERIN/.test(c.to)), false)
-void open
 await a.stop(); await b.stop()
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)
