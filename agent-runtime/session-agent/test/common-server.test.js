@@ -1702,3 +1702,36 @@ test('checkpoint I/O failure is best effort for ordinary archives and strict for
     assert.equal(archives(harness).length, Object.keys(flags).length ? 0 : 1);
   }
 });
+
+test('visible clients share the smaller dimensions and Workspace yields to the terminal', () => {
+  const timers = [];
+  const harness = createHarness({}, {}, { setTimeout(fn, ms) {
+    if (ms === 3000) timers.push(fn);
+    else fn();
+  } });
+  const [desktop, phone, chat] = [new FakeSocket(), new FakeSocket(), new FakeSocket()];
+  for (const socket of [desktop, phone, chat]) harness.runtime.webSocketServer.connect(socket, '/');
+  const fit = (socket, cols, rows, workspace = false) =>
+    socket.emit('message', JSON.stringify({ type: 'resize', cols, rows, workspace }));
+  const sizes = harness.terminals[0].resizes;
+  fit(desktop, 150, 30);
+  fit(phone, 44, 32);
+  fit(chat, 80, 24, true);
+  assert.deepEqual(sizes.at(-1), [44, 30]);
+  fit(phone, 40, 7);
+  fit(phone, 80, 24, true);
+  assert.deepEqual(sizes.at(-1), [150, 30]);
+  desktop.emit('close');
+  assert.deepEqual(sizes.at(-1), [150, 30]);
+  fit(phone, 40, 7);
+  timers.pop()();
+  assert.deepEqual(sizes.at(-1), [40, 7]);
+  fit(phone, 80, 24, true);
+  assert.deepEqual(sizes.at(-1), [80, 24]);
+  timers.pop()();
+  assert.deepEqual(sizes.at(-1), [120, 32]);
+  fit(phone, 44, 13);
+  phone.emit('close');
+  timers.pop()();
+  assert.deepEqual(sizes.at(-1), [120, 32]);
+});
