@@ -19,6 +19,8 @@ const MAX_BYTES = 5 * 1024 * 1024 / 4 * 3;
 const MARGIN = 2;
 // A page that repeats a value without end is refused instead of searched for minutes.
 const MATCHES = 200;
+// As long as Playwright waits for a picture.
+const ASKING_MS = 20_000;
 // For both searches of all frames, so that a page with endless text keeps nobody waiting.
 const SEARCH_MS = 5000;
 // Letters and nodes in copies of SVG parts. A few lines of a page can ask for billions.
@@ -308,7 +310,7 @@ const close = parts => Promise.all(parts.map(({ session }) => session.detach().c
 
 /** Takes the picture with every value covered, or refuses. The page can change meanwhile, so it is looked at before and
  * after, and a picture counts only if everything found afterwards was in the same place before. */
-export async function takeCovered(pageText, page, take, fullPage = false) {
+export async function takeCovered(pageText, page, take, fullPage = false, limit = ASKING_MS) {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const revision = pageText.revision;
     if (!pageText.active) {
@@ -323,32 +325,42 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
     let before;
     let after;
     let hidden = false;
+    let late = false;
     // Another document in a frame, or a frame that moves to another process, is not in `parts`. This and a new value are
     // the only reasons to try again: trying again because something was found would tell the page so.
     let moved = false;
     const move = () => { moved = true; };
     for (const event of FRAMES) page.on(event, move);
-    try {
-      parts = await partsOf(page);
-      await Promise.all(parts.map(part => part.open()));
-      if (fullPage) {
-        hidden = true;
-        await runInMain(parts[0], hideScrollbarInPage);
+    const ask = async () => {
+      try {
+        parts = await partsOf(page);
+        await Promise.all(parts.map(part => part.open()));
+        if (late) return;
+        if (fullPage) {
+          hidden = true;
+          await runInMain(parts[0], hideScrollbarInPage);
+        }
+        before = await look(parts);
+        if (late) return;
+        // Only PNG can be painted into without loss and without a library.
+        picture = await take('png').catch(error => { failure = error; });
+        after = await look(parts);
+      } catch {
+        // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason, and its event can
+        // come after the error.
+        after = undefined;
+        if (!late) await sleep(100);
+      } finally {
+        for (const event of FRAMES) page.off(event, move);
+        if (hidden) await runInMain(parts[0], showScrollbarInPage).catch(() => undefined);
+        await close(parts);
       }
-      before = await look(parts);
-      // Only PNG can be painted into without loss and without a library.
-      picture = await take('png').catch(error => { failure = error; });
-      after = await look(parts);
-    } catch {
-      // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason, and its event can
-      // come after the error.
-      after = undefined;
-      await sleep(100);
-    } finally {
-      for (const event of FRAMES) page.off(event, move);
-      if (hidden) await runInMain(parts[0], showScrollbarInPage).catch(() => undefined);
-      await close(parts);
-    }
+    };
+    // A page that is busy or has a dialog open does not answer. Then `ask` goes on alone, and cleans up when it does.
+    const timer = new AbortController();
+    late = await Promise.race([ask().then(() => false), sleep(limit, true, { signal: timer.signal })]);
+    timer.abort();
+    if (late) throw Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' });
     // No picture at all, such as after 20 seconds: trying again would only triple the wait.
     if (failure) throw failure;
     if (moved || revision !== pageText.revision) continue;

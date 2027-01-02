@@ -128,6 +128,9 @@ nothing to cover or when it is refused, because a page notices on its clock that
 `tests/PagePictureClockProof` measures that. What it cannot measure: a picture with a value takes the agent slightly
 longer, and so does what the agent does next.
 
+A page that is busy, or has a dialog open, does not answer. After 20 seconds the agent gets `browser_action_timeout`, as it
+does when no secret was typed, and the supervisor cleans up as soon as the page answers again.
+
 For a picture of the whole page a style sheet hides the scrollbar. Chromium drops it there anyway, and then text can wrap
 elsewhere than in the snapshots.
 
