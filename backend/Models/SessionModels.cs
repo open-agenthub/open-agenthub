@@ -728,7 +728,7 @@ public sealed record DuplicateSessionRequest(string Title, string? ProjectId, bo
     List<string>? GitPatIds = null, string? AccountFailover = null,
     List<string>? SecretIds = null, List<SessionSecretAccess>? SecretGrants = null,
     string? Cpu = null, string? Memory = null, string? CpuLimit = null, string? MemoryLimit = null,
-    string? Prompt = null, string? ModelName = null, string? ModelEffort = null);
+    string? Prompt = null, string? ModelName = null, string? ModelEffort = null, bool CopyModelEffort = false);
 
 public static class SessionDuplication
 {

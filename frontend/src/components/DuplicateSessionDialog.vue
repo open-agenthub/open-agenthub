@@ -1,5 +1,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
+import { notify } from '../lib/toasts.js'
 import { api } from '../api.js'
 import {
   agentPayload, defaultAgentForm, filterAgentOptions, gitPatIdsChange, gitPatOptions, gitPatSelectionFor,
@@ -97,12 +98,17 @@ onMounted(async () => {
   try { savedMcpServers.value = await api.mcpServers() } catch { /* library is optional */ }
   try { storedSecrets.value = (await api.listSecrets()) || [] } catch { /* older backend: no secrets */ }
 })
+function chooseAgent(agent) {
+  if (agent !== agentForm.value.agent) agentForm.value.modelName = ''
+  agentForm.value.agent = agent
+}
 async function submit() {
   error.value = systemPromptError(systemPrompt.value)
   if (error.value) return
   busy.value = true
   try {
-    emit('duplicated', await api.duplicateSession(props.session.id, {
+    const copy = await api.duplicateSession(props.session.id, {
+      ...(props.session.modelEffort ? { copyModelEffort: true } : {}),
       title: title.value.trim() || `Copy of ${props.session.title}`,
       projectId: projectId.value || null,
       // Always sent, so a prompt cleared in the dialog is dropped rather than copied back in.
@@ -125,7 +131,10 @@ async function submit() {
       ...gitPatIdsChange(selectedGitPats.value, gitPats.value, props.session.gitPatIds),
       secretGrants: selectedGrants.value,
       ...secretIdsChange(selectedSecrets.value, secrets.value, !!selectedProject.value, copiedSecretIds.value)
-    }))
+    })
+    if (props.session.modelEffort && !copy.modelEffort)
+      notify({ kind: 'info', text: 'The copy uses the default thinking level. The model or account changed, or the saved level is no longer listed.' })
+    emit('duplicated', copy)
   }
   catch (e) { error.value = String(e.message || e) } finally { busy.value = false }
 }
@@ -157,8 +166,9 @@ async function submit() {
         </label>
       </div>
     </div>
-    <AgentDecisionCard v-model:agent="agentForm.agent" v-model:auth-mode="agentForm.authMode"
+    <AgentDecisionCard :agent="agentForm.agent" @update:agent="chooseAgent" v-model:auth-mode="agentForm.authMode"
       v-model:open-claw-api-key-source="agentForm.openClawApiKeySource" v-model:credential-id="agentForm.credentialId"
+      v-model:model-name="agentForm.modelName" v-model:model-endpoint-url="agentForm.modelEndpointUrl"
       :accounts="providerAccounts" :mode="session.mode"
       :legacy-auth-mode="session.authMode" :credential-status="credentialStatus" :options="agentChoices" />
     <div v-if="gitPats.length" class="card sect">

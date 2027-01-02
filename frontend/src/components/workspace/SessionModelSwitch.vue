@@ -8,6 +8,7 @@ import NavIcon from '../NavIcon.vue'
 // this says which before anything is pressed. Viewers see the model only. A click on a listed model
 // is the pick (#783); only an id typed by hand needs the button, since half an id is no pick.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { levelNames } from '../../lib/thinking-levels.js'
 import { api } from '../../api.js'
 import { capabilityText, modelOptions } from '../../lib/model-catalog.js'
 import { newerModel } from '../../lib/newer-model.js'
@@ -49,7 +50,6 @@ const listed = computed(() => models.value.find(m => m.id === shown.value) ||
   models.value.find(m => m.resolvedId === shown.value))
 const highlighted = computed(() => listed.value?.id || shown.value)
 const label = computed(() => listed.value?.label || shown.value || 'CLI default')
-import { levelNames } from '../../lib/thinking-levels.js'
 const effortModel = computed(() => {
   const active = listed.value || (!shown.value && models.value.find(row => row.isDefault))
   // The picker's "default" is not a startup model id.

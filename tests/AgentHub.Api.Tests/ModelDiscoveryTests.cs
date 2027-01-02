@@ -371,6 +371,29 @@ public class ModelDiscoveryTests
         Assert.Null((await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
     }
 
+    [PostgreSqlFact]
+    public async Task DuplicateKeepsAnOfferedLevelButOnlyAnExplicitRequestRequiresIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        var catalogs = new Store();
+        var hub = rig.CreateService(db, catalogs: catalogs);
+        await hub.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "test-key" });
+        var model = new CatalogModel { Id = "opus", Capabilities = new() { ReasoningEfforts = ["high"] } };
+        var key = ModelCatalogKey.ForSession(rig.Record);
+        await catalogs.PutAsync(key, Catalog() with { Models = [model] }, DateTimeOffset.UtcNow);
+        var original = await hub.CreateSessionAsync("owner", new() { Title = "Original", Prompt = "Go",
+            Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled,
+            Schedule = "0 6 * * *", ModelName = "opus", ModelEffort = "high" });
+        var copy = new DuplicateSessionRequest("Copy", null, false, CopyModelEffort: true);
+        Assert.Equal("high", (await hub.DuplicateSessionAsync("owner", original.Id, copy)).ModelEffort);
+        Assert.Null((await hub.DuplicateSessionAsync("owner", original.Id, copy with { ModelName = "sonnet" })).ModelEffort);
+        await catalogs.PutAsync(key, Catalog("opus"), DateTimeOffset.UtcNow);
+        Assert.Null((await hub.DuplicateSessionAsync("owner", original.Id, copy)).ModelEffort);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            hub.DuplicateSessionAsync("owner", original.Id, copy with { ModelEffort = "high" }));
+    }
+
     [Fact]
     public void ACopyOnlyUsesAnExplicitThinkingLevel()
     {

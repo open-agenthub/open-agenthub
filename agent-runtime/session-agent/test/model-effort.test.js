@@ -149,3 +149,22 @@ for (const agent of ['Claude', 'Codex']) {
     });
   }
 }
+
+test('SIGTERM ends a routine before a pending catalog returns', async () => {
+  let complete;
+  const catalog = new Promise(resolve => { complete = resolve; });
+  let reading = false;
+  const harness = createHarness({
+    AGENTHUB_MODE: 'scheduled', AGENTHUB_RUN_UID: 'run', AGENTHUB_MODEL_NAME: 'current',
+    AGENTHUB_MODEL_EFFORT: 'high', AGENTHUB_PROMPT: 'Hello'
+  }, { name: 'Claude' }, {
+    modelCatalog: { get() { reading = true; return catalog; } }
+  });
+  assert.equal(reading, true);
+  harness.signals.SIGTERM();
+  await until(() => harness.exits.length === 1, 'exit without waiting for the probe');
+  assert.deepEqual(harness.exits, [0]);
+  complete({ state: 'ok', models: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(harness.spawns.length, 0);
+});

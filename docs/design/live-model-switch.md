@@ -201,8 +201,14 @@ tasks and are outside this choice.
 
 For a routine, patch the template for future runs only. An empty string clears
 the level. The saved schedule can outlive the account's list, so each new run
-with a level checks its CLI catalog again before the first turn. If that check
+with a level checks its CLI catalog again before the first turn. This means
+a scheduled task may start a little later (up to a minute for the probe). If that check
 fails or no longer lists the pair, show a notice in the run terminal and start
 with the CLI default. Keep the saved choice for the next run. Checking only at
 edit time would make a later change in the account interrupt unattended work.
 Interactive starts do not wait for this probe.
+
+Duplicate asks to keep the source level only for the same agent, model and
+account. Check the resolved login too, since the default account can change.
+If the pair disappeared, leave the copy on the default and notify the person.
+Sending the level as an explicit API choice instead would block that copy.

@@ -3580,6 +3580,7 @@ function createCommonServer(options = {}) {
   restoreScrollback(() => catchUpTranscript(() => {
     // A schedule can outlive the account's model list. Probe only on its initial
     // launch, so interactive starts and account restarts remain synchronous.
+    // CreateWithFiles rejects scheduled sessions, so a run never waits for files.
     if (env.AGENTHUB_RUN_UID && env.AGENTHUB_MODEL_EFFORT) {
       void startRoutine();
       return;

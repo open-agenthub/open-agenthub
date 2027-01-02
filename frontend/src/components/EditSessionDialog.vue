@@ -273,7 +273,6 @@ async function save() {
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
           ...(f.value.modelEffort !== (props.session.modelEffort || '') ? { modelEffort: f.value.modelEffort } : {}),
           ...(f.value.scheduledBrowser !== !!props.session.scheduledBrowser ? { scheduledBrowser: f.value.scheduledBrowser } : {}),
-          ...(f.value.modelEffort !== (props.session.modelEffort || '') ? { modelEffort: f.value.modelEffort } : {}),
           ...(f.value.scheduledBrowser && f.value.uploadSites !== f.value.openedUploadSites
             ? { routineUploadSites: f.value.uploadSites.split('\n').filter(line => line.trim()),
                 expectedRoutineUploadSites: f.value.openedUploadSites.split('\n').filter(Boolean) } : {}),

@@ -1723,7 +1723,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
     private static readonly TimeSpan UnattendedStart = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan StoppingStart = TimeSpan.FromSeconds(20);
 
-    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct, SessionCreation? once = null)
+    private async Task<SessionInfo> CreateSessionCoreAsync(string owner, CreateSessionRequest req, bool allowMigratedClaudeAuto, CancellationToken ct, SessionCreation? once = null, SessionRecord? effortSource = null)
     {
         if (req.Mode is SessionMode.Autonomous or SessionMode.Scheduled && string.IsNullOrWhiteSpace(req.Prompt))
             throw new ArgumentException("A prompt is required for Autonomous/Scheduled sessions.");
@@ -1758,7 +1758,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         var credentialId = await ValidateCredentialIdAsync(owner, req.Agent, req.AuthMode, req.CredentialId, ct);
         if (req.ModelEffort is not null && uiMode == SessionUiMode.Chat)
             throw new ArgumentException("Thinking effort is unavailable in chat mode.");
-        await ValidateStartEffortAsync(owner, req.Agent, req.AuthMode, credentialId, modelName, req.ModelEffort, ct);
+        var effort = await ValidateStartEffortAsync(owner, req.Agent, req.AuthMode, credentialId, modelName, req.ModelEffort, ct, effortSource);
         var gitPatIds = await ValidateGitPatIdsAsync(owner, req.GitPatIds, ct);
         var secretIds = await ValidateSecretIdsAsync(owner, req.ProjectId, req.SecretIds, ct);
         var secretGrants = await ValidateSecretGrantsAsync(owner, (req.SecretGrants ?? []).Concat(
@@ -1795,7 +1795,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             OpenClawApiKeySource = req.Agent == AgentKind.OpenClaw && req.AuthMode == AgentAuthMode.ApiKey
                 ? req.OpenClawApiKeySource
                 : null,
-            ModelEndpointUrl = modelEndpointUrl, ModelName = modelName, ModelEffort = req.ModelEffort,
+            ModelEndpointUrl = modelEndpointUrl, ModelName = modelName, ModelEffort = effort,
             CredentialId = credentialId,
             GitPatIdsJson = GitPatSelection.Serialize(gitPatIds),
             SecretIdsJson = SessionSecretSelection.Serialize(secretIds),
@@ -1881,7 +1881,8 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             throw new InvalidOperationException("Finish uploading the task files before copying this session.");
         var copy = SessionDuplication.CopyableRequest(source, request);
         var allowMigratedClaudeAuto = copy.Agent == AgentKind.Claude && copy.AuthMode == AgentAuthMode.Auto;
-        return await CreateSessionCoreAsync(owner, copy, allowMigratedClaudeAuto, ct);
+        return await CreateSessionCoreAsync(owner, copy, allowMigratedClaudeAuto, ct,
+            effortSource: request.CopyModelEffort ? source : null);
     }
 
     /// <summary>
