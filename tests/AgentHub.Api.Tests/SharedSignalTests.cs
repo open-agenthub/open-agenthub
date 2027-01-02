@@ -275,7 +275,7 @@ public partial class SharedTelegramTests
     {
         var (db, signal) = await SetupSignal();
         await using var _ = db;
-        var a = With(db, signal);
+        Replica a = With(db, signal), b = With(db, signal);
         // The secret crosses the place where the line is cut.
         var request = await a.Decisions.CreateAsync((await db.Sessions.GetByIdAsync("s"))!,
             new(new string('x', 180) + " private-value " + string.Concat(Enumerable.Repeat("word ", 60)), ["Yes"], true, null, null, null));
@@ -283,8 +283,8 @@ public partial class SharedTelegramTests
         var before = signal.Sent.Count;
         // Two hubs hear of the answer.
         await a.Decisions.AnswerAsync("owner", request.Id, new(null, "Done"), "web", Ct);
-        await With(db, signal).Relay.ResolvedAsync((await a.Requests.GetAsync(request.Id))!, Ct);
-        await a.Drain();
+        await b.Relay.ResolvedAsync((await a.Requests.GetAsync(request.Id))!, Ct);
+        await Task.WhenAll(a.Drain(), b.Drain());
         var line = Assert.Single(signal.To(NumberOne), m => m.Text.Contains("by owner via the web app"));
         Assert.True(line.Text.Length < 400, line.Text);
         Assert.DoesNotContain("private", line.Text);
@@ -294,8 +294,8 @@ public partial class SharedTelegramTests
         await a.HandleSignal(NumberOne, "1", line.Id);
         Assert.Equal("This message does not accept replies.", signal.Sent.Last().Text);
         before = signal.Sent.Count;
-        await With(db, signal).Relay.ResolvedAsync((await a.Requests.GetAsync(request.Id))!, Ct);
-        await a.Drain();
+        await b.Relay.ResolvedAsync((await a.Requests.GetAsync(request.Id))!, Ct);
+        await Task.WhenAll(a.Drain(), b.Drain());
         Assert.Equal(before, signal.Sent.Count);
         await a.HandleSignal(NumberTwo, "!off", line.Id); // sent to somebody else
         Assert.Equal(Invalid, signal.Sent.Last().Text);
