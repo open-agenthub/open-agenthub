@@ -227,12 +227,22 @@ public class ChatFollowUpTests
             return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { delivered = "pty" }) };
         }
 
-        public TimeSpan NoticeTakes { get; set; }
+        /// <summary>So many notices have to be under way at the same time before the first of them arrives.</summary>
+        public int NoticesTogether { get; set; }
+        private int _noticesBegun;
+        private readonly TaskCompletionSource _together = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private async Task NoticeAsync(string id, string notice, CancellationToken ct)
+        {
+            if (Interlocked.Increment(ref _noticesBegun) >= NoticesTogether) _together.TrySetResult();
+            await _together.Task.WaitAsync(ct);
+            Said.Enqueue((id, notice));
+        }
+
         /// <summary>A message is out of its queue and asks for the session.</summary>
         public bool Begun => !_locks.IsEmpty;
         public Task SendAsync(string id, string text, string? person = null) => FollowUps.EnqueueAsync(
             new() { Id = id, Owner = id.Split('-')[0], Title = "T", Mode = SessionMode.Interactive, Phase = "Pending", ConvertedFrom = SessionMode.Autonomous }, "telegram", text,
-            _ => Task.FromResult(true), async (notice, ct) => { await Task.Delay(NoticeTakes, ct); Said.Enqueue((id, notice)); }, default, person: person);
+            _ => Task.FromResult(true), (notice, ct) => NoticeAsync(id, notice, ct), default, person: person);
 
         public async ValueTask DisposeAsync() => await FollowUps.StopAsync(default);
     }
@@ -350,7 +360,8 @@ public class ChatFollowUpTests
         Assert.Equal(("bob-s", told), chats.Said.Last());
     }
 
-    /// <summary>The bounds are tight on purpose: told one after the other, three of eight heard it.</summary>
+    /// <summary>Told one after the other, the last ones would not hear it in time. Each notice waits here until all are under
+    /// way, so the order decides and not how fast the machine is: the limit is only reached when the test fails.</summary>
     [PostgreSqlTheory]
     [InlineData(true), InlineData(false)]
     public async Task AShutdown_TellsEverybodyOfOneSession_InTime(bool onePerson)
@@ -359,7 +370,7 @@ public class ChatFollowUpTests
         await using var _ = db;
         for (var i = 0; i < 8; i++) await chats.SendAsync("bob-s", "waits", onePerson ? null : "person" + i);
         await UntilAsync(() => chats.Begun, "nothing was begun");
-        (chats.FollowUps.FinishWithin, chats.FollowUps.NoticeWithin, chats.NoticeTakes) = (TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(1000), TimeSpan.FromMilliseconds(400));
+        (chats.FollowUps.NoticeWithin, chats.NoticesTogether) = (TimeSpan.FromSeconds(20), onePerson ? 2 : 8);
         await chats.FollowUps.StopAsync(default);
 
         // The first is not in the queue any more and is told on its own.
