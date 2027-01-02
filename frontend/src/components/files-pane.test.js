@@ -458,6 +458,25 @@ describe('Selecting files for deletion', () => {
     w.unmount()
   })
 
+  it('toggles only deletable search matches and preserves hidden selections', async () => {
+    const w = pane()
+    await w.get('[data-select-files]').trigger('click')
+    const toggle = w.get('[data-select-shown]')
+    await toggle.trigger('click')
+    expect(w.get('[data-delete-selected]').text()).toContain('(2)')
+    expect(w.get('[data-file=c]').attributes('aria-pressed')).toBe('false')
+    await w.get('[data-files-search]').setValue('b.')
+    expect(toggle.text()).toBe('Clear shown')
+    await toggle.trigger('click')
+    expect(w.get('[data-delete-selected]').text()).toContain('(1)')
+    await w.get('[data-files-search]').setValue('c.')
+    expect(toggle.element.disabled).toBe(true)
+    await w.get('[data-delete-selected]').trigger('click')
+    expect(w.get('.batch-review').text()).toContain('a.txt')
+    expect(w.get('.batch-review').text()).not.toContain('b.txt')
+    w.unmount()
+  })
+
   async function review(w) {
     await w.get('[data-select-files]').trigger('click')
     expect(w.get('[data-file=c]').element.disabled).toBe(true)

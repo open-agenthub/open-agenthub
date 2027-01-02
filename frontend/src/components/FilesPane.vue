@@ -191,6 +191,18 @@ async function review(value) {
   else reviewButton.value?.focus()
 }
 
+const selectableShown = computed(() => shown.value.filter(deletable))
+const allShownChosen = computed(() => selectableShown.value.length > 0 &&
+  selectableShown.value.every(file => chosen.value.has(file.id)))
+
+function toggleShown() {
+  const clear = allShownChosen.value
+  for (const file of selectableShown.value) {
+    if (clear) chosen.value.delete(file.id)
+    else chosen.value.add(file.id)
+  }
+}
+
 function toggleFile(file) {
   if (!selecting.value) return read(file)
   if (chosen.value.has(file.id)) chosen.value.delete(file.id)
@@ -316,6 +328,8 @@ async function download(file) {
             <button ref="cancelButton" type="button" class="upload-btn" @click="toggleSelection">Cancel</button>
             <button ref="reviewButton" type="button" class="upload-btn" data-delete-selected :disabled="!batchFiles.length"
               @click="review(true)">Delete ({{ batchFiles.length }})</button>
+            <button type="button" class="upload-btn" data-select-shown :disabled="!selectableShown.length"
+              @click="toggleShown">{{ allShownChosen ? 'Clear shown' : 'Select all shown' }}</button>
             <span v-if="batchError" role="alert" class="delete-error">{{ batchError }}</span>
           </template>
         </template>
