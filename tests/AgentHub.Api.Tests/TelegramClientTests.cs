@@ -115,4 +115,19 @@ public class TelegramClientTests
         Assert.Equal("42", id);
         Assert.Equal(2, handler.RequestCount);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyAMessageThatIsStillWantedIsRepeatedMoreThanOnce(bool copy)
+    {
+        const string refused = """{"ok":false,"error_code":429,"parameters":{"retry_after":0}}""";
+        var handler = new StubHandler().Enqueue(refused, HttpStatusCode.TooManyRequests).Enqueue(refused, HttpStatusCode.TooManyRequests)
+            .Enqueue("""{"ok":true,"result":{"message_id":42}}""");
+
+        var id = await Client(handler).SendMessageAsync("5", "hi", null, null, CancellationToken.None, copy ? () => Task.FromResult(true) : null);
+
+        Assert.Equal(copy ? "42" : null, id);
+        Assert.Equal(copy ? 3 : 2, handler.RequestCount);
+    }
 }

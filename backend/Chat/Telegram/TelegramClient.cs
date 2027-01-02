@@ -62,13 +62,15 @@ public sealed class TelegramClient
                 if (doc.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return (doc, null);
 
                 var description = doc.RootElement.TryGetProperty("description", out var d) ? d.GetString() : null;
-                if (attempt == 0 &&
+                // Others can write to the same chat in the pause, and then the repetition is refused as well. A copy for
+                // somebody else waits in a queue of its own, so it repeats until the time of its delivery is over.
+                if ((attempt == 0 || current is not null) &&
                     doc.RootElement.TryGetProperty("parameters", out var p) &&
                     p.TryGetProperty("retry_after", out var ra) && ra.TryGetInt64(out var retryAfter))
                 {
                     doc.Dispose();
-                    var delay = TimeSpan.FromSeconds(Math.Clamp(retryAfter, 0, 30));
-                    _log.LogDebug("Telegram {Method} rate-limited, retrying once in {Delay}s", method, delay.TotalSeconds);
+                    var delay = TimeSpan.FromSeconds(Math.Clamp(retryAfter, attempt == 0 ? 0 : 1, 30));
+                    _log.LogDebug("Telegram {Method} rate-limited, retrying in {Delay}s", method, delay.TotalSeconds);
                     await Task.Delay(delay, ct);
                     continue;
                 }

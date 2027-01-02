@@ -306,6 +306,24 @@ public partial class SharedTelegramTests
         Assert.Contains("try again", slack.Notices.Single().Text);
     }
 
+    [PostgreSqlTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACopyWaitsWhenSlackRefusesTheMessageItself(bool removed)
+    {
+        var (db, slack) = await SetupSlack();
+        await using var _ = db;
+        await db.Shares.DeleteDirectAsync("owner", "s", "two");
+        var a = With(db, slack);
+        (slack.Refuse, slack.Refusals) = ("chat.postMessage", 2);
+        if (removed) slack.OnRefusal = () => db.Shares.DeleteDirectAsync("owner", "s", "one");
+        var request = await a.Ask();
+        await a.Drain();
+        Assert.Equal(removed ? 1 : 0, slack.Refusals);
+        Assert.Equal(removed ? 0 : 1, slack.Posts.Count);
+        Assert.Equal(removed ? 0 : 1, (await a.Store.ReceiptsAsync(request.Id, null, null, Ct)).Count);
+    }
+
     private sealed class SlackWorkspace : HttpMessageHandler
     {
         public sealed record Call(string Channel, string Text, string? Thread, string Ts, string Body, string[] Actions, string? User);

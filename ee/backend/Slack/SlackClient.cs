@@ -51,9 +51,8 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     /// <summary>Posts a message (optionally into a thread) and returns its ts, or null on failure.</summary>
-    public async Task<string?> PostMessageAsync(string channel, string text, string? threadTs, CancellationToken ct)
+    public async Task<string?> PostMessageAsync(string channel, string text, string? threadTs, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        var c = Client(_opts.BotToken);
         var body = new Dictionary<string, object?>
         {
             ["channel"] = channel,
@@ -65,7 +64,7 @@ public sealed class SlackClient : ISlackUserEmails
 
         try
         {
-            using var resp = await c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct);
+            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct), current is not null, ct, current);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean())
@@ -99,9 +98,8 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     /// <summary>Posts a message with Block Kit blocks (e.g. buttons); returns its ts.</summary>
-    public async Task<string?> PostBlocksAsync(string channel, string fallbackText, object blocks, string? threadTs, CancellationToken ct)
+    public async Task<string?> PostBlocksAsync(string channel, string fallbackText, object blocks, string? threadTs, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        var c = Client(_opts.BotToken);
         var body = new Dictionary<string, object?>
         {
             ["channel"] = channel, ["text"] = fallbackText, ["blocks"] = blocks, ["unfurl_links"] = false
@@ -109,7 +107,7 @@ public sealed class SlackClient : ISlackUserEmails
         if (threadTs is not null) body["thread_ts"] = threadTs;
         try
         {
-            using var resp = await c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct);
+            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct), current is not null, ct, current);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return root.GetProperty("ts").GetString();
@@ -120,13 +118,12 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     /// <summary>Replaces a message's text/blocks (chat.update); returns whether Slack accepted the edit.</summary>
-    public async Task<bool> UpdateMessageAsync(string channel, string ts, string text, object? blocks, CancellationToken ct)
+    public async Task<bool> UpdateMessageAsync(string channel, string ts, string text, object? blocks, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        var c = Client(_opts.BotToken);
         var body = new Dictionary<string, object?> { ["channel"] = channel, ["ts"] = ts, ["text"] = text, ["blocks"] = blocks ?? Array.Empty<object>() };
         try
         {
-            using var resp = await c.PostAsJsonAsync("https://slack.com/api/chat.update", body, ct);
+            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/chat.update", body, ct), current is not null, ct, current);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return true;
@@ -187,16 +184,18 @@ public sealed class SlackClient : ISlackUserEmails
         catch (Exception ex) { _log.LogWarning(ex, "Slack DM resolution by e-mail failed"); return null; }
     }
 
-    // Slack counts these calls for the whole workspace, and an event of a session with many people makes one for each.
-    private async Task<HttpResponseMessage> AskAsync(Func<HttpClient, Task<HttpResponseMessage>> ask, bool wait, CancellationToken ct)
+    // Slack counts lookups for the whole workspace, and an event of a session with many people makes one for each. It
+    // counts messages for each conversation. The pause can span a change of the person's access: current says so.
+    private async Task<HttpResponseMessage> AskAsync(Func<HttpClient, Task<HttpResponseMessage>> ask, bool wait, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         while (true)
         {
             var resp = await ask(Client(_opts.BotToken));
             if (!wait || resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests) return resp;
             var after = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
-            resp.Dispose();
             await Task.Delay(after < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : after, ct);
+            if (current is not null && !await current()) return resp;
+            resp.Dispose();
         }
     }
 

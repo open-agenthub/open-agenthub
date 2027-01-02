@@ -99,7 +99,7 @@ export const say = (ws, copy, user, text) => slackEvent(ws, 'events_api', { even
 
 // A cluster with nothing in it.
 const cluster = http.createServer((req, res) => {
-  const parts = new URL(req.url, 'http://x').pathname.split('/').filter(Boolean), named = parts.length > (parts[0] === 'api' ? 5 : 6) - 1
+  const parts = new URL(req.url, 'http://x').pathname.split('/').filter(Boolean), named = parts.length > (parts[0] === 'api' ? 5 : 6)
   if (req.url.includes('watch=')) return void res.writeHead(200, { 'content-type': 'application/json' }).flushHeaders()
   if (named && req.method === 'GET') return void res.writeHead(404, { 'content-type': 'application/json' }).end('{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"NotFound","code":404}')
   json(res, { kind: 'List', apiVersion: 'v1', metadata: { resourceVersion: '1' }, items: [] })
@@ -141,7 +141,9 @@ export async function call(hub, user, method, route, body) {
   return { status: res.status, json: value }
 }
 export const callback = 'callback-token-of-the-session'
-export const agent = async (hub, route, body, id = 's1') => { const from = Date.now(); const res = await fetch(`${hub.api}/internal/sessions/${id}/${route}`, { method: 'POST', headers: { 'x-agent-token': callback, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+// The hub finds the session by its token, so each has its own.
+export const callbackOf = id => id === 's1' ? callback : `${callback}-${id}`
+export const agent = async (hub, route, body, id = 's1') => { const from = Date.now(); const res = await fetch(`${hub.api}/internal/sessions/${id}/${route}`, { method: 'POST', headers: { 'x-agent-token': callbackOf(id), 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: res.status, ms: Date.now() - from, json: await res.json().catch(() => null) } }
 export const copies = from => calls.slice(from).filter(c => c.text?.startsWith('📨 Shared by alice'))
 export const posted = from => copies(from).filter(c => /postMessage|sendMessage/.test(c.method))
