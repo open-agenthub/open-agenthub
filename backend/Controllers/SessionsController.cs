@@ -96,7 +96,9 @@ public sealed class SessionsController : ControllerBase
         if (shared is null) return NotFound();
         var browser = _browsers is null ? BrowserSummary.Stopped : await _browsers.GetSummaryAsync(id, ct);
         var schedule = (await _svc.CheckSchedulesAsync([id], ct)).GetValueOrDefault(id);
-        return Ok(SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session).WithSchedule(schedule) with { ReportedModel = shared.Session.ReportedModel });
+        var view = SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session).WithSchedule(schedule)
+            with { ReportedModel = shared.Session.ReportedModel };
+        return Ok(await view.WithApprovalAsync(_permissions, ct));
     }
 
     // A hub without this route must refuse the start rather than ignore an unknown field.
