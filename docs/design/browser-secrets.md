@@ -131,13 +131,14 @@ longer, and so does what the agent does next.
 A page that is busy, or has a dialog open, does not answer. After 20 seconds the agent gets `browser_action_timeout`, as it
 does when no secret was typed, and the supervisor cleans up as soon as the page answers again.
 
-For a picture of the whole page a style sheet hides the scrollbar. Chromium drops it there anyway, and then text can wrap
-elsewhere than in the snapshots.
+For a picture of the whole page a style sheet hides the scrollbar, also when nothing was typed
+([why](../browser-reliability.md#the-scrollbar-in-a-picture-of-the-whole-page)). Chromium drops it there anyway, and
+then text can wrap elsewhere than in the snapshots.
 
-If no secret was typed, the picture is the same as ever, byte for byte. With one, every picture is a PNG, because a JPEG
-cannot be changed without loss and without a library. Its size is limited to 5 MB as base64, the lowest limit for one
-picture we know of a model provider. A larger one is halved in width and height, at most twice, and then the agent is
-told to take the view (`browser_picture_too_large`).
+If no secret was typed, nothing is looked for and the picture is not changed. With one, every picture is a PNG, because
+a JPEG cannot be changed without loss and without a library. Its size is limited to 5 MB as base64, the lowest limit for
+one picture we know of a model provider. A larger one is halved in width and height, at most twice, and then the agent
+is told to take one part after the other (`browser_picture_too_large`).
 
 Measured: a page of 20,000 elements took about 0.5 instead of 0.05 seconds, one of 10 million letters about 2 seconds.
 The largest pictures (42 million pixels) took up to 0.25 GB for a short time and never held up the live view for longer

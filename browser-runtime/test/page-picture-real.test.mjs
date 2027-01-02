@@ -74,11 +74,11 @@ test('real browser: a picture covers a value the page shows as text', {
   // Smoothed letters have a few pixels of this grey too.
   assert.ok((await grey(without)).all < 50, 'nothing typed yet: nothing is covered');
   assert.equal(taken, 1);
-  // Byte for byte as without this whole matter.
-  for (const format of ['png', 'jpeg']) {
-    const { data, mimeType } = await session.screenshot(format, true);
+  // Byte for byte as without this whole matter. Only a page with a scrollbar is different, and only as a whole (#1183).
+  for (const format of ['png', 'jpeg']) for (const fullPage of [false, true]) {
+    const { data, mimeType } = await session.screenshot(format, fullPage);
     assert.equal(mimeType, `image/${format}`);
-    assert.equal(data, (await page.screenshot({ type: format, fullPage: true })).toString('base64'));
+    assert.equal(data, (await page.screenshot({ type: format, fullPage })).toString('base64'));
   }
   pageText.remember(VALUE, 'login', [SITE]);
 
@@ -322,6 +322,25 @@ test('real browser: a picture covers a value the page shows as text', {
       await session.screenshot('png', true);
     }
     page.off('dialog', keep);
+  });
+
+  await t.test('the next picture keeps the style when one that ended in a timeout cleans up', async () => {
+    await show(`<div style="height:3000px">${'word '.repeat(700)}<b id="it">${VALUE}</b></div>`);
+    const styles = () => page.evaluate(() => document.adoptedStyleSheets.length);
+    const shot = type => page.screenshot({ type, fullPage: true });
+    // Its picture takes longer than its limit, so its style goes only while the next picture is taken.
+    const slow = async type => { await new Promise(resolve => setTimeout(resolve, 900)); return shot(type); };
+    await assert.rejects(takeCovered(pageText, page, slow, true, undefined, 400), { name: 'TimeoutError' });
+    const seen = [];
+    const picture = await takeCovered(pageText, page, async type => {
+      seen.push(await styles());
+      for (let wait = 0; wait < 100 && await styles() > 1; wait++) await new Promise(resolve => setTimeout(resolve, 50));
+      seen.push(await styles());
+      return shot(type);
+    }, true);
+    assert.deepEqual(seen, [2, 1], 'one of two styles is gone, before the picture');
+    await isCovered({ data: picture.toString('base64') }, await place('#it'));
+    assert.equal(await styles(), 0);
   });
 
   await t.test('two pictures at the same time', async () => {

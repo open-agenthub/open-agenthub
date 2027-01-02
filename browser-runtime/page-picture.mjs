@@ -308,13 +308,40 @@ async function partsOf(page) {
 
 const close = parts => Promise.all(parts.map(({ session }) => session.detach().catch(() => undefined)));
 
+// A page that is busy or has a dialog open does not answer. Then the work goes on alone, and cleans up when it does.
+async function inTime(work, limit) {
+  const timer = new AbortController();
+  const late = sleep(limit, undefined, { signal: timer.signal })
+    .then(() => { throw Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' }); });
+  try { return await Promise.race([work(), late]); }
+  finally { timer.abort(); }
+}
+
+// Nothing was typed, so nothing is looked for. But without the style Chromium cuts off the right edge, and the scrollbar
+// does not come back to the person's view (#1183).
+async function takeWhole(page, take) {
+  let part;
+  let hidden = false;
+  try {
+    part = new Part(await page.context().newCDPSession(page));
+    await part.open();
+    hidden = true;
+    await runInMain(part, hideScrollbarInPage);
+  } catch { /* The picture is worth more than its edge, and its own error says more than this one. */ }
+  try { return await take(); }
+  finally {
+    if (hidden) await runInMain(part, showScrollbarInPage).catch(() => undefined);
+    if (part) await close([part]);
+  }
+}
+
 /** Takes the picture with every value covered, or refuses. The page can change meanwhile, so it is looked at before and
  * after, and a picture counts only if everything found afterwards was in the same place before. */
 export async function takeCovered(pageText, page, take, fullPage = false, clip = undefined, limit = ASKING_MS) {
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const revision = pageText.revision;
     if (!pageText.active) {
-      const picture = await take();
+      const picture = await (fullPage ? inTime(() => takeWhole(page, take), limit) : take());
       // Typed meanwhile, perhaps in another tab of the same site.
       if (revision === pageText.revision) return picture;
       continue;
@@ -356,11 +383,10 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
         await close(parts);
       }
     };
-    // A page that is busy or has a dialog open does not answer. Then `ask` goes on alone, and cleans up when it does.
-    const timer = new AbortController();
-    late = await Promise.race([ask().then(() => false), sleep(limit, true, { signal: timer.signal })]);
-    timer.abort();
-    if (late) throw Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' });
+    await inTime(ask, limit).catch(error => {
+      late = true;
+      throw error;
+    });
     // No picture at all, such as after 20 seconds: trying again would only triple the wait.
     if (failure) throw failure;
     if (moved || revision !== pageText.revision) continue;

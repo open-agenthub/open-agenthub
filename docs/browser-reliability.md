@@ -204,6 +204,23 @@ Pictures of 1280 x 1900 arrive unchanged in all four. Cursor was not measured, b
 - *Rejected: all parts in one answer.* A long page would fill the context of the agent without being asked.
 - The price: there is no small overview of a long page any more.
 
+### The scrollbar in a picture of the whole page
+
+For a picture beyond the view Chromium lays the page out without its scrollbar. Two things went wrong (#1183): the picture
+had the width of the page with the scrollbar, so the last 15 pixels on the right were missing, and the scrollbar did not
+come back to the person's view until the window changed its size.
+
+Now the supervisor puts a style sheet on the page that hides the scrollbar, takes the picture or a part of it, and takes
+the sheet away again. Both are right then. Each picture has a sheet of its own, so that one which ends late does not take
+away the one of the next. If the sheet cannot be put there, the picture is taken without it. A page that does not answer
+ends in a timeout after 20 seconds, and the sheet goes as soon as the page answers again.
+
+- *Rejected: `Emulation.setScrollbarsHidden`.* Switching it off after the picture did not bring the scrollbar back.
+- *Rejected: changing the size of the window for a moment.* It brings the scrollbar back, but the page and the person
+  notice it, and the picture is still cut.
+- The price: a page can notice the sheet. It is the same for every page and every picture of the whole page, whether a
+  secret was typed or not.
+
 ### Where page actions run
 
 The browser supervisor runs page tools against the same visible window as the viewer.

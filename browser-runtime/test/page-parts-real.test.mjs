@@ -36,7 +36,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     for (let part = 1; part <= parts; part++) {
       const { image, parts: now } = await shot(part);
       assert.equal(now, parts);
-      // Chromium drops the scrollbar. The picture of the whole page is cut by its width, a part is not.
+      // Without the supervisor Chromium cuts the first picture by the width of the scrollbar, and it is gone afterwards (#1183).
       assert.ok(image.width >= whole.width && image.width - whole.width <= 15 * scale + 1, `${image.width} and ${whole.width}`);
       assert.ok(image.height <= 2000, `${image.height}`);
       const start = part === 1 ? 0 : Math.floor(Math.floor(1900 / scale / 4) * 4 * (part - 1) * scale);
