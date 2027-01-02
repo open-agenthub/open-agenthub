@@ -43,7 +43,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text,
                 PRIMARY KEY(session_id, platform)
             );
-            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[], ADD COLUMN IF NOT EXISTS open text[], ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false;
+            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[], ADD COLUMN IF NOT EXISTS open text[], ADD COLUMN IF NOT EXISTS failed boolean;
             CREATE TABLE IF NOT EXISTS chat_earlier_results (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -52,7 +52,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text NOT NULL,
                 due timestamptz NOT NULL
             );
-            ALTER TABLE chat_earlier_results ADD COLUMN IF NOT EXISTS failed boolean NOT NULL DEFAULT false;
+            ALTER TABLE chat_earlier_results ADD COLUMN IF NOT EXISTS failed boolean;
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -240,6 +240,8 @@ public sealed class ChatCompletions(IConfiguration cfg)
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    // A hub of the version before writes no mark and leaves one that is there. Without a mark it is a result; the mark goes
+    // with its notice, or that hub's next result would pass as a failure.
     public async Task<(string Id, string Owner, string Platform, string Text, bool Failed)?> ClaimAsync(CancellationToken ct)
         // The earlier run is taken first. That is no promise for the order of arrival: another hub can pass a slow send.
         => await TakeAsync("""
@@ -252,7 +254,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 SELECT session_id,platform,notice,failed FROM chat_completions
                 WHERE due <= now() ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED
             )
-            UPDATE chat_completions c SET answered=cardinality(COALESCE(c.open, '{}'))=0, due=NULL, notice=NULL
+            UPDATE chat_completions c SET answered=cardinality(COALESCE(c.open, '{}'))=0, due=NULL, notice=NULL, failed=NULL
             FROM ready r WHERE c.session_id=r.session_id AND c.platform=r.platform
             RETURNING c.session_id,c.owner,c.platform,r.notice,r.failed
             """, ct);
@@ -262,7 +264,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
         await using var cmd = _db.CreateCommand(sql);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
-            ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetBoolean(4)) : null;
+            ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), !reader.IsDBNull(4) && reader.GetBoolean(4)) : null;
     }
 
     public static string Line(string? text)

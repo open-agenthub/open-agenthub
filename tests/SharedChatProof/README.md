@@ -11,13 +11,24 @@ that refuses every other address. All names and tokens are made up.
 4. One slow conversation: the agent's hook and the other person do not wait. A long answer stays in one thread.
 5. What ends a copy: another sender, a removed share, sharing again, an address no longer confirmed, the off button.
 
+`proof.mjs` expects release 1.48.0 as the released hub: later ones already send Slack copies.
+
+`choices.mjs` does the same for people who come in through a group, a project or a parent session. `rig.mjs` is the part
+that both use. Its released hub is the last commit before this feature.
+
+1. The new hub starts beside the one before. Nobody gets anything new, and no question is sent twice.
+2. The switches, and why each person gets a message. What a project sends: questions and failures, no results.
+3. Two new hubs: ten times three answers at the same moment.
+4. Access ends and comes back; the identity provider does not answer for too long.
+5. Twenty sessions fail at once while the chats take one message a second. The person's own messages still come first.
+
 ```bash
 tests/EnterpriseGroupsProof/build-test-backend.sh /tmp/hub   # the branch, with a throwaway licence key
 # The released hub: a worktree of its tag, with PublicKeyPem in EnterpriseLicense.cs copied from /tmp/hub/wt, built.
 PROOF_DB="Host=127.0.0.1;Port=5432;Username=postgres;Database=<empty database>" \
 PSQL="psql -h 127.0.0.1 -U postgres -d <the same database>" \
 WS_MODULE=$PWD/agent-runtime/session-agent/node_modules/ws \
-  node tests/SharedChatProof/proof.mjs <hub dll> <released hub dll> /tmp/hub/licence-key.pem
+  node tests/SharedChatProof/proof.mjs <hub dll> <released hub dll> /tmp/hub/licence-key.pem   # or choices.mjs
 ```
 
 Not covered: Slack itself, and a reply to a question of the terminal, which needs a pod (`SharedSlackTests`).

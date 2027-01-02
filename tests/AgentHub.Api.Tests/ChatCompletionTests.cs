@@ -87,6 +87,12 @@ public class ChatCompletionTests
         var claims = new List<(string, string, bool)>();
         while (await store.ClaimAsync(default) is { } item) claims.Add((item.Id, item.Platform, item.Failed));
         Assert.Equal([("s1", "slack", true), ("s1", "telegram", false), ("s2", "slack", true), ("s2", "telegram", false)], claims.Order());
+
+        // A hub of the version before knows no mark: what it writes into the same row later is a result.
+        await using var source = Npgsql.NpgsqlDataSource.Create(db.Configuration["ConnectionStrings:Postgres"]!);
+        await using var before = source.CreateCommand("UPDATE chat_completions SET notice='done', due=now() WHERE session_id='s1' AND platform='slack'");
+        Assert.Equal(1, await before.ExecuteNonQueryAsync());
+        Assert.Equal(("s1", "alice", "slack", "done", false), await store.ClaimAsync(default));
     }
 
     // #1105: what the agent says after the answer its turn already reported.
