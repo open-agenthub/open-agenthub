@@ -31,4 +31,8 @@ WS_MODULE=$PWD/agent-runtime/session-agent/node_modules/ws \
   node tests/SharedChatProof/proof.mjs <hub dll> <released hub dll> /tmp/hub/licence-key.pem   # or choices.mjs
 ```
 
+`page.mjs` uses the switches of the start page by keyboard, in Chromium at 1440 and 390 px, light and dark, against a
+real hub, and compares with the database. It takes the same arguments (the released hub is not used) and also
+`PLAYWRIGHT=<folder of node_modules>`, `CHROMIUM=<program>`, `FRONTEND=$PWD/frontend` and, for pictures, `OUT=<folder>`.
+
 Not covered: Slack itself, and a reply to a question of the terminal, which needs a pod (`SharedSlackTests`).

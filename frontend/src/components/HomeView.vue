@@ -68,19 +68,31 @@ async function saveMessages(id, save) {
     savingMessages.value = null
   }
 }
-const toggleMessages = s => saveMessages(s.id, () => api.setSessionMessages(s.id, !s.sendMessages))
+const toggleMessages = s => saveMessages(s.id, () => api.setSessionMessages(s.id, !s.sendMessages)).then(saveChosen)
 const toggleProject = p => saveMessages(`project ${p.id}`, async () => {
   await api.setProjectMessages(p.id, !p.enabled)
   await loadProjects()
-})
-// In a switched-on project there is a third choice: what the project sends.
-async function chooseMessages(s, event) {
-  const field = event.target
-  const level = field.value
-  await saveMessages(s.id, () => level === 'questions' ? api.resetSessionMessages(s.id) : api.setSessionMessages(s.id, level === 'all'))
-  // Not saved, or another one was being saved: show again what counts.
-  if (messageError.value || s.messages !== level) await nextTick(() => { field.value = s.messages })
+}).then(saveChosen)
+// In a switched-on project there is a third choice: what the project sends. With the arrow keys a person passes through
+// the choices faster than one is saved. The last one counts, so it stays here until it is saved and the list has it.
+const chosen = ref({})
+function chooseMessages(s, level) {
+  chosen.value[s.id] = { level, saved: false }
+  return saveChosen()
 }
+async function saveChosen() {
+  while (!savingMessages.value) {
+    const [id, choice] = Object.entries(chosen.value).find(([, c]) => !c.saved) ?? []
+    if (!id) return
+    await saveMessages(id, () => choice.level === 'questions' ? api.resetSessionMessages(id) : api.setSessionMessages(id, choice.level === 'all'))
+    choice.saved = true
+    // Not saved: show again what counts.
+    if (messageError.value && chosen.value[id] === choice) delete chosen.value[id]
+  }
+}
+watch(() => sections.value.shared, () => {
+  for (const [id, choice] of Object.entries(chosen.value)) if (choice.saved) delete chosen.value[id]
+})
 
 function sharedLine(s) {
   return [statusWithAgent(s), s.accessRole, `shared by ${s.sharedBy}`, s.sharedViaProject ? `via project ${s.sharedViaProject}` : s.sharedViaGroup && `via group ${groupLabel(s.sharedViaGroup)}`].filter(Boolean).join(' · ')
@@ -186,7 +198,7 @@ function removeOld() {
               <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :title="sharedLine(s)">{{ sharedLine(s) }}</span></span>
             </button>
             <label v-if="s.projectMessages" class="level">Messages
-              <select :value="s.messages" :aria-label="`Messages for ${s.title}`" @change="chooseMessages(s, $event)">
+              <select :value="chosen[s.id]?.level ?? s.messages" :aria-label="`Messages for ${s.title}`" @change="chooseMessages(s, $event.target.value)">
                 <option value="questions">Questions and failures</option>
                 <option value="all">Everything</option>
                 <option value="none">Nothing</option>
@@ -249,6 +261,7 @@ h3 { margin: 0 0 8px; font-size: 22px; }
 .shared .soft, .level { margin-block: 4px; }
 .level { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 15px; }
 .level select { min-height: 40px; max-width: 100%; }
+.level select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .line.pick:hover .name { text-decoration: underline; }
 .text { flex: 1; min-width: 0; }
 .name, .sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -9,9 +9,9 @@ const { chromium } = createRequire(path.join(PLAYWRIGHT, 'x.js'))('playwright-co
 let hub = await start(dll, 8080)
 await call(hub, 'admin', 'POST', '/api/admin/license', { token: licence }); await hub.stop(); hub = await start(dll, 8080)
 for (const name of ['alice', 'carol']) { await call(hub, name, 'GET', '/api/projects'); people[at(name)] = { id: 'U' + name.toUpperCase(), team_id: 'T1', profile: { email: at(name) } } }
-const session = (id, title, project) => `INSERT INTO sessions (id, owner, title, mode, claude_session_id, agent_session_id, callback_token, project_id) VALUES ('${id}','alice','${title}','Interactive','c-${id}','c-${id}','${callbackOf(id)}',${project ? `'${project}'` : 'NULL'});`
+const session = (id, title, project, owner = 'alice') => `INSERT INTO sessions (id, owner, title, mode, claude_session_id, agent_session_id, callback_token, project_id) VALUES ('${id}','${owner}','${title}','Interactive','c-${id}','c-${id}','${callbackOf(id)}',${project ? `'${project}'` : 'NULL'});`
 sql(`INSERT INTO projects (id, owner, name) VALUES ('shop','alice','Shop for the summer campaign of the Nuremberg branch'); UPDATE app_users SET telegram_chat_id='22' WHERE owner='carol';
-${session('s1', 'Fix the basket of the shop', 'shop')} ${session('s2', 'Rotate the key of the shop and tell the team when it is done', 'shop')} ${session('s3', 'Write the release notes')}`)
+${session('s1', 'Fix the basket of the shop', 'shop')} ${session('s2', 'Rotate the key of the shop and tell the team when it is done', 'shop')} ${session('s3', 'Write the release notes')} ${session('own', 'Plan the week', null, 'carol')}`) // Without a session of their own the page opens the first steps.
 await call(hub, 'alice', 'PUT', '/api/ee/projects/shop/shares', { subjectType: 'user', subject: 'carol', role: 'Collaborator' })
 await call(hub, 'alice', 'POST', '/api/ee/sessions/s3/shares/users', { recipient: 'carol', role: 'Collaborator' })
 const project = () => sql("SELECT enabled FROM project_message_choices WHERE recipient_owner='carol'")
@@ -44,15 +44,16 @@ for (const [width, height] of [[1440, 900], [390, 844]]) for (const theme of ['l
   const select = part.getByLabel('Messages for Fix the basket of the shop')
   same(`${name}: a session follows the project`, await select.inputValue(), 'questions')
   same(`${name}: the select has a visible focus`, await tabTo(select), true)
-  for (const [key, value, want] of [['e', 'all', 't'], ['n', 'none', 'f'], ['q', 'questions', '']]) {
-    await page.keyboard.press(key); await until(`${value} saved`, () => choice('s1') === want)
-    await until(`${value} shown`, async () => await select.inputValue() === value)
+  // Two quick presses pass "Everything" on the way to "Nothing". The last one counts.
+  for (const [keys, value, want] of [[['ArrowDown'], 'all', 't'], [['ArrowUp'], 'questions', ''], [['ArrowDown', 'ArrowDown'], 'none', 'f'], [['ArrowUp', 'ArrowUp'], 'questions', '']]) {
+    for (const key of keys) await page.keyboard.press(key)
+    await until(`${value} saved`, () => choice('s1') === want); await page.waitForTimeout(700)
+    same(`${name}: ${keys.join(' ')}`, [await select.inputValue(), choice('s1')], [value, want])
   }
-  same(`${name}: Everything, Nothing and back, by keyboard`, [await select.inputValue(), choice('s1')], ['questions', ''])
-  await page.keyboard.press('e'); await until('saved', () => choice('s1') === 't'); await page.waitForTimeout(600); await picture('on')
+  await page.keyboard.press('ArrowDown'); await until('saved', () => choice('s1') === 't'); await page.waitForTimeout(700); await picture('on')
   // The hub does not answer: the page shows what counts and says why.
   await page.route('**/api/ee/sessions/*/messages', route => route.abort())
-  await page.keyboard.press('n'); await part.getByRole('alert').waitFor()
+  await page.keyboard.press('ArrowDown'); await part.getByRole('alert').waitFor()
   same(`${name}: not saved: the old value, and a reason`, [await select.inputValue(), choice('s1'), (await part.getByRole('alert').innerText()).length > 5], ['all', 't', true])
   await picture('failed'); await page.unroute('**/api/ee/sessions/*/messages')
   const small = await part.locator('button, select').evaluateAll((all, min) => all.map(e => [e.textContent.trim().slice(0, 30), e.getBoundingClientRect()]).filter(([, r]) => r.width < min || r.height < min).map(([t]) => t), phone ? 44 : 24)

@@ -486,7 +486,8 @@ A choice against messages is never deleted. It can do no harm and is still what 
 where the project is switched. Rejected: a second button for the project. One wrong press would silence all its sessions.
 
 **Beside a hub of the version before.** That hub knows direct shares only and sends only to them, once. The switch of a
-direct share is therefore still written to `session_shares.send_messages` as well. An update switches nothing on.
+direct share is therefore still written to `session_shares.send_messages` as well, and off there is off here. An update
+switches nothing on. Somebody who switched a session off at the new hub and on again at the old one stays off.
 
 `tests/SharedChatProof/choices.mjs` shows all of this with two hubs, and with the version before beside them.
 

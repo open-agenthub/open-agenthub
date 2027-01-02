@@ -196,3 +196,24 @@ it('lets a session of a switched-on project send everything, nothing or what the
   expect(view.get('[role=alert]').text()).toBe('Please retry')
   expect(field.element.value).toBe('questions')
 })
+
+it('saves the last of several quick choices', async () => {
+  api.setSessionMessages.mockClear()
+  const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true, messages: 'questions', projectMessages: true }] } })
+  await flushPromises()
+  const field = view.get('select')
+  let finish
+  api.setSessionMessages.mockReturnValueOnce(new Promise(ok => { finish = ok }))
+  await field.setValue('all')
+  await field.setValue('none')
+  expect(api.setSessionMessages).toHaveBeenCalledTimes(1)
+  // The list may come between the two.
+  await view.setProps({ sessions: [{ ...parent, sendMessages: true, messages: 'all', projectMessages: true }] })
+  expect(field.element.value).toBe('none')
+  finish()
+  await flushPromises()
+  expect(api.setSessionMessages).toHaveBeenLastCalledWith('p', false)
+  expect(field.element.value).toBe('none')
+  await view.setProps({ sessions: [{ ...parent, sendMessages: false, messages: 'none', projectMessages: true }] })
+  expect(field.element.value).toBe('none')
+})
