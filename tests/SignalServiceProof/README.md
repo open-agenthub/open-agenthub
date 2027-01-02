@@ -5,6 +5,11 @@ Shows that an owner gets the agent's questions in Signal and can answer a permis
 `signal-cli` behind it is a stand-in on its JSON-RPC socket, because sending needs a registered phone number. All
 numbers are made up.
 
+With a licence key it also shows the copies for Collaborators
+([docs/session-sharing.md](../../docs/session-sharing.md)): who gets one, that the first answer counts, that a
+Collaborator cannot decide about a command, `!off`, and a removed share. The same for people who come in through
+a group, a project or a parent session and switched messages on.
+
 The tests of the backend answer for the service themselves. They answered with a number where the service sends a
 string, so they passed while nothing worked. This proof takes the answer from the program that we ship.
 
@@ -15,5 +20,8 @@ PROOF_DB="Host=127.0.0.1;Port=5432;Username=postgres;Database=<empty database>" 
 PSQL="psql -h 127.0.0.1 -U postgres -d <the same database>" \
   node tests/SignalServiceProof/proof.mjs /tmp/hub/AgentHub.Api.dll ./signal-cli-rest-api
 ```
+
+With the copies: build the hub with `tests/EnterpriseGroupsProof/build-test-backend.sh /tmp/hub` and add
+`/tmp/hub/licence-key.pem` as third argument.
 
 Not covered: Signal itself, and the delivery of an answer into a terminal, which needs a pod.

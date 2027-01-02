@@ -254,7 +254,7 @@ public sealed class InternalController : AgentResponseController
             if (unattended)
             {
                 foreach (var (platform, text) in await FinalNoticesAsync(rec, body, ct))
-                    await _completions!.QueueAsync(rec, platform, text, ct);
+                    await _completions!.QueueAsync(rec, platform, text, ct, new(Failed: body.Status == "Failed"));
             }
             await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
                 body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: unattended);
@@ -362,7 +362,7 @@ public sealed class InternalController : AgentResponseController
         if (completion)
             await CompleteAsync(rec, body.Failed ? "stopped with an error" : body.Message.TrimEnd() is [.., '?' or '？'] ? "waiting for you" : "done",
                 body.Message, null, ct, new(body.Turn is { Length: > 0 and <= 64 } turn ? turn : null, body.Continued,
-                    ChatPromptKey.Clean(body.Waiting), ChatPromptKey.Clean(body.Started)));
+                    ChatPromptKey.Clean(body.Waiting), ChatPromptKey.Clean(body.Started), body.Failed));
         // Claude Stop is an early signal for chat input only. Its later idle notification
         // still reaches the other integrations and opens threads for ordinary web turns.
         if (stop) return NoContent();
@@ -1685,8 +1685,8 @@ public sealed class InternalController : AgentResponseController
             : new Dictionary<string, string>();
         var messages = taken.Select(m => new AgentMessageInfo(
             m.Id, m.FromSessionId,
-            m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
-            m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
+            TypedText.Name(m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId))),
+            TypedText.Body(m.Body), m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
         return Ok(new { messages });
     }
 

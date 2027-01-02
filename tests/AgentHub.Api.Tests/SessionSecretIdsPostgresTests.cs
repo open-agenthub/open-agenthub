@@ -40,6 +40,8 @@ public class SessionSecretIdsPostgresTests
         var renamed = await database.Projects.UpdateAsync("alice", created.Id, new UpdateProjectRequest("Ops 2", null, null));
         Assert.Equal(["a", "b"], renamed!.SecretIds);
         Assert.Equal("#112233", renamed.Color);
+        var plain = await database.Projects.UpdateAsync("alice", created.Id, new UpdateProjectRequest(null, "", null));
+        Assert.Null(plain!.Color);
 
         var narrowed = await database.Projects.UpdateAsync("alice", created.Id, new UpdateProjectRequest(null, null, null, ["b"]));
         Assert.Equal(["b"], narrowed!.SecretIds);

@@ -1,6 +1,8 @@
 <script setup>
+import { useFileDeletions } from '../../lib/file-deletions.js'
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { getSessionFileContent, getSharedSessionFileContent } from '../../api.js'
+const history = useFileDeletions()
 
 const props = defineProps({ sessionId: String, sharedToken: String, file: { type: Object, required: true } })
 const url = ref('')
@@ -12,10 +14,11 @@ function release() {
   if (url.value) URL.revokeObjectURL(url.value)
   url.value = ''
 }
-watch(() => [props.sessionId, props.sharedToken, props.file.id].join('|'), async () => {
+watch(() => [props.sessionId, props.sharedToken, props.file.id, history?.deleted.value.has(props.file.id)].join('|'), async () => {
   const current = ++generation
   release()
   error.value = ''
+  if (history?.deleted.value.has(props.file.id)) { error.value = 'This file was deleted'; return }
   try {
     // Reuse Files' authorized fetch: an img URL alone cannot carry a signed-in user's token.
     const blob = props.sharedToken

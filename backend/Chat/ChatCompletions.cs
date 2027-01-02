@@ -11,6 +11,9 @@ public interface ICompletionObserver : INotifier
     string Platform { get; }
     Task CompleteAsync(SessionRecord session, string message, CancellationToken ct);
 
+    /// <param name="failed">The run or the turn ended with an error. Some people get only that, and no results.</param>
+    Task CompleteAsync(SessionRecord session, string message, bool failed, CancellationToken ct) => CompleteAsync(session, message, ct);
+
     /// <summary>A report that is delivered after it was accepted, with the prompts from chat that were open then
     /// (<see cref="ChatCompletions.PromptsAsync"/>).</summary>
     Task NotifyAsync(SessionRecord session, string eventType, string message, IReadOnlyDictionary<string, Guid> prompts,
@@ -40,7 +43,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text,
                 PRIMARY KEY(session_id, platform)
             );
-            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[], ADD COLUMN IF NOT EXISTS open text[];
+            ALTER TABLE chat_completions ADD COLUMN IF NOT EXISTS prompt uuid, ADD COLUMN IF NOT EXISTS turn text, ADD COLUMN IF NOT EXISTS reported text[], ADD COLUMN IF NOT EXISTS open text[], ADD COLUMN IF NOT EXISTS failed boolean;
             CREATE TABLE IF NOT EXISTS chat_earlier_results (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
                 session_id text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -49,6 +52,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
                 notice text NOT NULL,
                 due timestamptz NOT NULL
             );
+            ALTER TABLE chat_earlier_results ADD COLUMN IF NOT EXISTS failed boolean;
             CREATE INDEX IF NOT EXISTS chat_completions_due ON chat_completions(due) WHERE due IS NOT NULL;
             """, ct);
     }
@@ -127,10 +131,10 @@ public sealed class ChatCompletions(IConfiguration cfg)
         await using var cmd = new NpgsqlCommand("""
             WITH gone AS (
                 DELETE FROM chat_completions WHERE session_id=$1 AND ($2 OR (answered OR due IS NOT NULL) AND cardinality(COALESCE(open, '{}'))=0)
-                RETURNING session_id, platform, owner, notice, due
+                RETURNING session_id, platform, owner, notice, due, failed
             )
-            INSERT INTO chat_earlier_results (session_id, platform, owner, notice, due)
-            SELECT session_id, platform, owner, notice, due FROM gone WHERE $2 AND due IS NOT NULL AND notice IS NOT NULL
+            INSERT INTO chat_earlier_results (session_id, platform, owner, notice, due, failed)
+            SELECT session_id, platform, owner, notice, due, failed FROM gone WHERE $2 AND due IS NOT NULL AND notice IS NOT NULL
             """, conn, tx);
         cmd.Parameters.AddWithValue(id);
         cmd.Parameters.AddWithValue(newRun);
@@ -179,7 +183,7 @@ public sealed class ChatCompletions(IConfiguration cfg)
     }
 
     /// <summary>Which turn a notice reports, and whether it comes on top of what that turn already reported (#1105).</summary>
-    public readonly record struct Report(string? Turn, bool Added, string[]? Waiting = null, string[]? Started = null);
+    public readonly record struct Report(string? Turn = null, bool Added = false, string[]? Waiting = null, string[]? Started = null, bool Failed = false);
 
     /// <param name="report">While a notice waits, every notice that names its turn joins it, so that neither the end of one
     /// turn nor the answer of the next is lost; the row then names the later turn. After it was sent, only an addition of
@@ -212,12 +216,13 @@ public sealed class ChatCompletions(IConfiguration cfg)
     internal static async Task QueueAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, SessionRecord session, string platform, string notice, CancellationToken ct, Report report = default)
     {
         await using var cmd = new NpgsqlCommand($$"""
-            INSERT INTO chat_completions AS c (session_id,platform,owner,notice,due,turn,reported)
-            SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5(COALESCE($6,'') || ' ' || $4)]
+            INSERT INTO chat_completions AS c (session_id,platform,owner,notice,due,turn,reported,failed)
+            SELECT $1,$2,$3,$4,now()+interval '3 seconds',$6,ARRAY[md5(COALESCE($6,'') || ' ' || $4)],$10
             WHERE $5 OR EXISTS(SELECT FROM chat_completions WHERE session_id=$1 AND platform=$2 AND owner=$3)
             ON CONFLICT(session_id,platform) DO UPDATE SET due=excluded.due, answered=false, open={{StillOpen}}, turn=COALESCE(excluded.turn, CASE WHEN $7 THEN c.turn END),
                 notice=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.notice || E'\n\n', '') ELSE '' END || $4,
-                reported=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported
+                reported=CASE WHEN $7 OR c.turn IS NOT NULL AND $6 IS NOT NULL THEN COALESCE(c.reported, '{}') ELSE '{}' END || excluded.reported,
+                failed=excluded.failed OR c.failed AND c.notice IS NOT NULL AND ($7 OR c.turn IS NOT NULL AND $6 IS NOT NULL)
             WHERE c.owner=$3 AND (NOT c.answered OR $7 AND COALESCE(c.turn=$6, false))
                 AND NOT (($7 OR $6 IS NOT NULL) AND excluded.reported[1]=ANY(COALESCE(c.reported, '{}')))
                 AND (cardinality(COALESCE(c.open, '{}'))=0 OR cardinality({{StillOpen}})<cardinality(c.open))
@@ -231,32 +236,35 @@ public sealed class ChatCompletions(IConfiguration cfg)
         cmd.Parameters.AddWithValue(report.Added);
         cmd.Parameters.AddWithValue(report.Waiting ?? []);
         cmd.Parameters.AddWithValue(report.Started ?? []);
+        cmd.Parameters.AddWithValue(report.Failed);
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
-    public async Task<(string Id, string Owner, string Platform, string Text)?> ClaimAsync(CancellationToken ct)
+    // A hub of the version before writes no mark and leaves one that is there. Without a mark it is a result; the mark goes
+    // with its notice, or that hub's next result would pass as a failure.
+    public async Task<(string Id, string Owner, string Platform, string Text, bool Failed)?> ClaimAsync(CancellationToken ct)
         // The earlier run is taken first. That is no promise for the order of arrival: another hub can pass a slow send.
         => await TakeAsync("""
             DELETE FROM chat_earlier_results WHERE id = (
                 SELECT id FROM chat_earlier_results WHERE due <= now() ORDER BY due, id LIMIT 1 FOR UPDATE SKIP LOCKED)
-            RETURNING session_id,owner,platform,notice
+            RETURNING session_id,owner,platform,notice,failed
             """, ct)
         ?? await TakeAsync("""
             WITH ready AS (
-                SELECT session_id,platform,notice FROM chat_completions
+                SELECT session_id,platform,notice,failed FROM chat_completions
                 WHERE due <= now() ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED
             )
-            UPDATE chat_completions c SET answered=cardinality(COALESCE(c.open, '{}'))=0, due=NULL, notice=NULL
+            UPDATE chat_completions c SET answered=cardinality(COALESCE(c.open, '{}'))=0, due=NULL, notice=NULL, failed=NULL
             FROM ready r WHERE c.session_id=r.session_id AND c.platform=r.platform
-            RETURNING c.session_id,c.owner,c.platform,r.notice
+            RETURNING c.session_id,c.owner,c.platform,r.notice,r.failed
             """, ct);
 
-    private async Task<(string Id, string Owner, string Platform, string Text)?> TakeAsync(string sql, CancellationToken ct)
+    private async Task<(string Id, string Owner, string Platform, string Text, bool Failed)?> TakeAsync(string sql, CancellationToken ct)
     {
         await using var cmd = _db.CreateCommand(sql);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct)
-            ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)) : null;
+            ? (reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), !reader.IsDBNull(4) && reader.GetBoolean(4)) : null;
     }
 
     public static string Line(string? text)
@@ -282,7 +290,7 @@ public sealed class ChatCompletionWorker(ChatCompletions store, ISessionStore se
                 {
                     if (observers.TryGetValue(item.Platform, out var observer)
                         && await sessions.GetByIdAsync(item.Id, stoppingToken) is { } session && session.Owner == item.Owner)
-                        await observer.CompleteAsync(session, item.Text, stoppingToken);
+                        await observer.CompleteAsync(session, item.Text, item.Failed, stoppingToken);
                     continue;
                 }
             }

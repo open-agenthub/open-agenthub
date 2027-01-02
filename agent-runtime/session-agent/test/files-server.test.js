@@ -16,7 +16,7 @@ test('files tools expose exact strict schemas and safe metadata results', async 
   const { handlers, schemas } = createFilesToolHandlers({ client });
 
   assert.deepEqual(Object.keys(handlers).sort(), [
-    'dismiss_presentation', 'fetch_project_file', 'list_display_capabilities', 'list_files',
+    'delete_files', 'dismiss_presentation', 'fetch_project_file', 'list_display_capabilities', 'list_files',
     'list_project_files', 'present_file', 'read_file', 'upload_file'
   ]);
   // The session's own two tools take what they always took. A project parameter on either would
@@ -466,4 +466,20 @@ test('present_file by path keeps the source extension and reports why the backen
   assert.match(described.hint, /extension/);
   assert.match(describeError(Object.assign(new Error('files_backend_http_503'), { status: 503 })).hint, /try again/i);
   assert.deepEqual(describeError(new Error('ENOENT /secret/path')), { error: 'files_operation_failed' });
+});
+
+test('deletion needs explicit session file ids and reports each result', async () => {
+  const { createFilesToolHandlers } = await import('../../files/server.mjs');
+  const ids = ['a'.repeat(32), 'b'.repeat(32)];
+  const results = [{ id: ids[0], deleted: true, name: 'notes.txt' }, { id: ids[1], deleted: false, reason: 'Being shown' }];
+  const { handlers, schemas } = createFilesToolHandlers({ client: {
+    deleteFiles: async fileIds => { assert.deepEqual(fileIds, ids); return { results }; }
+  } });
+  for (const input of [{}, { all: true }, { fileIds: [] }, { fileIds: ['*'] },
+    { fileIds: ids, sessionId: 'other' }, { fileIds: Array(51).fill(ids[0]) }])
+    assert.equal(schemas.delete_files.safeParse(input).success, false);
+  assert.ok(schemas.delete_files.safeParse({ fileIds: Array(50).fill(ids[0]) }).success);
+  const answer = await handlers.delete_files({ fileIds: ids });
+  assert.deepEqual(answer.structuredContent.results, results);
+  assert.match(answer.structuredContent.notice, /immediately and permanently/);
 });

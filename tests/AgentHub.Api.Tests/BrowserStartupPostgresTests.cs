@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using AgentHub.Api.Browser;
+using AgentHub.Api.Persistence;
 using Microsoft.Extensions.Configuration;
 using Npgsql;
 using Xunit;
@@ -61,8 +62,8 @@ public sealed partial class KubernetesBrowserServiceTests
         try
         {
             await UntilAsync(() => cluster.Creating == starts.Length);
-            await using var pool1 = await AgentHub.Api.Persistence.PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
-            await using var pool2 = await AgentHub.Api.Persistence.PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
+            await using var pool1 = await PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
+            await using var pool2 = await PostgresDataSources.Locks(db.Configuration).OpenConnectionAsync();
             await using var count = new NpgsqlCommand("""
                 SELECT count(DISTINCT pid) FROM pg_locks JOIN pg_stat_activity USING (pid)
                 WHERE application_name = @app AND locktype='advisory' AND granted
@@ -382,6 +383,11 @@ public sealed partial class KubernetesBrowserServiceTests
         }
         public async ValueTask DisposeAsync()
         {
+            // The pool limits are part of the proof. Only this schema's connections can go.
+            PostgresDataSources.Shared(config).Clear();
+            PostgresDataSources.Locks(config).Clear();
+            await using var direct = new NpgsqlConnection(config["ConnectionStrings:Postgres"]);
+            NpgsqlConnection.ClearPool(direct);
             await using var connection = new NpgsqlConnection(admin);
             await connection.OpenAsync();
             await using var command = new NpgsqlCommand($"DROP SCHEMA {schema} CASCADE", connection);
