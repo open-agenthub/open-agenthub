@@ -416,6 +416,11 @@ to still be open. An idle prompt cannot take a reply to an old question.
 If the pod explicitly refuses the first write, the same question can reopen.
 A refusal after the first write leaves delivery uncertain.
 
+A reply to another message of the chat is not an answer. It goes the way of an ordinary message, so an idle prompt takes
+it as a new task (#1037). If the id of a question's message could not be stored, a reply to it looks the same and can
+become a new task, too. *Rejected: refusing every reply that is not known.* That loses an ordinary message whenever the
+reports that close a question are lost.
+
 Claim before writing, acknowledge after submission. A failure before any input
 can reopen the same question. Once a write might have happened, keep it closed.
 Retrying an uncertain submission could type twice. The web app and terminal
