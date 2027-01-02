@@ -488,7 +488,8 @@ public sealed partial class PostgresSessionFileRegistry : ISessionFileRegistry
         await using var command = _db.CreateCommand($"""
             UPDATE session_files
             SET state = 'Expired'
-            WHERE state IN ('Reserved', 'Uploading') AND created_at < @cutoff
+            WHERE (state IN ('Reserved', 'Uploading') AND created_at < @cutoff)
+               OR (state = 'Failed' AND created_at < now() - interval '24 hours')
             RETURNING {FileColumns}
             """);
         command.Parameters.AddWithValue("cutoff", EnsureUtc(cutoff));

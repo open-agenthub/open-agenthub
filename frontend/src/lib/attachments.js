@@ -42,10 +42,10 @@ const COPY = Object.freeze({
   too_many_files: 'You can attach up to 5 files.',
   duplicate_file: 'This file is already attached.',
   upload_unavailable: 'File upload is not available for this session.',
-  session_file_count_exceeded: 'This session has reached its file limit.',
-  session_file_bytes_exceeded: 'This session has reached its storage limit.',
-  session_file_limit: 'This session has reached its file limit.',
-  session_storage_limit: 'This session has reached its storage limit.',
+  session_file_count_exceeded: 'This session has reached its file limit. Delete unneeded files in Files or ask the agent to remove its own old uploads.',
+  session_file_bytes_exceeded: 'This session has reached its storage limit. Delete unneeded files in Files or ask the agent to remove its own old uploads.',
+  session_file_limit: 'This session has reached its file limit. Delete unneeded files in Files or ask the agent to remove its own old uploads.',
+  session_storage_limit: 'This session has reached its storage limit. Delete unneeded files in Files or ask the agent to remove its own old uploads.',
   upload_failed: 'Upload failed. Try again.'
 })
 
