@@ -30,8 +30,8 @@ public class SharedChatTests
         Assert.True(await store.CurrentAsync(target, ct));
         Assert.False(await Store(db, false).CurrentAsync(target, ct));
         Assert.False(await store.SetAsync("reader", "s", true, ct));
-        Assert.True(Assert.Single(await db.Shares.ListSharedWithAsync("writer")).SendMessages);
-        Assert.Null(Assert.Single(await db.Shares.ListSharedWithAsync("reader")).SendMessages);
+        Assert.Equal(SharedMessages.All, Assert.Single(await db.Shares.ListSharedWithAsync("writer")).Messages);
+        Assert.Equal(SharedMessages.None, Assert.Single(await db.Shares.ListSharedWithAsync("reader")).Messages);
         await store.RecordAsync(target, "123", "decision", ct);
         Assert.True((await Target()).Introduced);
         Assert.Equal("writer", Assert.Single(await store.ReceiptsAsync("decision", null, null, ct)).Target.Recipient);

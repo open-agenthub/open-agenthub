@@ -17,13 +17,12 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 // a session trusting that its files stay.
 describe('what deleting a session says', () => {
   it('names the conversation and files in the confirmation, and deletes nothing when declined', async () => {
-    const confirm = vi.fn().mockReturnValue(false)
-    vi.stubGlobal('confirm', confirm)
     const wrapper = mount(App, { global: { stubs: { ProjectSidebar: { emits: ['remove'], template: '<button data-remove @click="$emit(\'remove\', \'s1\')">x</button>' }, HomeView: true, SettingsView: true } } })
     await flushPromises()
     await wrapper.get('[data-remove]').trigger('click')
-    expect(confirm.mock.calls[0][0]).toContain('conversation and files are deleted')
-    expect(confirm.mock.calls[0][0]).not.toMatch(/kept/)
+    expect(wrapper.get('dialog').text()).toContain('conversation and files are deleted')
+    expect(wrapper.get('dialog').text()).not.toMatch(/kept/)
+    await wrapper.get('dialog button[type=button]').trigger('click')
     expect(mocks.api.deleteSession).not.toHaveBeenCalled()
     wrapper.unmount()
   })

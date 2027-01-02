@@ -32,6 +32,7 @@
   --badge:     #4A2F2B;
   --accent:    #8EA1FF;   /* action */
   --accent-2:  #AEBBFF;   /* accent hover */
+  --on-project-marker: #FFFFFF;
   --on-accent: #0E1030;
   --running:   #5FD68B;   /* a green dot, told apart from the other marks by its shape and its label */
   --ok:        #7FE0B8;
@@ -141,6 +142,7 @@
   --badge:     #FFEBDC;
   --accent:    #2746E6;
   --accent-2:  #1B35BE;
+  --on-project-marker: #FFFFFF;
   --on-accent: #FFFFFF;
   --running:   #1B7140;
   --ok:        #1B7140;

@@ -115,4 +115,28 @@ public class TelegramClientTests
         Assert.Equal("42", id);
         Assert.Equal(2, handler.RequestCount);
     }
+
+    [Fact]
+    public async Task AnotherMessageInThePauseDoesNotCostTheMessage()
+    {
+        const string refused = """{"ok":false,"error_code":429,"parameters":{"retry_after":0}}""";
+        var handler = new StubHandler().Enqueue(refused, HttpStatusCode.TooManyRequests).Enqueue(refused, HttpStatusCode.TooManyRequests)
+            .Enqueue("""{"ok":true,"result":{"message_id":42}}""");
+
+        Assert.Equal("42", await Client(handler).SendMessageAsync("5", "hi", null, null, CancellationToken.None));
+        Assert.Equal(3, handler.RequestCount);
+    }
+
+    [Theory]
+    [InlineData(1, 0, 0, false, 1)]
+    [InlineData(90, 0, 0, false, 30)]
+    [InlineData(1, 2, 2, false, 1)]
+    [InlineData(1, 3, 3, false, null)]
+    [InlineData(20, 1, 20, false, null)]
+    [InlineData(90, 1, 30, false, null)]
+    [InlineData(1, 0, 0, true, 3)]
+    [InlineData(1, 30, 90, true, 3)]
+    [InlineData(90, 0, 0, true, 92)]
+    public void OwnMessagesComeFirstAndCopiesDoNotGiveUp(int asked, int attempt, int waited, bool copy, int? pause) =>
+        Assert.Equal(pause is { } s ? TimeSpan.FromSeconds(s) : null, TelegramClient.Pause(TimeSpan.FromSeconds(asked), attempt, TimeSpan.FromSeconds(waited), copy));
 }

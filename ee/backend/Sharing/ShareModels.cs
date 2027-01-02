@@ -422,7 +422,12 @@ public sealed record SharedSessionInfo
     public string? SharedViaProject { get; init; }
     /// <summary>The group key whose session share opens this session (#630); null otherwise.</summary>
     public string? SharedViaGroup { get; init; }
+    /// <summary>Whether this person gets messages about the session in their chats. Null when they may not write to it.</summary>
     public bool? SendMessages { get; init; }
+    /// <summary>Which ones (<see cref="SharedMessages"/>). Null when they may not write to it.</summary>
+    public string? Messages { get; init; }
+    /// <summary>They switched on the session's project, so the session follows that until they choose for it alone.</summary>
+    public bool ProjectMessages { get; init; }
     public bool CanWrite { get; init; }
     public bool CanManage { get; init; }
     public bool CanShell { get; init; }
@@ -436,6 +441,17 @@ public sealed record SharedSessionInfo
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTime? ExpiresAt { get; init; }
 }
+
+public static class SharedMessages
+{
+    public const string All = "all";
+    /// <summary>From a switched-on project: questions, decisions and failures.</summary>
+    public const string Questions = "questions";
+    public const string None = "none";
+}
+
+/// <summary>A project this person may write to, and whether they get messages from all its sessions.</summary>
+public sealed record SharedProjectMessages(string Id, string Name, string Owner, bool Enabled);
 
 public static class SharedSessionSanitizer
 {

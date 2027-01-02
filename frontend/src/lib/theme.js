@@ -82,3 +82,9 @@ export function terminalTheme(theme = activeTheme.value) {
 }
 
 export const TERMINAL_MIN_CONTRAST = 4.5
+
+// A saved project marker keeps the chosen colour across themes.
+export const projectColors = [
+  ['Blue', '#2563eb'], ['Green', '#15803d'], ['Purple', '#9333ea'],
+  ['Orange', '#c2410c'], ['Red', '#dc2626'], ['Gray', '#64748b']
+]

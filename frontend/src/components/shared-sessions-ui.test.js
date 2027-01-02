@@ -10,7 +10,7 @@ import { needsYou } from '../lib/status.js'
 import { detectAlerts } from '../lib/desktop-notify.js'
 
 enableAutoUnmount(afterEach)
-vi.mock('../api.js', () => ({ api: { sharedChats: vi.fn(), setSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
+vi.mock('../api.js', () => ({ api: { sharedChats: vi.fn(async () => []), sharedProjects: vi.fn(async () => []), setSessionMessages: vi.fn(), setProjectMessages: vi.fn(), resetSessionMessages: vi.fn() }, config: { gitEnabled: false } }))
 
 // #407/#410: what /api/sessions/shared returns for a parent shared with the viewer and the child
 // its agent started — the child inherits the parent's role and names it as its parent.
@@ -135,7 +135,7 @@ describe('shared sessions on home', () => {
   })
 })
 
-it('offers a message switch only for a direct subscription and refreshes after saving', async () => {
+it('offers a message switch only to somebody who may write and refreshes after saving', async () => {
   api.sharedChats.mockResolvedValueOnce([{ chat: 'telegram', problem: 'unlinked' }, { chat: 'slack', problem: 'unconfirmed' }])
   const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true }, child, own] } })
   await flushPromises()
@@ -151,4 +151,69 @@ it('offers a message switch only for a direct subscription and refreshes after s
   await control.trigger('click')
   expect(view.get('[role=alert]').text()).toBe('Please retry')
   expect(control.attributes('aria-checked')).toBe('true')
+})
+
+it('switches messages on for a whole project, also one without a session', async () => {
+  api.sharedProjects.mockResolvedValueOnce([{ id: 'shop', name: 'Shop', owner: 'alice', enabled: false }])
+    .mockResolvedValueOnce([{ id: 'shop', name: 'Shop', owner: 'alice', enabled: true }])
+  const view = mount(HomeView, { props: { sessions: [own] } })
+  await flushPromises()
+  const row = view.get('[data-shared-project=shop]')
+  expect(row.text()).toContain('Questions and failures from all sessions in Shop')
+  const control = row.get('[role=switch]')
+  expect(control.attributes('aria-checked')).toBe('false')
+  await control.trigger('click')
+  await flushPromises()
+  expect(api.setProjectMessages).toHaveBeenCalledWith('shop', true)
+  expect(control.attributes('aria-checked')).toBe('true')
+  expect(view.emitted('changed')).toHaveLength(1)
+  api.setProjectMessages.mockRejectedValueOnce(new Error('Please retry'))
+  await control.trigger('click')
+  await flushPromises()
+  expect(row.get('[role=alert]').text()).toBe('Please retry')
+  expect(control.attributes('aria-checked')).toBe('true')
+})
+
+it('lets a session of a switched-on project send everything, nothing or what the project sends', async () => {
+  api.setSessionMessages.mockClear()
+  const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true, messages: 'questions', projectMessages: true }] } })
+  await flushPromises()
+  expect(view.findAll('[role=switch]')).toHaveLength(0)
+  const field = view.get('select')
+  expect(field.element.value).toBe('questions')
+  await field.setValue('all')
+  await flushPromises()
+  expect(api.setSessionMessages).toHaveBeenLastCalledWith('p', true)
+  await view.setProps({ sessions: [{ ...parent, sendMessages: true, messages: 'all', projectMessages: true }] })
+  expect(field.element.value).toBe('all')
+  await field.setValue('questions')
+  await flushPromises()
+  expect(api.resetSessionMessages).toHaveBeenCalledWith('p')
+  await view.setProps({ sessions: [{ ...parent, sendMessages: true, messages: 'questions', projectMessages: true }] })
+  api.setSessionMessages.mockRejectedValueOnce(new Error('Please retry'))
+  await field.setValue('none')
+  await flushPromises()
+  expect(view.get('[role=alert]').text()).toBe('Please retry')
+  expect(field.element.value).toBe('questions')
+})
+
+it('saves the last of several quick choices', async () => {
+  api.setSessionMessages.mockClear()
+  const view = mount(HomeView, { props: { sessions: [{ ...parent, sendMessages: true, messages: 'questions', projectMessages: true }] } })
+  await flushPromises()
+  const field = view.get('select')
+  let finish
+  api.setSessionMessages.mockReturnValueOnce(new Promise(ok => { finish = ok }))
+  await field.setValue('all')
+  await field.setValue('none')
+  expect(api.setSessionMessages).toHaveBeenCalledTimes(1)
+  // The list may come between the two.
+  await view.setProps({ sessions: [{ ...parent, sendMessages: true, messages: 'all', projectMessages: true }] })
+  expect(field.element.value).toBe('none')
+  finish()
+  await flushPromises()
+  expect(api.setSessionMessages).toHaveBeenLastCalledWith('p', false)
+  expect(field.element.value).toBe('none')
+  await view.setProps({ sessions: [{ ...parent, sendMessages: false, messages: 'none', projectMessages: true }] })
+  expect(field.element.value).toBe('none')
 })

@@ -428,8 +428,8 @@ without changing its owner's notifications. Rejected: a switch for each chat. So
 to find each one.
 
 Who switched a chat off for their own sessions gets nothing there. The access rule is the one of the terminal:
-current write access. Group and project grants require a separate opt-in design because one grant can cover many
-sessions. A Viewer or a link never qualifies.
+current write access. A Viewer or a link never qualifies. Access through a group, a project or a parent session
+sends nothing by itself, see [below](#messages-for-access-through-a-group-a-project-or-a-parent-session-949).
 
 Slack copies go only to the direct message, never to the channel a person chose for their own sessions and never
 to the fallback channel. Others can read those, and the owner shared the session with one person. Slack knows a
@@ -452,6 +452,44 @@ account link, preference and effective access again before sending, editing or
 accepting input. If the check fails, stop. A stored receipt alone grants nothing.
 Use the same conditional decision update as the web app, since two replicas
 cannot coordinate through an in-memory lock.
+
+## Messages for access through a group, a project or a parent session (#949)
+
+One such grant can cover many people and many sessions, and nobody picked this person for this session. So messages
+are off until the person switches them on, for one session or for a whole project. Only the person can do it.
+The owner sees neither the choice nor a list of who gets messages.
+
+**The choice is a wish, not a right.** `session_message_choices` and `project_message_choices` only say what somebody
+wants. The grants are read again for each message, edit and answer, as for a direct share. Rejected: a stored list of
+recipients. It would go on after the access is gone.
+
+**What a project sends.** Questions, decisions and failures. Results come only from sessions switched on one by one,
+and approvals too, which only the owner can answer. With every result, a project with many sessions would bury the questions.
+
+**Which choice counts.** The one for the session, then the direct share, then the project. So a single session of a
+switched-on project can send everything or nothing. `SharedChatStore.Subscriptions` is the only place with this order.
+
+**Sessions started from a shared one** are not included. Each can be switched on by itself. An agent can start many of
+them, and the person chose one session.
+
+**When access ends**, the next check deletes the choice. Coming back does not revive it, and the old buttons stay dead.
+Three cases are no such end:
+
+- An error or a database that does not answer deletes nothing.
+- A session that leaves the project, or that the person cannot open, does not end the choice for the project.
+- When the identity provider does not answer for too long, the hub drops the person's groups. Nothing is sent then.
+  `user_groups_expired` remembers why they are gone, so the choice is kept until the provider answers again.
+
+A choice against messages is never deleted. It can do no harm and is still what the person wants.
+
+**In the chat** the off button ends the messages of that one session. The first message says so and links to the page
+where the project is switched. Rejected: a second button for the project. One wrong press would silence all its sessions.
+
+**Beside a hub of the version before.** That hub knows direct shares only and sends only to them, once. The switch of a
+direct share is therefore still written to `session_shares.send_messages` as well, and off there is off here. An update
+switches nothing on. Somebody who switched a session off at the new hub and on again at the old one stays off.
+
+`tests/SharedChatProof/choices.mjs` shows all of this with two hubs, and with the version before beside them.
 
 ## Choosing server blocks in Share (#934)
 
