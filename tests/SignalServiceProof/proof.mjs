@@ -111,7 +111,7 @@ if (licenceKey) {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
   const text = `${encode({ alg: 'ES256', typ: 'JWT' })}.${encode({ lid: crypto.randomUUID(), org: 'Example', email: 'billing@example.com', seats: 50, plan: 'subscription', validUntil: new Date(Date.now() + 864e5).toISOString() })}`
   const token = `${text}.${crypto.sign('SHA256', Buffer.from(text), { key: fs.readFileSync(licenceKey, 'utf8'), dsaEncoding: 'ieee-p1363' }).toString('base64url')}`
-  const call = (method, route, body) => fetch(api + route, { method, headers: { 'x-api-key': key, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }).then(r => r.status)
+  const call = (method, route, body) => fetch(api + route, { method, headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }).then(r => r.status)
   same('licence', await call('POST', '/api/admin/license', { token }), 200)
   sql([['bob', BOB, 'Collaborator'], ['carol', CAROL, 'Collaborator'], ['vera', VERA, 'Viewer']].map(([name, number, role]) =>
     `INSERT INTO app_users (owner, signal_number, signal_verified) VALUES ('${name}','${number}',true); INSERT INTO session_shares (session_id, recipient_owner, role) VALUES ('aaaa1111','${name}','${role}');`).join('\n'))
@@ -149,6 +149,12 @@ if (licenceKey) {
   mark = requests.length; quote(BOB, '!off', last.id); await quiet(); same('"!off" is the switch', to(mark, BOB).map(m => m.text), ['Messages turned off.'])
   asked = await decide('And now?'); same('quiet for one, not for the other', [to(mark, BOB).length, to(mark, CAROL).length], [0, 1])
   const open = to(mark, CAROL)[0]; same('share removed', await call('DELETE', '/api/ee/sessions/aaaa1111/shares/users/carol'), 204)
+  mark = requests.length
+  const left = await agent('POST', 'permission', { tool: 'Bash', input: 'rm -r dist' }); await quiet()
+  same('no notice after the share ended', [to(mark, CAROL).length, to(mark, ALICE).length], [0, 1])
+  for (const id of [open.id, to(mark, ALICE)[0].id]) for (const emoji of ['👍', '👎']) receive({ reaction: { emoji, targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: id, isRemove: false } }, CAROL)
+  await quiet()
+  same('a reaction after the share ended decides nothing', [(await agent('GET', `permission/${left.id}`)).decision, state(asked)], ['pending', 'pending'])
   mark = requests.length; quote(CAROL, '1', open.id); await quiet(); same('her copy is closed', [state(asked), to(mark, CAROL).map(m => m.text)], ['pending', ['This message is no longer valid.']])
 }
 const hubLog = fs.readFileSync(file('hub.log'), 'utf8')

@@ -217,6 +217,42 @@ public partial class SharedTelegramTests
         Assert.Equal("allow", await permissions.GetDecisionAsync("p1"));
     }
 
+    // Who was a Collaborator still has the messages in their chat. None of them may decide anything any more.
+    [PostgreSqlFact]
+    public async Task AReactionOfAFormerCollaboratorDecidesNothing()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        const string numberOwner = "+15550000008";
+        var users = new UserDirectory(db.Configuration);
+        await users.RecordLoginAsync("owner", null, null);
+        await users.SetSignalNumberAsync("owner", numberOwner);
+        await users.SetSignalVerifiedAsync("owner", true);
+        var a = With(db, signal);
+        var permissions = new PermissionStore(db.Configuration);
+        Assert.True(await permissions.CreateAsync(new() { Id = "p1", SessionId = "s", Owner = "owner", Tool = "Bash" }));
+        await permissions.SetPromptMessageAsync("p1", "signal", numberOwner, "1752900000777");
+        var request = await a.Ask();
+        await a.Relay.ApprovalAsync((await db.Sessions.GetByIdAsync("s"))!, Ct);
+        await a.Drain();
+        var copies = signal.To(NumberOne).Select(m => m.Id).ToArray();
+        Assert.Equal(2, copies.Length); // the decision and the notice
+
+        await db.Shares.DeleteDirectAsync("owner", "s", "one");
+        var count = signal.Sent.Count;
+        foreach (var message in copies.Append("1752900000777"))
+        foreach (var emoji in new[] { "👍", "👎" })
+            await a.ReactInSignal(NumberOne, emoji, message);
+        Assert.Null(await permissions.GetDecisionAsync("p1"));
+        Assert.Equal("pending", (await a.Requests.GetAsync(request.Id))!.Status);
+        Assert.Equal(count, signal.Sent.Count);
+
+        // Words neither, and they get an answer.
+        foreach (var message in copies) await a.HandleSignal(NumberOne, "1", message);
+        Assert.Equal([Invalid, Invalid], signal.Sent.Skip(count).Select(m => m.Text));
+        Assert.Equal("pending", (await a.Requests.GetAsync(request.Id))!.Status);
+    }
+
     // 👍 is an answer to a command only. On a copy of a decision it must not choose the first option.
     [PostgreSqlFact]
     public async Task AReactionNeverAnswersADecision()
