@@ -28,6 +28,56 @@ public class OwnerHandoverPostgresTests
     private const string To = "alice";
 
     [PostgreSqlFact]
+    public async Task UsageFollowsTheSessionDuringAndAfterHandover()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var usage = new PostgresUsageStore(db.Config);
+        Task Reports() => Task.WhenAll(
+            usage.AddReportedUsageAsync("s1", From, "codex", "api", new(123, 1, 0, 0, 0, 1, 1)),
+            usage.AddReportedUsageAsync("s2", From, "codex", "api", new(123, 1, 0, 0, 0, 1, 2)),
+            usage.AddResourceSampleAsync("s3", From, new(1, 2, 3, 4)));
+
+        Task? reports = null;
+        var store = db.Store(async (step, ct) =>
+        {
+            if (step != "session_usage") return;
+            // Session rows have moved in this transaction. Usage rows are still available.
+            reports = Task.WhenAll(Reports(), usage.AddDeltaAsync(new AgentHub.Api.Otel.SessionUsageDelta
+                { SessionId = "s3", UserId = From, InputTokens = 7 }));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (await db.ScalarAsync("""
+                SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                    AND application_name = current_setting('application_name') AND wait_event_type = 'Lock'
+                """) < 4)
+                await Task.Delay(20, timeout.Token);
+        });
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+        await reports!.WaitAsync(TimeSpan.FromSeconds(10));
+        await Reports();
+        Assert.Equal(3, await db.ScalarAsync("""
+            SELECT count(*) FROM session_usage u JOIN sessions s ON s.id=u.session_id
+            WHERE s.owner = 'alice' AND u.owner = s.owner
+            """));
+        Assert.Equal(7, await db.ScalarAsync("SELECT input_tokens FROM session_usage WHERE session_id='s3'"));
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM usage_monthly WHERE owner='admin'"));
+        Assert.Equal(8, await db.ScalarAsync("SELECT sum(cost_usd)::bigint FROM usage_monthly WHERE owner='alice'"));
+    }
+
+    [PostgreSqlFact]
+    public async Task ADeletedSessionKeepsItsAccountingOwner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var store = db.Store();
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+        await db.ExecuteAsync("DELETE FROM sessions WHERE id='s1'");
+        await new PostgresUsageStore(db.Config).AddReportedUsageAsync("s1", From, "codex", "api", new(1, 0, 0, 0, 0, 1, 1));
+        Assert.Equal(To, await db.ScalarAsync<string>("SELECT owner FROM session_usage WHERE session_id='s1'"));
+    }
+
+    [PostgreSqlFact]
     public async Task FullSessionWritesFollowTheCurrentOwner()
     {
         await using var db = await HandoverDatabase.CreateAsync();
