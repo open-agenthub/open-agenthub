@@ -27,6 +27,11 @@ describe('stopped session notice', () => {
     await wrapper.get('[data-stopped-failure-details]').trigger('click')
     expect(wrapper.emitted('failure-details')).toHaveLength(1)
   })
+  it('shows the whole reason of a run that stopped at a sign-in, because it says what to do (#975)', () => {
+    const summary = failureReason => mount(SessionStoppedNotice, { props: { session: { ...session, mode: 'Scheduled', phase: 'Failed', canResume: false, failureReason } } }).get('.failure-summary')
+    expect(summary('The run stopped: example.com asks for a code. Do the task in a session and enter the code in its browser.').classes()).toContain('whole')
+    expect(summary('Could not clone repository').classes()).not.toContain('whole')
+  })
   it('offers Resume and the reason after running out of memory, and does not say it never started', async () => {
     const wrapper = mount(SessionStoppedNotice, { props: { session: { ...session, phase: 'Failed', canResume: true, accessRole: 'Owner',
       failureReason: "Ran out of memory (limit 20Gi). Increase the session's memory limit, then resume it." } } })

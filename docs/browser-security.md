@@ -278,8 +278,9 @@ and the backend refuses to issue one for its lease.
 A run gets a browser only if the owner of the scheduled session has allowed it there; the default is off.
 Nobody watches a run, and a page can try to instruct the agent, so allow it for sites you trust.
 Every run starts signed out. The agent is told not to solve a captcha or guess a code, and to begin
-its last message with "Stopped at a sign-in:" when it cannot go on. That is an instruction, not a
-guarantee, and such a run still counts as finished.
+its last message with "Stopped at a sign-in:" when it cannot go on. With `browser_blocked` it ends the run
+as failed. That is an instruction, not a guarantee: without the call such a run counts as finished.
+The reason shown to people is a fixed text with the host name of the page, never text from the agent or the page.
 
 `browser.scheduled.enabled=false` switches it off for the whole instance and stops running ones within
 minutes. `browser.scheduled.maxRunning` limits how many runs have a browser at the same time: every
@@ -337,6 +338,8 @@ Common failure codes:
   can try again.
 - `browser_previous_stopping`: the browser of the previous run is still there after 55 seconds. Look at
   why its pod does not end, for example a node that no longer answers.
+- `browser_run_blocked`: the agent reported a sign-in, a code or a captcha that makes the run's task impossible.
+  The run gets no browser any more; the next one does.
 - `cdp_unavailable`: Chromium did not become reachable; inspect browser pod logs and the
   session-scoped CDP policies.
 - `vnc_unavailable`: inspect Xvfb/x11vnc/websockify startup and confirm backend-to-browser

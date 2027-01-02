@@ -155,4 +155,15 @@ trust_level = "trusted"
     await sleep(1500);
   }
 }
-for (const agent of process.argv.slice(3).length ? process.argv.slice(3) : ['claude', 'codex', 'schedule']) await run(agent);
+// One agent never gets ready. Needs a database in which Claude's session was not restarted yet.
+async function stuck() {
+  const heard = text => until(async () => (await calls()).some(t => t.includes('claude deploy bot') && t.includes(text)), text);
+  await chat('claude', 'nobody reads this');
+  await heard('restarted interactively');
+  await run('schedule');
+  const pause = await fetch(host + '/__pause/s-claude', { method: 'POST' });
+  assert.equal(pause.status, 200, await pause.text());
+  await heard('The session stopped before your message was delivered');
+  console.log('stuck PASS: another reply arrived meanwhile, and the session could be paused');
+}
+for (const agent of process.argv.slice(3).length ? process.argv.slice(3) : ['claude', 'codex', 'schedule']) await (agent === 'stuck' ? stuck() : run(agent));

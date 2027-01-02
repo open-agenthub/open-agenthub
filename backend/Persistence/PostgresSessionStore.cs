@@ -203,8 +203,8 @@ public interface ISessionStore
     Task<SessionRecord?> GetByCallbackTokenAsync(string token, CancellationToken ct = default);
     Task<IReadOnlyList<SessionRecord>> ListAsync(string owner, CancellationToken ct = default);
     /// <summary>The routines of every owner that select this library MCP server, themselves or through their project, and
-    /// the marked ones: they may still have it although nothing selects it any more.</summary>
-    Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default)
+    /// optionally marked routines whose stored configuration may still contain a removed server.</summary>
+    Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = true)
         => Task.FromResult<IReadOnlyList<(string, string)>>([]);
     /// <summary>The mark of a routine whose stored MCP configuration is older than its selection; null when it has none.</summary>
     Task<string?> GetRoutineMcpMarkAsync(string id, CancellationToken ct = default) => Task.FromResult<string?>(null);
@@ -382,6 +382,9 @@ public sealed class PostgresSessionStore : ISessionStore
             -- The current run of a scheduled session, written by RunReports only and left out of every upsert.
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_uid TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_ended BOOLEAN NOT NULL DEFAULT FALSE;
+            -- The run that cannot go on, and why. Written by RunBlocks only.
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_blocked_uid TEXT;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_blocked_reason TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS commit_trailer BOOLEAN;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS repository_settings BOOLEAN;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_as_root BOOLEAN NOT NULL DEFAULT FALSE;
@@ -824,9 +827,10 @@ public sealed class PostgresSessionStore : ISessionStore
         return list;
     }
 
-    public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default) =>
+    public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesUsingMcpServerAsync(string serverId, CancellationToken ct = default, bool includePending = true) =>
         // Ids are quoted in both columns, so one cannot match inside another.
-        RoutinesAsync("strpos(s.mcp_server_ids, @quoted) > 0 OR strpos(p.mcp_servers, @quoted) > 0 OR s.mcp_pending IS NOT NULL", $"\"{serverId}\"", ct);
+        RoutinesAsync("strpos(s.mcp_server_ids, @quoted) > 0 OR strpos(p.mcp_servers, @quoted) > 0"
+            + (includePending ? " OR s.mcp_pending IS NOT NULL" : ""), $"\"{serverId}\"", ct);
 
     public Task<IReadOnlyList<(string Owner, string Id)>> ListRoutinesWithMcpServersAsync(CancellationToken ct = default) =>
         RoutinesAsync("s.mcp_server_ids IS NOT NULL OR COALESCE(p.mcp_servers, '[]') <> '[]' OR s.mcp_pending IS NOT NULL", "", ct);
