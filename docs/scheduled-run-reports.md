@@ -45,6 +45,11 @@ tell that it came too late. A repeated end changes nothing and notifies nobody;
 if the hub ends between storing it and sending the notification, that notification is lost, as before.
 A report that is not applied leaves one log line with the session and a fixed reason.
 
+A run that was blocked in its browser (#975, [`scheduled-browser.md`](scheduled-browser.md)) ends as failed even if
+the pod reports success. The report is answered with 200 and `{"status":"Failed"}` instead of 204, each time it is sent, and
+the pod exits with an error. If the block was stored after the completion messages were written, the answer is 503 and nothing
+changes: the repeated report then finds it.
+
 Questions and starting turns follow the same rules. The mark "waiting for you" is written only for the
 run it was decided for; the others are checked just before, which leaves a gap of one request.
 

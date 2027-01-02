@@ -110,6 +110,9 @@ one. A custom image stays, and only the runtime that is copied into it changes.
 
 ## Limits
 
+- A plugin of the repository becomes part of OpenCode. It runs in the same process as the plugin that asks the hub, can load before it, and
+  can also answer approvals. A check in that process cannot prevent this. Who does not want it leaves the settings out.
+- What the repository allows for Cursor never counts, also when its settings are used: [cursor-permissions.md](cursor-permissions.md).
 - It is not isolation. The agent reads and runs the repository's code and can undo this with one command.
 - A settings file that the agent or a person writes into the folder during the session is used like any other. At the next start the
   note to the agent names it.
@@ -128,5 +131,5 @@ one. A custom image stays, and only the runtime that is copied into it changes.
 - **Deleting or editing the files.** The agent could commit that.
 - **A list of kinds to hide in `.claude`.** A later version can add one, so everything is hidden except the instructions.
 
-`tests/ProjectSettingsProof` repeats the measurement. Checked with Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.18.35 and OpenClaw 2026.7.1-2 through the real entrypoints, Cursor
+`tests/ProjectSettingsProof` repeats the measurement. Checked with Claude Code 2.1.358, Codex 0.180.0, OpenCode 1.19.6 and OpenClaw 2026.7.1-2 through the real entrypoints, Cursor
 2026.12.29 up to its start, and Git 2.39.5. 100,000 files took 0.2 to 0.3 seconds. Repeat it when a CLI is updated.

@@ -153,7 +153,7 @@ public sealed class SessionExpiryWorkingPostgresTests
         controller.Request.Headers["X-Agent-Launch"] = launch;
         Assert.Null(await Stored());
         Assert.IsType<UnauthorizedResult>(await scene.Controller("wrong").ReportRepositorySettings("s", Left(), default));
-        foreach (var bad in new[] { Left(""), Left(new string('x', 201)), Left("a\u202eb"), Left("a\nb"), Left([.. Enumerable.Repeat("x", 51)]), new(null!, [], []) })
+        foreach (var bad in new[] { Left(""), Left(new string('x', 201)), Left("a\u202eb"), Left("a\nb"), Left([.. Enumerable.Repeat("x", 51)]), new(null!, [], []), new([], [], [], ["a\nb"]), new([], [], [], [null!]), new([], [], [], null, ["a\nb"]) })
             Assert.IsType<BadRequestResult>(await controller.ReportRepositorySettings("s", bad, default));
         // Nothing to leave out is an answer too.
         await controller.ReportRepositorySettings("s", Left(), default);
@@ -161,6 +161,9 @@ public sealed class SessionExpiryWorkingPostgresTests
         await controller.ReportRepositorySettings("s", new([".mcp.json"], [".codex/config.toml"], [".claude/x"]), default);
         var stored = (await Stored())!;
         Assert.Equal([".mcp.json", ".codex/config.toml", ".claude/x"], [.. stored.LeftOut, .. stored.Present, .. stored.Own]);
+        Assert.Null(stored.NotAllowed); // An older runtime does not send it.
+        await controller.ReportRepositorySettings("s", new([], [], [], ["Shell(git push)"], ["a → b"]), default);
+        Assert.Equal(["Shell(git push)", "a → b"], [.. (await Stored())!.NotAllowed!, .. (await Stored())!.SetAside!]);
         await scene.Db.Sessions.BeginModelLaunchAsync("s", "token-s", Guid.NewGuid().ToString("N"));
         await controller.ReportRepositorySettings("s", Left("late"), default);
         Assert.Null(await Stored());
