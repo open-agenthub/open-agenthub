@@ -1867,7 +1867,8 @@ function createCommonServer(options = {}) {
     });
 
     // A login wrapper can wait for a person before it runs the command.
-    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash' && !command.taskOnStdin;
+    // A script asks the person to sign in first, unless the driver says that it starts the CLI at once.
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash' && !command.taskOnStdin && !command.startsCli;
     if (!loginWrapper) filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {

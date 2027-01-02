@@ -8,6 +8,10 @@ const { escapeRegExp } = require('../common/model-switch');
 const { writeCredentialFile } = require('../common/credential-install');
 const { importToSqlite, validStore } = require('./sync-auth-profiles');
 
+// Never `openclaw` itself: the script sets first what the session may do.
+const START_SCRIPT = path.join(__dirname, 'start.sh');
+const LOGIN_SCRIPT = path.join(__dirname, 'login.sh');
+
 const API_KEY_ENVS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CURSOR_API_KEY'];
 
 // The hub-managed JSON the entrypoint exports; the default is what the entrypoint sets when
@@ -122,26 +126,19 @@ function buildCommand(env, allowResume) {
     if (env.AGENTHUB_OPENCLAW_LOGIN === '1') {
       return { cmd: 'bash', args: [path.join(__dirname, 'login.sh'), ...args], ...notice };
     }
-    return { cmd: 'openclaw', args, ...notice };
+    return { cmd: 'bash', args: [START_SCRIPT, ...args], startsCli: true, ...notice };
   }
 
   const args = ['agent', '--local', '--agent', agentId(env)];
   if (restoredResume && sid) args.push('--session-id', sid);
   args.push('--message', prompt);
-  return { cmd: 'openclaw', args };
+  return { cmd: 'bash', args: [START_SCRIPT, ...args], startsCli: true };
 }
 
 function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
   const args = command.args;
-  if (command.cmd === 'bash') {
-    const loginSh = path.join(__dirname, 'login.sh');
-    if (args[0] !== loginSh) return false;
-    const sessionIndex = args.indexOf('--session');
-    return sessionIndex >= 0 && typeof args[sessionIndex + 1] === 'string' &&
-      args[sessionIndex + 1].length > 0;
-  }
-  if (command.cmd !== 'openclaw') return false;
+  if (command.cmd !== 'bash' || ![START_SCRIPT, LOGIN_SCRIPT].includes(args[0])) return false;
   const sessionIndex = args.indexOf('--session');
   if (sessionIndex >= 0 && typeof args[sessionIndex + 1] === 'string' &&
     args[sessionIndex + 1].length > 0) {
