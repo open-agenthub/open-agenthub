@@ -10,6 +10,10 @@ With a licence key it also shows the copies for Collaborators
 Collaborator cannot decide about a command, `!off`, and a removed share. The same for people who come in through
 a group, a project or a parent session and switched messages on.
 
+The proof supplies each failure reason on the local socket. With 0.102 the service returns HTTP 201 and a
+timestamp even when a recipient failed. These checks cover the service response format. They do not measure
+which failures occur on a real network.
+
 The tests of the backend answer for the service themselves. They answered with a number where the service sends a
 string, so they passed while nothing worked. This proof takes the answer from the program that we ship.
 

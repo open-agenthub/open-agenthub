@@ -1,20 +1,15 @@
 using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace AgentHub.Api.Chat.Signal;
 
 /// <summary>Thin client for the signal-cli-rest-api service (bbernhard, json-rpc mode).
 /// Outbound sends go over REST; the receive WebSocket is owned by the background service —
 /// this client only derives the URI. SECURITY: recipient phone numbers are PII — never log
-/// them; error bodies are redacted before logging.</summary>
-public sealed partial class SignalClient
+/// them. Send errors use only known reason codes.</summary>
+public sealed class SignalClient
 {
-    /// <summary>Anything that looks like an E.164 number inside an error body.</summary>
-    [GeneratedRegex(@"\+\d{6,15}")]
-    private static partial Regex PhoneNumbers();
-
     /// <summary>Signal handles long messages fine; this just guards against absurd payloads.</summary>
     private const int MaxMessageLength = 60000;
 
@@ -33,58 +28,70 @@ public sealed partial class SignalClient
 
     /// <summary>Sends a plain-text message and returns Signal's sent timestamp (the message's
     /// identifier, e.g. for later quotes/reactions/deletes) as an invariant string, or null on failure.</summary>
-    public async Task<string?> SendAsync(string recipient, string text, CancellationToken ct)
+    public async Task<string?> SendAsync(string recipient, string text, CancellationToken ct) =>
+        (await DeliverAsync(recipient, text, ct)).Timestamp;
+
+    public readonly record struct Delivery(string? Timestamp, string? Failure = null);
+
+    /// <summary>Only a definite network failure of this private recipient permits a second attempt.
+    /// The caller must still have permission to send at that point.</summary>
+    public async Task<Delivery> DeliverAsync(string recipient, string text, CancellationToken ct, Func<Task<bool>>? current = null)
     {
-        if (text.Length > MaxMessageLength)
-        {
-            _log.LogWarning("Signal send text of {Length} chars exceeds the {Max} limit — truncating", text.Length, MaxMessageLength);
-            text = text[..MaxMessageLength];
-        }
-
-        var body = new Dictionary<string, object?>
-        {
-            ["message"] = text,
-            ["number"] = _opts.Number,
-            ["recipients"] = new[] { recipient },
-            ["text_mode"] = "normal"
-        };
-
+        if (text.Length > MaxMessageLength) text = text[..MaxMessageLength];
+        var body = new { message = text, number = _opts.Number, recipients = new[] { recipient }, text_mode = "normal" };
         try
         {
-            var c = _http.CreateClient(HttpClientName);
-            using var resp = await c.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}/v2/send", body, ct);
-            var content = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode)
+            using var client = _http.CreateClient(HttpClientName);
+            for (var attempt = 0; ; attempt++)
             {
-                // Error details help operators, but redact phone numbers (PII) and keep it short.
-                var snippet = PhoneNumbers().Replace(content.Length > 200 ? content[..200] : content, "+***");
-                _log.LogWarning("Signal send failed: {Status} {Body}", (int)resp.StatusCode, snippet);
-                return null;
+                using var resp = await client.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}/v2/send", body, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    _log.LogWarning("Signal send returned HTTP {Status}", (int)resp.StatusCode);
+                    return default;
+                }
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                var delivery = ReadDelivery(doc.RootElement, recipient);
+                if (delivery.Timestamp is not null) return delivery;
+                _log.LogWarning("Signal send did not confirm delivery: {Reason}", delivery.Failure ?? "unconfirmed");
+                if (delivery.Failure != "NETWORK_FAILURE" || attempt != 0 || current is null) return delivery;
+                await Task.Delay(350, ct);
+                if (!await current()) return delivery;
             }
-
-            using var doc = JsonDocument.Parse(content);
-            if (SentTimestamp(doc.RootElement) is { } sent) return sent;
-            // The message is out, but replies and reactions to it can no longer be matched.
-            _log.LogWarning("Signal sent a message but its answer has no usable timestamp");
-            return null;
         }
         catch (Exception ex)
         {
-            _log.LogWarning(ex, "Signal send error");
-            return null;
+            // Even a timeout can follow a successful send. Repeating it could deliver twice.
+            _log.LogWarning("Signal send not confirmed ({Error})", ex.GetType().Name);
+            return default;
         }
     }
 
-    // signal-cli-rest-api answers with {"timestamp":"1752900000001"} up to 0.100 and with a list of these from 0.101, where
-    // one recipient gives one entry. The time is a string in both, while the envelopes it delivers have numbers.
-    // TryGetInt64 throws on a string, which made every message look failed.
-    private static string? SentTimestamp(JsonElement answer)
+    private static Delivery ReadDelivery(JsonElement answer, string recipient)
     {
+        // Up to 0.100 the answer was an object. Newer services keep the timestamp even on failure.
         if (answer.ValueKind == JsonValueKind.Array && answer.GetArrayLength() == 1) answer = answer[0];
-        if (answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("timestamp", out var ts)) return null;
+        if (answer.ValueKind != JsonValueKind.Object) return default;
+        if (answer.TryGetProperty("errors", out var errors) && errors.ValueKind != JsonValueKind.Null)
+        {
+            if (errors.ValueKind != JsonValueKind.Object || !errors.TryGetProperty("recipients", out var failures)
+                || failures.ValueKind != JsonValueKind.Array) return default;
+            if (failures.GetArrayLength() != 0)
+            {
+                if (failures.GetArrayLength() != 1 || failures[0].ValueKind != JsonValueKind.Object) return default;
+                var entry = failures[0];
+                if (!entry.TryGetProperty("reason", out var reason) || reason.ValueKind != JsonValueKind.String) return default;
+                var code = reason.GetString();
+                if (code == "NETWORK_FAILURE" && (!recipient.StartsWith('+') ||
+                    !entry.TryGetProperty("number", out var number) || !number.ValueEquals(recipient))) return new(null, "other");
+                return new(null, code is "NETWORK_FAILURE" or "UNREGISTERED_FAILURE" or "IDENTITY_FAILURE"
+                    or "INVALID_PRE_KEY_FAILURE" or "RATE_LIMIT_FAILURE" ? code : "other");
+            }
+        }
+        if (!answer.TryGetProperty("timestamp", out var ts)) return default;
         var text = ts.ValueKind switch { JsonValueKind.String => ts.GetString(), JsonValueKind.Number => ts.GetRawText(), _ => null };
         return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var timestamp)
-            ? timestamp.ToString(CultureInfo.InvariantCulture) : null;
+            ? new(timestamp.ToString(CultureInfo.InvariantCulture)) : default;
     }
 
     /// <summary>Remote-deletes one of OUR OWN sent messages (identified by its sent timestamp). The route exists from

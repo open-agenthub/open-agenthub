@@ -23,6 +23,9 @@ public class SignalClientTests
     [InlineData("""{"timestamp":"1752900000001"}""", "1752900000001")] // what signal-cli-rest-api sends up to 0.100
     [InlineData("""[{"timestamp":"1752900000001"}]""", "1752900000001")] // from 0.101
     [InlineData("""[{"timestamp":"1752900000001"},{"timestamp":"1752900000002"}]""", null)] // one recipient has one message
+    [InlineData("""[{"timestamp":"123","errors":{"recipients":[{"reason":"UNREGISTERED_FAILURE"}]}}]""", null)]
+    [InlineData("""[{"timestamp":"123","errors":{"recipients":[{"reason":"UNKNOWN"}]}}]""", null)]
+    [InlineData("""[{"timestamp":"123","errors":{"recipients":[]}}]""", "123")]
     [InlineData("[1]", null)]
     [InlineData("""{"timestamp":1752900000001}""", "1752900000001")]
     [InlineData("""{"timestamp":"soon"}""", null)]
@@ -36,6 +39,36 @@ public class SignalClientTests
         var (client, requests) = Create(HttpStatusCode.Created, answer);
         Assert.Equal(id, await client.SendAsync("+15550100", "hello", default));
         Assert.StartsWith("POST /v2/send ", Assert.Single(requests));
+    }
+
+    [Theory]
+    [InlineData("NETWORK_FAILURE", "+15550100", true, 2)]
+    [InlineData("NETWORK_FAILURE", "+15550100", false, 1)]
+    [InlineData("NETWORK_FAILURE", "+15550101", true, 1)]
+    [InlineData("IDENTITY_FAILURE", "+15550100", true, 1)]
+    [InlineData("RATE_LIMIT_FAILURE", "+15550100", true, 1)]
+    [InlineData("INVALID_PRE_KEY_FAILURE", "+15550100", true, 1)]
+    [InlineData("UNREGISTERED_FAILURE", "+15550100", true, 1)]
+    public async Task RetryRequiresTheCurrentPrivateRecipient(string reason, string number, bool current, int sends)
+    {
+        var answer = System.Text.Json.JsonSerializer.Serialize(new[] {
+            new { timestamp = "1", errors = new { recipients = new[] { new { reason, number } } } }
+        });
+        var (client, requests) = Create(HttpStatusCode.Created, answer);
+        var delivery = await client.DeliverAsync("+15550100", "hello", default, () => Task.FromResult(current));
+        Assert.Null(delivery.Timestamp);
+        Assert.NotNull(delivery.Failure);
+        Assert.Equal(sends, requests.Count);
+    }
+
+    [Fact]
+    public async Task UnconfirmedSendIsNeverRepeated()
+    {
+        var (client, requests) = Create(HttpStatusCode.GatewayTimeout, "");
+        var delivery = await client.DeliverAsync("+15550100", "hello", default, () => Task.FromResult(true));
+        Assert.Null(delivery.Timestamp);
+        Assert.Null(delivery.Failure);
+        Assert.Single(requests);
     }
 
     // 0.94 has no route for it. The message stays then, and nothing else is sent instead.

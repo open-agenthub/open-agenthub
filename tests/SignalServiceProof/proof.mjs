@@ -22,6 +22,7 @@ async function until(what, test, ms = 15000) { for (const end = Date.now() + ms;
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'signal-proof-')), file = name => path.join(home, name)
 
 // ------------------------------------------------------------------ signal-cli's JSON-RPC socket
+const outcomes = []
 const requests = []; let socket = null, clock = 1752900000000
 await listen(net.createServer(s => {
   socket = s; let rest = ''; s.on('error', () => { })
@@ -29,7 +30,7 @@ await listen(net.createServer(s => {
     rest += data; const lines = rest.split('\n'); rest = lines.pop()
     for (const { id, method, params } of lines.map(l => JSON.parse(l))) {
       const timestamp = ++clock; requests.push({ method, params, timestamp })
-      s.write(JSON.stringify({ jsonrpc: '2.0', id, result: { timestamp, results: [{ recipientAddress: { number: ALICE }, type: 'SUCCESS' }] } }) + '\n')
+      s.write(JSON.stringify({ jsonrpc: '2.0', id, result: { timestamp, results: [{ recipientAddress: { number: ALICE }, type: outcomes.shift() ?? 'SUCCESS' }] } }) + '\n')
     }
   })
 }), 9601)
@@ -46,6 +47,12 @@ run('service', service, [`-signal-cli-config=${home}`, `-attachment-tmp-dir=${ho
 await until('the service', () => fetch('http://127.0.0.1:9602/v1/about').then(r => r.ok, () => false))
 const answer = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], message: 'shape' }) })
 same('the service answers with a string', [answer.status, typeof [await answer.json()].flat()[0].timestamp], [201, 'string'])
+for (const reason of ['UNREGISTERED_FAILURE', 'NETWORK_FAILURE', 'IDENTITY_FAILURE', 'RATE_LIMIT_FAILURE', 'INVALID_PRE_KEY_FAILURE']) {
+  outcomes.push(reason)
+  const response = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], message: 'shape' }) })
+  const [entry] = await response.json()
+  same('a timestamp even on failure', [response.status, typeof entry.timestamp, entry.errors.recipients[0].reason, entry.errors.recipients[0].number === ALICE], [201, 'string', reason, true])
+}
 const empty = await fetch('http://127.0.0.1:9602/v2/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ number: BOT, recipients: [ALICE], remote_delete_timestamp: 1 }) })
 same('a delete through /v2/send would send a message without text', [empty.status, requests.at(-1).method, requests.at(-1).params.message], [201, 'send', ''])
 
