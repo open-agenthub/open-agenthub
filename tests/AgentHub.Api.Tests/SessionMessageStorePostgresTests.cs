@@ -50,7 +50,7 @@ public class SessionMessageStorePostgresTests
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Postgres:MaxPoolSize"] = "5",
-            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.ConnectionString) { MaxPoolSize = 5 }.ConnectionString
+            ["ConnectionStrings:Postgres"] = new NpgsqlConnectionStringBuilder(db.ConnectionString) { Pooling = true, MaxPoolSize = 5 }.ConnectionString
         }).Build();
         var store = new PostgresSessionMessageStore(config);
         var all = Enumerable.Range(1, 20).Select(i => Message("held-" + i)).ToArray();
@@ -286,7 +286,7 @@ internal sealed class PostgresMessageDatabase : IAsyncDisposable
             await command.ExecuteNonQueryAsync();
         }
 
-        var builder = new NpgsqlConnectionStringBuilder(baseConnectionString) { SearchPath = schema };
+        var builder = new NpgsqlConnectionStringBuilder(baseConnectionString) { SearchPath = schema, Pooling = false };
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {

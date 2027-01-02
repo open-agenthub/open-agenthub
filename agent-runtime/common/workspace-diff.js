@@ -3,14 +3,14 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { prepare } = require('./own-git');
 const LIMITS = Object.freeze({ repositories: 32, files: 200, patchBytes: 65536, totalBytes: 524288 });
 const SKIP = new Set(['.git', 'node_modules', '.agenthub', '.cache', 'vendor', 'bin', 'obj']);
 
-function git(cwd, args, maxBuffer = 1024 * 1024) {
-  return new Promise((resolve, reject) => execFile('git', ['--no-optional-locks', '-c',
-    'core.fsmonitor=false', '-c', 'core.quotePath=false', ...args], {
-    cwd, timeout: 3000, maxBuffer, encoding: 'utf8',
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EXTERNAL_DIFF: '', GIT_PAGER: 'cat' }
+async function git(cwd, args, maxBuffer = 1024 * 1024) {
+  const call = prepare(cwd, args, { settings: { 'core.quotePath': 'false' } });
+  return new Promise((resolve, reject) => execFile('git', call.args, {
+    ...call.options, timeout: 3000, maxBuffer, encoding: 'utf8'
   }, (error, stdout) => { if (error) { error.stdout = stdout; reject(error); } else resolve(stdout); }));
 }
 
