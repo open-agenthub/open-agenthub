@@ -101,7 +101,10 @@ public sealed partial class SharedChatRelay
         string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (await store.ForOwnerAsync(session, owner, reference, ct) is not { } id) return null;
-        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current, ordinary: reference is null);
+        // A reply to another message is not an answer to this question. Treated as one, it was refused
+        // at an idle prompt whenever the reports that close the question were lost (#1037).
+        var ordinary = reference is null || !await store.IsReplyToAsync(id, reference, ct);
+        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current, ordinary);
     }
 
     private async Task<bool> SendAsync(AgentKind? agent, Guid id, string session, string actor, string ip, string input,
