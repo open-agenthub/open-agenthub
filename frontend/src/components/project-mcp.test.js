@@ -120,7 +120,7 @@ describe('the MCP servers of a project', () => {
     const buttons = wrapper.findAll('.row button')
     buttons.at(-1).element.focus()
     await buttons.at(-1).trigger('keydown', { key: 'Tab' })
-    expect(document.activeElement).toBe(wrapper.get('[data-project-mcp="m1"]').element)
+    expect(document.activeElement).toBe(wrapper.get('[data-project-secret-add]').element)
     await wrapper.get('[data-project-mcp="m1"]').setValue(false)
     await wrapper.get('[data-project-secrets-save]').trigger('click')
     await flushPromises()

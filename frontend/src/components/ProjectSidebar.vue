@@ -161,7 +161,7 @@ async function keepProject(project) {
     <MoveSessionDialog v-if="organizing" :session="organizing.session" :target="organizing.target" :projects="projects" :sessions="sessions" @close="organizing = null" @changed="changed" @reorder="saveOrder" />
     <p v-if="!groups.length" class="none">No matching sessions.</p>
     <button class="new-project" @click="createProject">+ New project</button>
-    <ProjectSettingsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @saved="secretsSaved" />
+    <ProjectSettingsDialog v-if="secretsFor" :project="secretsFor" @close="secretsFor = null" @updated="changed" @saved="secretsSaved" />
     <ProjectShareDialog v-if="shareFor" :project="shareFor" @close="shareFor = null" />
   </div>
 </template>
