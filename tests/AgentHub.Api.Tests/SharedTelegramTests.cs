@@ -4,10 +4,12 @@ using AgentHub.Api.Chat;
 using AgentHub.Api.Controllers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using AgentHub.Api.Chat.Signal;
 using AgentHub.Api.Chat.Telegram;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Ee.Slack;
 using AgentHub.Api.Models;
+using AgentHub.Api.Permissions;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -372,8 +374,9 @@ public partial class SharedTelegramTests
 
         public readonly SharedSlackChat Slack;
         private readonly SlackSocketModeService _socket;
+        private readonly SignalReceiveService _signal;
 
-        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681, HttpMessageHandler? slack = null, bool managed = false)
+        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681, HttpMessageHandler? slack = null, bool managed = false, HttpMessageHandler? signal = null)
         {
             var configuration = db.Configuration;
             configuration["Oidc:EmailsManaged"] = managed.ToString();
@@ -389,7 +392,9 @@ public partial class SharedTelegramTests
             var client = new SlackClient(new Factory(slack ?? bot), slackOptions, NullLogger<SlackClient>.Instance);
             Slack = new(slackOptions, client, users, configuration) { Remember = TimeSpan.Zero };
             var deliveries = new ChatDeliveries(NullLogger<ChatDeliveries>.Instance);
-            Relay = new(Store, [new SharedTelegramChat(options, telegram, users), Slack], Cluster,
+            var signalOptions = new SignalOptions { Enabled = signal is not null, ApiUrl = "http://signal.example.com", Number = "+15550000000" };
+            var signalClient = new SignalClient(new Factory(signal ?? bot), signalOptions, NullLogger<SignalClient>.Instance);
+            Relay = new(Store, [new SharedTelegramChat(options, telegram, users), Slack, new SharedSignalChat(signalOptions, signalClient, users)], Cluster,
                 Requests, license, NullLogger<SharedChatRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster), deliveries, pods,
                 new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString(), ["FrontendOrigin"] = "https://example.com" });
             Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);
@@ -398,6 +403,8 @@ public partial class SharedTelegramTests
             _socket = new(slackOptions, license, client, new SlackThreadStore(db.Configuration), null!, Cluster, users, null!, new WorkingIndicator(),
                 pods!, new SlackSenderGate(client, users, access), db.Configuration, NullLogger<SlackSocketModeService>.Instance,
                 Decisions, Requests, sharedQuestions: Relay);
+            _signal = new(signalOptions, signalClient, new ChatBindingStore(db.Configuration), users, new PermissionStore(db.Configuration), Cluster, null!, new WorkingIndicator(),
+                pods!, db.Configuration, NullLogger<SignalReceiveService>.Instance, Relay, Decisions);
             _updates = new(options, telegram, null!, null!, new UserDirectory(db.Configuration), null!, Cluster,
                 null!, null!, null!, null!, db.Configuration, NullLogger<TelegramUpdateService>.Instance,
                 Decisions, Requests, shared: Relay);
@@ -419,6 +426,21 @@ public partial class SharedTelegramTests
             await Drain();
             return request;
         }
+
+        /// <summary>A message from a number in Signal. With <paramref name="quoted"/> it quotes that message.</summary>
+        public Task HandleSignal(string number, string text, string? quoted, object? attachments = null)
+        {
+            var json = JsonSerializer.Serialize(new { envelope = new { sourceNumber = number, timestamp = 1, dataMessage = new
+                { message = text, attachments, quote = quoted is null ? null : new { id = long.Parse(quoted) } } } },
+                new JsonSerializerOptions { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull });
+            return (Task)typeof(SignalReceiveService).GetMethod("DispatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_signal, [SignalEnvelope.Parse(json)!, Ct])!;
+        }
+
+        public Task ReactInSignal(string number, string emoji, string message) =>
+            (Task)typeof(SignalReceiveService).GetMethod("DispatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_signal, [SignalEnvelope.Parse(JsonSerializer.Serialize(new { envelope = new { sourceNumber = number, timestamp = 1,
+                    dataMessage = new { reaction = new { emoji, targetSentTimestamp = long.Parse(message) } } } }))!, Ct])!;
 
         /// <summary>A press in Slack, or with text a reply in the thread of the copy.</summary>
         public Task HandleSlack(SharedReceipt receipt, string sender, string? text = null, string button = "0", string? thread = null)
