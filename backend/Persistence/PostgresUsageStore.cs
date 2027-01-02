@@ -330,9 +330,9 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
 
     public async Task<bool> AddDeltaAsync(SessionUsageDelta delta, CancellationToken ct = default)
     {
-        // Resolve the authoritative owner (and the auth-mode snapshot) from the sessions
-        // registry; fall back to the telemetry user.id only if the session row is unknown.
-        var (owner, authMode, storedBilling) = await ResolveSessionAsync(delta.SessionId, ct);
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        var (owner, authMode, storedBilling) = await ResolveSessionAsync(conn, tx, delta.SessionId, ct);
         owner ??= delta.UserId;
         if (string.IsNullOrEmpty(owner)) return false;
 
@@ -368,7 +368,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                 estimated_cost_usd = usage_monthly.estimated_cost_usd + EXCLUDED.estimated_cost_usd,
                 updated_at         = now();
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
         cmd.Parameters.AddWithValue("sid", delta.SessionId);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("in", delta.InputTokens);
@@ -381,6 +381,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
         cmd.Parameters.AddWithValue("billing", billing);
         cmd.Parameters.AddWithValue("api", apiCost);
         await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
         return true;
     }
 
@@ -394,6 +395,8 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
         if (generation < 0) throw new ArgumentException("Invalid execution generation.");
         await using var conn = await _db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
+
+        owner = (await ResolveSessionAsync(conn, tx, sessionId, ct)).Owner ?? owner;
 
         // Row lock: two reports racing (a tick and the exit report) must not both add the same
         // difference against the same previous totals.
@@ -496,6 +499,7 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                  last_cpu_seconds, last_rx_bytes, last_tx_bytes, updated_at)
             VALUES (@sid, @owner, @cpu, @mem, @mem, @rx, @tx, @cpu, @rx, @tx, now())
             ON CONFLICT (session_id) DO UPDATE SET
+                owner             = EXCLUDED.owner,
                 cpu_seconds       = session_usage.cpu_seconds +
                                     CASE WHEN @cpu >= session_usage.last_cpu_seconds
                                          THEN @cpu - session_usage.last_cpu_seconds ELSE @cpu END,
@@ -512,7 +516,10 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
                 last_tx_bytes     = @tx,
                 updated_at        = now();
             """;
-        await using var cmd = _db.CreateCommand(sql);
+        await using var conn = await _db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        owner = (await ResolveSessionAsync(conn, tx, sessionId, ct)).Owner ?? owner;
+        await using var cmd = new NpgsqlCommand(sql, conn, tx);
         cmd.Parameters.AddWithValue("sid", sessionId);
         cmd.Parameters.AddWithValue("owner", owner);
         cmd.Parameters.AddWithValue("cpu", sample.CpuSeconds);
@@ -520,14 +527,25 @@ public sealed class PostgresUsageStore : IUsageStore, IExecutionUsageStore
         cmd.Parameters.AddWithValue("rx", sample.RxBytes);
         cmd.Parameters.AddWithValue("tx", sample.TxBytes);
         await cmd.ExecuteNonQueryAsync(ct);
+        await tx.CommitAsync(ct);
     }
 
-    private async Task<(string? Owner, string? AuthMode, string? Billing)> ResolveSessionAsync(string sessionId, CancellationToken ct)
+    // Handover writes sessions, session_usage and usage_monthly in that order. FOR SHARE
+    // permits concurrent reports but holds the owner stable until the accounting write commits.
+    private static async Task<(string? Owner, string? AuthMode, string? Billing)> ResolveSessionAsync(
+        NpgsqlConnection conn, NpgsqlTransaction tx, string sessionId, CancellationToken ct)
     {
-        await using var cmd = _db.CreateCommand("SELECT owner, auth_mode, usage_billing FROM sessions WHERE id = @id");
+        await using var cmd = new NpgsqlCommand("SELECT owner, auth_mode, usage_billing FROM sessions WHERE id = @id FOR SHARE", conn, tx);
         cmd.Parameters.AddWithValue("id", sessionId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct)) return (null, null, null);
+        if (!await r.ReadAsync(ct))
+        {
+            // A deleted session can still have an accounting row that moves with its owner.
+            await r.CloseAsync();
+            await using var retained = new NpgsqlCommand("SELECT owner FROM session_usage WHERE session_id = @id FOR UPDATE", conn, tx);
+            retained.Parameters.AddWithValue("id", sessionId);
+            return (await retained.ExecuteScalarAsync(ct) as string, null, null);
+        }
         return (r.IsDBNull(0) ? null : r.GetString(0), r.IsDBNull(1) ? null : r.GetString(1),
             r.IsDBNull(2) ? null : r.GetString(2));
     }

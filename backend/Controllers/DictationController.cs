@@ -52,7 +52,7 @@ public sealed record Dictation(Uri Endpoint, string Model, string? Key)
         }).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler
         {
             AllowAutoRedirect = false, UseCookies = false
-        }).RemoveAllLoggers();
+        });
     }
 }
 
