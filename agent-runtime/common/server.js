@@ -2036,7 +2036,7 @@ function createCommonServer(options = {}) {
   function applySize(cols, rows) {
     if (lastSize?.cols === cols && lastSize.rows === rows) return;
     lastSize = { cols, rows };
-    resizeAgent(cols, rows);
+    if (!exited && !waitingForFiles) resizeAgent(cols, rows);
   }
 
   function fitVisibleTerminals() {
@@ -2050,26 +2050,20 @@ function createCommonServer(options = {}) {
     applySize(cols, rows);
   }
 
-  function leaveTerminal(socket, workspace = false) {
+  function leaveTerminal(socket) {
     const left = visibleSizes.delete(socket);
     if (visibleSizes.size) {
       if (left) fitVisibleTerminals();
       return;
     }
-    if (workspace && (left || !lastSize)) applySize(80, 24);
-    if (!left) return;
+    // A redraw can repeat a whole conversation. Leave a usable grid alone.
+    if (!left || !lastSize || (lastSize.cols >= 80 && lastSize.rows >= 24)) return;
     // Allow a reload to reconnect without reflowing the prompt twice.
     restoreSizeTimer = setTimeoutImpl(() => {
       restoreSizeTimer = null;
       if (!visibleSizes.size) applySize(120, 32);
     }, 3000);
     restoreSizeTimer?.unref?.();
-  }
-
-  function clientSize(socket, message) {
-    if (message.workspace === true) return leaveTerminal(socket, true);
-    visibleSizes.set(socket, { cols: message.cols, rows: message.rows });
-    fitVisibleTerminals();
   }
 
   function handleAgent(socket) {
@@ -2093,23 +2087,26 @@ function createCommonServer(options = {}) {
         if (handoverProblem) safeSend(socket, handoverFrame());
         return;
       }
+      // Geometry outlives the process. A replacement must start with the
+      // current viewers even when input is suspended during the transition.
+      if (message.type === 'terminal-hidden') return leaveTerminal(socket);
+      if (message.type === 'resize') {
+        if (message.workspace === true) return leaveTerminal(socket);
+        if (Number.isInteger(message.cols) && Number.isInteger(message.rows) && message.cols > 0 && message.rows > 0) {
+          visibleSizes.set(socket, { cols: message.cols, rows: message.rows });
+          fitVisibleTerminals();
+        }
+        return;
+      }
       if (exited) return;
       if (waitingForFiles) {
-        if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-          clientSize(socket, message);
-          return;
-        }
         safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
         return;
       }
       if (runtimeDraining) {
-        // Native startup still needs terminal negotiation and geometry. They carry no prompt
+        // Native startup still needs terminal replies. They carry no prompt
         // text; blocking them can leave a correctly reserved target unable to draw its input.
         if (providerTargetRequest || providerSourceRequest) {
-          if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-            clientSize(socket, message);
-            return;
-          }
           if (message.type === 'input' && typeof message.data === 'string' && isTerminalReply(message.data)) {
             term?.write(message.data); return;
           }
@@ -2146,8 +2143,6 @@ function createCommonServer(options = {}) {
             socket.emit('message', JSON.stringify({ type: 'input', data: key }));
           }
         })();
-      } else if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-        clientSize(socket, message);
       }
     });
     socket.on('close', () => { leaveTerminal(socket); clients.delete(socket); removeActivityClient(socket); });

@@ -113,3 +113,21 @@ test('a fleet delivery during prompt inspection keeps the session open', async (
   const inbox = await requestHttp(h, 'GET', '/agenthub/mod/inbox', mod, '', '127.0.0.1');
   assert.equal(JSON.parse(inbox.body).messages[0].body, message.body);
 });
+
+test('leaving a phone terminal during a drain releases its size without admitting input', async () => {
+  let clock = 10000;
+  const h = createHarness(env, { turnHooks: true }, { now: () => clock });
+  const phone = new FakeSocket(), desktop = new FakeSocket();
+  for (const socket of [phone, desktop]) h.runtime.webSocketServer.connect(socket, '/');
+  phone.emit('message', JSON.stringify({ type: 'resize', cols: 40, rows: 7 }));
+  for (const event of ['prompt', 'stop'])
+    await requestHttp(h, 'POST', '/agenthub/turn', headers, JSON.stringify({ event }), '127.0.0.1');
+  clock += 3000;
+  assert.equal((await requestHttp(h, 'POST', '/agenthub/runtime-drain', { ...headers, 'X-Agent-Idle-Pause': '1' })).status, 200);
+  phone.emit('message', JSON.stringify({ type: 'resize', cols: 80, rows: 24, workspace: true }));
+  phone.emit('message', JSON.stringify({ type: 'input', data: 'later' }));
+  assert.deepEqual(h.terminals[0].writes, []);
+  assert.equal((await requestHttp(h, 'DELETE', '/agenthub/runtime-drain', headers)).status, 200);
+  desktop.emit('message', JSON.stringify({ type: 'resize', cols: 150, rows: 30 }));
+  assert.deepEqual(h.terminals[0].resizes.at(-1), [150, 30]);
+});

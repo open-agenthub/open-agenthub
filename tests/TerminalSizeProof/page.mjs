@@ -19,7 +19,7 @@ try {
     }[new URL(route.request().url()).pathname] || [] }))
     await page.routeWebSocket('**/ws/**', ws => ws.onMessage(data => {
       const frame = JSON.parse(data)
-      if (frame.type === 'resize') sizes.push(frame)
+      if (frame.type === 'resize' || frame.type === 'terminal-hidden') sizes.push(frame)
       if (frame.type === 'subscribe') ws.send(JSON.stringify({
         type: 'agenthub', subtype: 'activity', state: 'idle', source: 'hooks', ready: true
       }))
@@ -38,10 +38,23 @@ try {
       await page.waitForTimeout(500)
     }
     const workspace = { type: 'resize', cols: 80, rows: 24, workspace: true }
-    assert.deepEqual(sizes.at(-1), workspace)
+    assert.deepEqual(sizes, [])
     await view('terminal')
     const full = sizes.at(-1)
     assert.ok(!full.workspace)
+    if (!phone) {
+      // Headless tabs stay visible. Exercise the same DOM event with a five-second absence.
+      const hidden = value => page.evaluate(hidden => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }, value)
+      await hidden(true)
+      await page.waitForTimeout(5000)
+      assert.deepEqual(sizes.at(-1), { type: 'terminal-hidden' })
+      await hidden(false)
+      await page.waitForTimeout(500)
+      assert.deepEqual(sizes.at(-1), full)
+    }
     if (phone) {
       await page.locator('.xterm-helper-textarea').first().focus()
       await resize(height - 320)
@@ -52,8 +65,10 @@ try {
     }
     await view('chat')
     await resize(height)
-    assert.deepEqual(sizes.at(-1), workspace)
-    console.log(width, theme, sizes.map(s => s.cols + 'x' + s.rows))
+    assert.deepEqual(sizes.at(-1), phone ? workspace : { type: 'terminal-hidden' })
+    await view('terminal')
+    assert.deepEqual(sizes.at(-1), full)
+    console.log(width, theme, sizes.map(s => s.cols ? s.cols + 'x' + s.rows : s.type))
     await page.close()
   }
 } finally { await browser.close() }

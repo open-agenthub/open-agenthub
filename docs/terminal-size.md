@@ -1,15 +1,21 @@
 # Agent terminal size
 
 The agent has one PTY. Use the minimum width and height across writable clients
-currently showing that terminal so all of them can read it. Read-only viewers
-still send no sizes. Shell tabs have independent PTYs.
+currently showing that terminal. Read-only viewers send no sizes. Shell tabs
+have independent PTYs. With two people a narrow phone can shorten the desktop
+layout. Forcing a minimum of 24 rows hid the prompt on a seven-row phone in
+both real CLIs. Cursor positioning writes to screen cells, so the missing rows
+were not available in scrollback. See tests/TerminalSizeProof.
 
-A hidden terminal sends a Workspace hint with 80 columns and 24 rows. Older
-runtimes understand the dimensions alone. New runtimes ignore Workspace sizes
-while another terminal is visible. After the last terminal leaves, allow three
-seconds for a reconnect before returning to the startup size of 120 by 32.
-A fresh Workspace uses 80 by 24 as before.
+Leaving a terminal sends a visibility change. Below 80 columns or 24 rows the
+page includes an 80 by 24 fallback for older runtimes. New runtimes use only
+the visibility change. A fresh Workspace sends no dimensions.
 
-Using the last resize alone left a hidden phone in control. A page-only fix
-would miss a lost connection. Resetting on every disconnect would redraw the
-prompt during reloads and override other people's visible terminals.
+Keep an adequate grid even after the last visible terminal leaves. A redraw
+can repeat the conversation in scrollback. Only a small grid returns to the
+startup size of 120 by 32, once, after three seconds without a visible terminal.
+This gives a reload time to reconnect. Using the last resize alone left a
+hidden phone in control. A page-only fix would miss a lost connection.
+
+The runtime records visibility and dimensions even between processes so the
+replacement starts at the right size.

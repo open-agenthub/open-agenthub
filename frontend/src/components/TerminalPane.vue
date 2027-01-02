@@ -35,7 +35,7 @@ let disposed = false
 let inputRegistered = false
 let connectionGeneration = 0
 let fitFrame = 0
-let lastWorkspace = false
+let lastWorkspace = true
 let lastSentCols = 0
 let lastSentRows = 0
 let cancelSubmission
@@ -231,15 +231,21 @@ function showPasteNotice(text) {
 
 function resize(force = false) {
   if (!term) return
-  // Older runtimes use the dimensions even when they ignore the visibility hint.
-  const workspace = props.kind === 'agent' && (!props.active || document.hidden)
-  const cols = workspace ? 80 : term.cols
-  const rows = workspace ? 24 : term.rows
-  if (!force && workspace === lastWorkspace && cols === lastSentCols && rows === lastSentRows) return
-  lastWorkspace = workspace
-  lastSentCols = cols
-  lastSentRows = rows
-  send({ type: 'resize', cols, rows, ...(workspace && { workspace: true }) })
+  if (props.kind === 'agent' && (!props.active || document.hidden)) {
+    if (lastWorkspace) return
+    lastWorkspace = true
+    // Older runtimes ignore a visibility-only frame. Give them a fallback
+    // size only when leaving a small grid, never on a fresh Workspace.
+    send(lastSentCols < 80 || lastSentRows < 24
+      ? { type: 'resize', cols: 80, rows: 24, workspace: true }
+      : { type: 'terminal-hidden' })
+    return
+  }
+  if (!force && !lastWorkspace && term.cols === lastSentCols && term.rows === lastSentRows) return
+  lastWorkspace = false
+  lastSentCols = term.cols
+  lastSentRows = term.rows
+  send({ type: 'resize', cols: term.cols, rows: term.rows })
 }
 
 function visibilityChanged() {

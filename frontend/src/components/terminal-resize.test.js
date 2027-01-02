@@ -515,6 +515,21 @@ describe('terminal fit/resize stability', () => {
     expect(mocks.sockets[0].sent.filter(f => f.type === 'resize')).toHaveLength(1)
   })
 
+  it('does not send a fallback size when a large terminal leaves the screen', async () => {
+    const wrapper = await mountRunningPane()
+    setHostSize(wrapper, 1440, 900)
+    mocks.dims = { cols: 180, rows: 45 }
+    mocks.observers[0].callback()
+    runFrame()
+    const sent = mocks.sockets[0].sent
+    await wrapper.setProps({ active: false })
+    expect(sent.at(-1)).toEqual({ type: 'terminal-hidden' })
+    await wrapper.setProps({ active: true })
+    runFrame()
+    expect(sent.at(-1)).toEqual({ type: 'resize', cols: 180, rows: 45 })
+    wrapper.unmount()
+  })
+
   it('leaves the keyboard grid and announces the same grid again when reopened', async () => {
     const wrapper = await mountRunningPane()
     setHostSize(wrapper, 360, 420)
