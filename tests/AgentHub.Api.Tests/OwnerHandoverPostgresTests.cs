@@ -814,6 +814,54 @@ public class OwnerHandoverPostgresTests
         Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM owner_handovers"));
     }
 
+    /// <summary>The message of a run that waited when the next one began (#1150) is the old owner's.</summary>
+    [PostgreSqlFact]
+    public async Task A_result_that_still_waits_is_sent_to_nobody_after_a_handover()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var completions = new ChatCompletions(db.Config);
+        await completions.InitializeAsync();
+        async Task QueueAsync(string text)
+        {
+            var session = (await sessions.GetByIdAsync("s1"))!;
+            session.Mode = AgentHub.Api.Models.SessionMode.Scheduled;
+            await completions.QueueAsync(session, "telegram", text, default);
+            await completions.ResetAsync("s1", true, default);
+        }
+        await QueueAsync("the old owner's result");
+        var handover = db.Service(new FakeRuntime(), new MemoryStorage());
+        await handover.ApplyAsync("root", (await handover.PreviewAsync("root", From, To, false, default)).Token!, default);
+        await QueueAsync("the new owner's result");
+        Assert.Equal(2, await db.ScalarAsync("SELECT count(*) FROM chat_earlier_results"));
+        await db.ExecuteAsync("UPDATE chat_earlier_results SET due = now()");
+
+        var chat = new Chat();
+        using var worker = new ChatCompletionWorker(completions, sessions, [chat], NullLogger<ChatCompletionWorker>.Instance);
+        await worker.StartAsync(default);
+        // The old one is taken first, so it has been decided when the new one arrives.
+        await chat.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await worker.StopAsync(default);
+        Assert.Equal([(To, "the new owner's result")], chat.Sent);
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM chat_earlier_results"));
+    }
+
+    private sealed class Chat : ICompletionObserver
+    {
+        public readonly List<(string Owner, string Text)> Sent = [];
+        public readonly TaskCompletionSource Arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Enabled => true;
+        public string Platform => "telegram";
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) => Task.CompletedTask;
+        public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct)
+        {
+            Sent.Add((session.Owner, message));
+            if (message.StartsWith("the new")) Arrived.TrySetResult();
+            return Task.CompletedTask;
+        }
+    }
+
     /// <summary>A reply from the old owner's chat waits for a session that lost its pod. It holds no lock the handover looks at.</summary>
     [PostgreSqlTheory]
     [InlineData(true), InlineData(false)]
