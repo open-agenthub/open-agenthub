@@ -3,11 +3,13 @@
 const fs = require('node:fs');
 
 const { KnownHashes, baselineFile, sha256 } = require('../common/credential-install');
-const { exportFromSqlite, validStore } = require('./sync-auth-profiles');
+const { exportStore, validStore } = require('./sign-in');
 
 const MAX_CREDENTIAL_BYTES = 64 * 1024;
+// Below the time the server waits for it (WATCHER_FLUSH_WAIT_MS).
+const SHUTDOWN_FLUSH_MS = 5000;
 
-// Pinned from OpenClaw 2026.7.1-2 auth-profiles store (logical JSON / SQLite store_json):
+// The sign-ins as OpenClaw 2026.12 stores and imports them:
 // { version?: number, profiles: { [id]: credential }, order?: { [provider]: string[] } }
 function validCredential(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_CREDENTIAL_BYTES) return false;
@@ -24,7 +26,7 @@ function watchCredential(options) {
     fetchImpl = globalThis.fetch, logger = console,
     fsImpl = fs, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
     unrefTimer = true, expectCreate = false, baselineHash, baselineFile: baselinePath,
-    exportImpl = exportFromSqlite
+    exportImpl = exportStore
   } = options || {};
   if (!source || !callbackUrl || !callbackToken || typeof fetchImpl !== 'function') {
     throw new Error('Credential watcher requires source, callback URL, callback token, and fetch');
@@ -36,6 +38,7 @@ function watchCredential(options) {
   // entrypoint's restore, or a swap by the session agent) and must not be echoed back.
   const known = new KnownHashes(hasBaseline ? baselineHash : undefined);
   let stopped = false;
+  let unreadable = false;
   let active = Promise.resolve();
 
   async function readBounded() {
@@ -54,10 +57,15 @@ function watchCredential(options) {
   async function runPoll() {
     if (stopped) return;
     if (baselinePath && known.adopt(baselinePath, fsImpl)) initialized = true;
-    // OpenClaw persists to SQLite; export store_json into the watched JSON before each poll.
+    // OpenClaw keeps a renewed sign-in in its database; copy it into the watched file before each look.
     try {
       if (typeof exportImpl === 'function') exportImpl();
-    } catch { /* best-effort sidecar sync */ }
+      unreadable = false;
+    } catch (error) {
+      // The hub keeps the last sign-in it has. Said once, not every 30 seconds.
+      if (!unreadable) logger.warn('[openclaw-auth] A renewed sign-in cannot be read: ' + error.message);
+      unreadable = true;
+    }
 
     let body;
     try {
@@ -110,6 +118,11 @@ function watchCredential(options) {
   return {
     ready,
     poll,
+    /** One last look before the pod goes away. A provider can spend the old token when it renews one, and OpenClaw's database is not saved. */
+    async flush() {
+      if (stopped) return;
+      await Promise.race([poll(), new Promise(resolve => setTimeout(resolve, SHUTDOWN_FLUSH_MS).unref?.())]);
+    },
     stop() {
       stopped = true;
       clearIntervalImpl(timer);
@@ -128,7 +141,8 @@ if (require.main === module) {
     unrefTimer: false
   });
   for (const signal of ['SIGTERM', 'SIGINT']) {
-    process.once(signal, () => {
+    process.once(signal, async () => {
+      await watcher.flush();
       watcher.stop();
       process.exit(0);
     });

@@ -24,7 +24,7 @@ const { createWorkReport, REPORT_MS: WORK_REPORT_MS, SEND_TIMEOUT_MS: WORK_SEND_
 const HANDOVER_VERIFY_MS = 10_000;
 const { createContextClear } = require('./context-clear');
 const { createLimitDetector, stripAnsi, toIso } = require('./limit-detector');
-const { signatureScript, archiveScript, uploadArgs, stateExcludes } = require('./state-archive');
+const { signatureScript, archiveScript, stagedArchiveScript, uploadArgs, stateExcludes, PERSIST_STEP_SECONDS } = require('./state-archive');
 const { createSecretMask } = require('./secret-mask');
 const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
@@ -747,10 +747,10 @@ function createCommonServer(options = {}) {
   function persistenceFrame() {
     return JSON.stringify({ type: 'agenthub', subtype: 'persistence', withheld: stateWithheld, ...(historyGap ? { historyGap: true } : {}) });
   }
-  function setStateWithheld(value) {
+  function setStateWithheld(value, why = 'sign-in data present or privacy scan incomplete') {
     if (stateWithheld === value) return;
     stateWithheld = value;
-    console.warn(value ? '[agent] State not saved: sign-in data present or privacy scan incomplete.' : '[agent] State saving resumed.');
+    console.warn(value ? '[agent] State not saved: ' + why + '.' : '[agent] State saving resumed.');
     for (const socket of activityClients) safeSend(socket, persistenceFrame());
   }
   // Leads the exit reason, so the failed session says why instead of showing the CLI's last
@@ -928,6 +928,16 @@ function createCommonServer(options = {}) {
   // failed one is retried on the next tick instead of waiting out the interval. The final run
   // (agent exit, SIGTERM) archives without asking: it is the last chance, and it must not
   // depend on the change detection being right.
+  const unsavedNames = new Set();
+  let toldState = '';
+  function tellStateOnce(text) {
+    if (text === toldState) return;
+    toldState = text;
+    console.error('[agent] ' + text);
+    const line = '\r\n[agent] ' + text + '\r\n';
+    remember(line);
+    broadcast(line);
+  }
   function persistState(final, done) {
     if (!statePut) return done && done(new Error('state storage unavailable'));
     const archive = signature => {
@@ -961,7 +971,7 @@ function createCommonServer(options = {}) {
         catch { console.warn('[agent] Archive scratch cleanup failed.'); }
         if (done) done(error);
       };
-      execFile('/bin/sh', ['-c', archiveScript(driver), 'sh', file], { cwd: home }, archiveError => {
+      const archived = archiveError => {
         if (archiveError) return finish(archiveError);
         const upload = () => {
           const pending = signInPrivacy.flush();
@@ -983,6 +993,25 @@ function createCommonServer(options = {}) {
             setStateWithheld(true);
             finish(new Error('sign-in snapshot could not be sanitized'));
           });
+      };
+      if (!driver.stateStage) return void execFile('/bin/sh', ['-c', archiveScript(driver), 'sh', file], { cwd: home }, archived);
+      // A failure uploads nothing, so the save before stays as it is.
+      const staged = require('node:path').join(directory, 'staged'), names = require('node:path').join(directory, 'names');
+      execFile(process.execPath, [driver.stateStage, 'stage', staged, names], { cwd: home, env, timeout: PERSIST_STEP_SECONDS * 1000 }, (error, stdout, stderr) => {
+        if (error) {
+          const reason = /^\[\w+\] (.{1,200})$/m.exec(String(stderr || ''))?.[1] || 'it took too long or ended early';
+          tellStateOnce('The conversation is not being saved: ' + reason + '. What was saved before stays.');
+          // Nobody may be looking at the terminal. The page shows this and asks before a pause.
+          setStateWithheld(true, 'it could not be prepared');
+          return finish(new Error('state could not be prepared'));
+        }
+        for (const name of String(stdout || '').split('\n').filter(Boolean)) {
+          if (unsavedNames.has(name)) continue;
+          unsavedNames.add(name);
+          console.warn('[agent] Not part of the saved state, and not known: ' + name);
+        }
+        toldState = '';
+        execFile('/bin/sh', ['-c', stagedArchiveScript(driver), 'sh', file, home, names, staged], { cwd: home }, archived);
       });
     };
     if (final) return archive(null);

@@ -139,6 +139,9 @@ function validateDriver(driver) {
       }
     }
   }
+  if (driver.stateStage !== undefined && !(typeof driver.stateStage === 'string' && require('node:path').isAbsolute(driver.stateStage))) {
+    throw new Error('Agent driver stateStage must be the absolute path of a script');
+  }
   const capabilities = driver.attachmentCapabilities;
   const capabilityNames = ['localImagePaths', 'mcpImages', 'nativeImages'];
   if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities) ||

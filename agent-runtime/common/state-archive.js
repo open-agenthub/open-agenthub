@@ -62,9 +62,19 @@ function archiveScript(driver) {
     'if [ $? -le 1 ]; then mv -f "$1.part" "$1"; else rm -f "$1.part"; exit 1; fi';
 }
 
+// The same for a driver that says itself what is saved (driver.stateStage). $1: the archive, $2: the home directory, $3: a
+// list of paths below it, each ended by a zero byte, $4: a folder with what has to be copied first, like a database in use.
+function stagedArchiveScript(driver) {
+  const excludeArgs = stateExcludes(driver).map(entry => '--exclude="' + entry + '"').join(' ');
+  return 'nice -n 10 timeout ' + PERSIST_STEP_SECONDS +
+    ' tar -I \'gzip -1\' -cf "$1.part" ' + excludeArgs + ' -C "$2" --null --files-from="$3" -C "$4" "' +
+    driver.stateDir + '" 2>/dev/null; ' +
+    'if [ $? -le 1 ]; then mv -f "$1.part" "$1"; else rm -f "$1.part"; exit 1; fi';
+}
+
 // curl's argument list for one presigned PUT, run without a shell.
 function uploadArgs(file, url, insecure = false) {
   return ['-fsS', ...(insecure ? ['-k'] : []), '--max-time', String(PERSIST_STEP_SECONDS), '-T', file, url];
 }
 
-module.exports = { PERSIST_STEP_SECONDS, stateExcludes, signatureScript, archiveScript, uploadArgs };
+module.exports = { PERSIST_STEP_SECONDS, stateExcludes, signatureScript, archiveScript, stagedArchiveScript, uploadArgs };

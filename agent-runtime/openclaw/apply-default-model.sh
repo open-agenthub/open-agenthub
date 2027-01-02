@@ -35,8 +35,13 @@ process.stdin.on("end", () => process.stdout.write(providerFromProfiles(input) |
 
   # --all because without it the catalogue lists only already-configured models, which on a fresh
   # state directory is just the OpenAI default this exists to move away from.
+  #
+  # Since 2026.11 a provider can be missing from the stored catalogue until it is asked for once; Anthropic is. --refresh
+  # also brings OpenClaw's built-in list when the provider cannot be reached. Only then, because it asks the provider.
   local model
   if ! model="$(openclaw models list --all --plain --provider "$provider" 2>/dev/null \
+      | node "$helper" "$provider" 2>/dev/null)" &&
+     ! model="$(timeout 30 openclaw models list --all --plain --refresh --provider "$provider" 2>/dev/null \
       | node "$helper" "$provider")"; then
     echo "[openclaw] OpenClaw offers no model for provider '$provider' in this build." >&2
     return 1
