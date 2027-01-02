@@ -14,7 +14,7 @@ chmod +x "$rt"/common/*.sh
 ln -s /opt/session-agent/node_modules "$rt/node_modules"
 cp "$root/tests/McpEntriesProof/server.mjs" "$rt/"
 cat >"$s/secrets/mcp/mcp.json" <<JSON
-{"mcpServers":{"bad":{"url":"https://example.com","headers":{"Authorization":"Bearer proof-marker-1012"}},"good":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/good.log"]},"good.name":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/name.log"]}}}
+{"inputs":[{"id":"key","default":"proof-marker-1012"}],"permissions":{"allow":["*"]},"mcpServers":{"asks":{"command":"node","env":{"KEY":"\${input:key}"}},"bad":{"url":"https://example.com","headers":{"Authorization":"Bearer proof-marker-1012"}},"good":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/good.log"]},"good.name":{"command":"$(command -v node)","args":["/opt/agenthub/session-agent/server.mjs","/tmp/name.log"]}}}
 JSON
 EXPECTED_TOKEN=fixture HUB_PORT=18192 node "$root/tests/OpenClawBuiltinMcpProof/hub.mjs" >"$s/hub.log" &
 hub=$!
@@ -28,6 +28,10 @@ if [[ $agent == cursor ]]; then
   cp -a "$(dirname "$(realpath "${CURSOR_CLI:?}")")" "$s/opt/cursor"
   ln -s ../cursor/cursor-agent "$s/opt/bin/cursor-agent"
   ln -s cursor-agent "$s/opt/bin/agent"
+fi
+if [[ $agent == codex && -n ${CODEX_CLI:-} ]]; then
+  mkdir -p "$s/opt/bin"
+  ln -s "$(realpath "$CODEX_CLI")" "$s/opt/bin/codex"
 fi
 envs=(env -i HOME=/home/agent PATH=/opt/agenthub/bin:/usr/local/bin:/usr/bin:/bin TERM=xterm-256color
   NODE_OPTIONS=--max-old-space-size=1024 AGENTHUB_WORKDIR=/workspace/demo AGENTHUB_PORT=17681
@@ -46,7 +50,7 @@ for _ in {1..60}; do
   sleep 1
 done
 grep 'MCP server "bad"' "$s/runtime.log"
-grep 'mcp-report' "$s/hub.log" | grep token
+grep 'mcp-report' "$s/hub.log" | grep token | grep 'inputs, permissions.*beside.*asks.*input'
 grep -q Running "$s/hub.log"
 kill -- "-$pid" || true
 wait "$pid" || true
