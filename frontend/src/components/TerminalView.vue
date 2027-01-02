@@ -15,6 +15,7 @@ import ApprovalDetails from './workspace/ApprovalDetails.vue'
 import CliMenuNotice from './workspace/CliMenuNotice.vue'
 import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
+import StopRun from './workspace/StopRun.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
 import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
 import { visibleText } from '../lib/visible-text.js'
@@ -454,6 +455,8 @@ const sendBusy = ref(false)
 const sendNote = ref('')
 const showSendMessage = computed(() => showMessages.value && isLive.value)
 const unattended = computed(() => isUnattended(props.session))
+const canStopRun = computed(() => unattended.value && props.session.phase === 'Running' && !props.session.stoppedBy &&
+  !props.session.waitingForFiles && !props.sharedToken && capabilities.value.canWrite)
 const canPush = computed(() => canPushMessage(props.session))
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
 watch(sendPriority, urgent => { if (!urgent) sendInterrupt.value = false })
@@ -1212,7 +1215,11 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
-        <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+        <WorkspaceActivity v-if="!isChat" :class="{ 'said-below': activityRepeated && !canStopRun }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn">
+          <template v-if="canStopRun" #stop>
+            <StopRun :key="session.id" :session="session" @refresh="emit('runtime-updated')" />
+          </template>
+        </WorkspaceActivity>
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
@@ -1704,6 +1711,7 @@ function interruptWorkspaceAgent() {
   .phone-head > .title { flex: 1; }
   .bars-hidden .show-bars { position: absolute; z-index: 3; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; place-items: center; width: 52px; height: 52px; padding: 0;
     border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 16px var(--shadow-md); }
+  .bars-hidden .terminal-stack:has(.stop) .show-bars { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
   .bars-hidden .show-bars.worded { grid-auto-flow: column; gap: 6px; width: auto; height: 44px; padding: 0 16px; border-radius: 22px; font-size: 14px; }
   /* A question's sheet has its own field and stands where the composer was; "Later" brings that back. */
   .sheet-open .terminal-stack :deep(.message-composer) { display: none; }

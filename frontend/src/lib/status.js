@@ -95,6 +95,7 @@ export function questionTooltip(session) {
 
 /** The status as a person reads it. Someone who can only watch never has a turn. */
 export function statusLabel(session) {
+  if (session?.stoppedBy) return 'Stopped by ' + session.stoppedBy
   if (session?.scheduleState === 'missing') return 'No schedule'
   const status = sessionStatus(session)
   return status === YOUR_TURN && session.accessRole === 'Viewer' ? 'Waiting for an answer' : status
@@ -138,6 +139,7 @@ export function sessionMark(session) {
  *  the list carries no progress or result, so none is suggested. */
 export function sessionLine(session, now = new Date(), asking = false) {
   if (!session) return ''
+  if (session.stoppedBy) return statusLabel(session)
   if (session.questionOpen || asking) return 'Waiting for your answer'
   if (session.questionPending) return statusLabel(session)
   if (session.scheduleState === 'missing') return 'No schedule'

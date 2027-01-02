@@ -148,6 +148,8 @@ export const api = {
   findShareRecipients: (id, query) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
   controlHistory: id => req('GET', `/sessions/${encodeURIComponent(id)}/control-history`),
   getSession: (id) => req('GET', `/sessions/${id}`),
+  checkRunStop: id => req('GET', `/sessions/${encodeURIComponent(id)}/stop-run`, null, null, { cache: 'no-store' }),
+  stopRun: (id, target) => req('POST', `/sessions/${encodeURIComponent(id)}/stop-run`, target),
   sessionCommands: id => req('GET', `/sessions/${encodeURIComponent(id)}/commands`),
   // Account-aware model lists (#461): the caller's stored catalog for an account, a refresh through
   // one of their running sessions on it, and a session's own catalog.
