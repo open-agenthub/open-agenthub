@@ -1884,6 +1884,7 @@ function createCommonServer(options = {}) {
       return;
     }
 
+    if (lastSize) signInPrivacy.resize(lastSize.cols, lastSize.rows);
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
       // The program's environment can be a copy from before the wait for files, which added them to the task.
@@ -2049,7 +2050,7 @@ function createCommonServer(options = {}) {
   function applySize(cols, rows) {
     if (lastSize?.cols === cols && lastSize.rows === rows) return;
     lastSize = { cols, rows };
-    if (!exited && !waitingForFiles && term !== enlargedPicker) resizeAgent(cols, rows);
+    if (!exited && !waitingForFiles && !(enlargedPicker && term === enlargedPicker)) resizeAgent(cols, rows);
   }
 
   function fitVisibleTerminals() {
