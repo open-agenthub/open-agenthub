@@ -38,13 +38,17 @@ public class RunReportTests
         var second = new RunStops(db.Configuration);
         Assert.Null(await first.ReserveAsync(current, "bob", B, "pod", default));
         var stop = Assert.IsType<RunStop>(await first.ReserveAsync(current, "bob", A, "pod", default));
-        Assert.Null(await second.ReserveAsync(current, "alice", A, "pod", default));
+        // Bob's hub timed out before delivery. The owner can still forward the same request.
+        Assert.Equal(stop, await second.ReserveAsync(current, "alice", A, "pod", default));
         Assert.Equal(stop, await second.ReserveAsync(current, "bob", A, "pod", default));
         Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.RunStop!.StoppedBy);
         var other = new Hub(db, runs, routine ? A : null, "pod");
         var end = new InternalController.StatusBody("Succeeded", StopId: stop.Id);
-        await other.Controller.Status("s1", end with { StopId = "wrong" }, default);
-        Assert.Equal("Running", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+        if (!routine)
+        {
+            hub.Controller.Request.Headers["X-Agent-Launch"] = A;
+            other.Controller.Request.Headers["X-Agent-Launch"] = A;
+        }
         await other.Controller.Status("s1", end, default);
         await hub.Controller.Status("s1", end, default);
         var done = (await db.Sessions.GetByIdAsync("s1"))!;
@@ -56,6 +60,42 @@ public class RunReportTests
         if (routine) await new Hub(db, new FakeRuns(B), B).StatusAsync("Running");
         else await db.Sessions.BeginModelLaunchAsync("s1", done.CallbackToken, B);
         Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.RunStop);
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task MissingReservationStillEndsTheCurrentRun(bool routine)
+    {
+        await using var db = await SceneAsync();
+        if (!routine)
+        {
+            var task = (await db.Sessions.GetByIdAsync("s1"))!;
+            task.Mode = SessionMode.Autonomous;
+            await db.Sessions.UpsertAsync(task);
+            await db.Sessions.BeginModelLaunchAsync("s1", task.CallbackToken, A);
+        }
+        var hub = new Hub(db, new FakeRuns(A), routine ? A : null, "pod");
+        await hub.StatusAsync("Running");
+        var current = (await db.Sessions.GetByIdAsync("s1"))!;
+        var stop = Assert.IsType<RunStop>(await new RunStops(db.Configuration).ReserveAsync(current, "bob", A, "pod", default));
+        await db.ExecuteAsync("UPDATE sessions SET run_stop=NULL WHERE id='s1'");
+        var end = new InternalController.StatusBody("Succeeded", Summary: "Done", StopId: stop.Id);
+        if (!routine)
+        {
+            hub.Controller.Request.Headers["X-Agent-Launch"] = B;
+            await hub.Controller.Status("s1", end, default);
+            Assert.Equal("Running", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+            hub.Controller.Request.Headers["X-Agent-Launch"] = A;
+        }
+        await hub.Controller.Status("s1", end, default);
+        var done = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal("Succeeded", done.Status);
+        Assert.Null(done.RunStop);
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
+        var notice = await new ChatCompletions(db.Configuration).ClaimAsync(default);
+        Assert.Contains("Done", notice?.Text);
+        Assert.DoesNotContain("Stopped by", notice?.Text);
     }
 
     [PostgreSqlFact]

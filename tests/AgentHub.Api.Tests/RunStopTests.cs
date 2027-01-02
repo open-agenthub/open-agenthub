@@ -19,6 +19,8 @@ public class RunStopTests
     {
         public SessionAccessLevel Level = SessionAccessLevel.Owner;
         public bool Old;
+        public bool TimeOut;
+        public readonly List<string> Requests = [];
         public int Sent;
         public Task<SessionAccessResult?> ResolveUserAsync(string principal, string id, CancellationToken ct = default)
             => Task.FromResult<SessionAccessResult?>(new(session, Level, null));
@@ -42,6 +44,8 @@ public class RunStopTests
             Assert.Equal("launch", request.Headers.GetValues("X-Agent-Launch").Single());
             Assert.Equal("pod", request.Headers.GetValues("X-Agent-Pod").Single());
             var stopId = request.Headers.GetValues("X-Stop-Id").Single();
+            Requests.Add(stopId);
+            if (TimeOut) throw new TaskCanceledException();
             return Task.FromResult(new HttpResponseMessage { Content = JsonContent.Create(new { stopId }) });
         }
     }
@@ -74,7 +78,17 @@ public class RunStopTests
         scene.Level = SessionAccessLevel.Collaborator;
         Assert.IsType<ConflictObjectResult>(await controller.Stop("s1", target with { Pod = "earlier" }, default));
         Assert.Equal(0, scene.Sent);
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "bob")], "test"));
+        scene.TimeOut = true;
+        Assert.Equal(503, Assert.IsType<ObjectResult>(await controller.Stop("s1", target, default)).StatusCode);
+        scene.TimeOut = false;
+        scene.Level = SessionAccessLevel.Owner;
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim("preferred_username", "alice")], "test"));
         Assert.IsType<NoContentResult>(await controller.Stop("s1", target, default));
-        Assert.Equal(1, scene.Sent);
+        Assert.Equal(2, scene.Sent);
+        Assert.Equal(scene.Requests[0], scene.Requests[1]);
+        var pending = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.True(await new RunStops(db.Configuration).FinishAsync(pending, "launch", pending.RunStop, default));
+        Assert.Equal("bob", (await db.Sessions.GetByIdAsync("s1"))!.RunStop!.StoppedBy);
     }
 }

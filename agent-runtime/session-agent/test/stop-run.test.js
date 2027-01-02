@@ -85,4 +85,5 @@ test('a rejected cleanup still saves state and confirms the stop', async t => {
   assert.ok(h.commands.some(c => c.args.includes('https://example.com/state')));
   const report = h.requests.filter(r => r.url.endsWith('/status')).at(-1);
   assert.equal(JSON.parse(report.options.body).stopId, stopId);
+  assert.equal(report.options.headers['X-Agent-Launch'], 'launch');
 });

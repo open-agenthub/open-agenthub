@@ -52,12 +52,11 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
                 question_title = CASE WHEN @ends THEN NULL ELSE question_title END,
                 failure_reason = CASE WHEN NOT @ends THEN failure_reason WHEN @blocked IS NOT NULL THEN @blocked
                     WHEN failure_reason = run_blocked_reason THEN NULL ELSE failure_reason END,
-                run_stop = CASE WHEN @stop IS NOT NULL THEN jsonb_set(run_stop,ARRAY['Confirmed'],'true')
+                run_stop = CASE WHEN run_stop->>'Id'=@stop THEN jsonb_set(run_stop,ARRAY['Confirmed'],'true')
                     WHEN @ends THEN NULL ELSE run_stop END,
                 run_ended = run_ended OR (@ends AND NOT @unrecorded AND run_uid IS NOT NULL)
             WHERE id = @id AND {Unchanged} AND NOT (@unrecorded AND @ends AND status = @status)
-                AND (@stop IS NULL OR run_stop->>'Id'=@stop)
-            RETURNING CASE WHEN run_blocked_uid = run_uid AND NOT @unrecorded THEN run_blocked_reason ELSE '' END
+            RETURNING CASE WHEN run_blocked_uid = run_uid AND NOT @unrecorded THEN run_blocked_reason ELSE '' END, run_stop IS NOT NULL
             """, conn, tx))
         {
             Bind(claim, session.Id, entry);
@@ -65,7 +64,12 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
             claim.Parameters.AddWithValue("ends", ends);
             claim.Parameters.Add(new NpgsqlParameter("stop", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)report.StopId ?? DBNull.Value });
             claim.Parameters.Add(new NpgsqlParameter("blocked", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)report.Blocked ?? DBNull.Value });
-            if (await claim.ExecuteScalarAsync(ct) is not string blocked) return false;
+            await using var result = await claim.ExecuteReaderAsync(ct);
+            if (!await result.ReadAsync(ct)) return false;
+            var blocked = result.GetString(0);
+            // Roll back the prepared notice too. The next report sees the ordinary end.
+            if (report.StopId is not null && !result.GetBoolean(1))
+                throw new RunUnsettledException("the stop changed meanwhile");
             // Blocked while the notices were written: they and the status say another end. The pod repeats the report.
             if (ends && report.StopId is null && blocked != (report.Blocked ?? "")) throw new RunUnsettledException("the run was blocked meanwhile");
         }

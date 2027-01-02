@@ -243,9 +243,12 @@ public sealed class InternalController : AgentResponseController
 
         if (body.StopId is not null)
         {
-            if (_stops is null || rec.Mode != SessionMode.Autonomous || body.Status != SessionStatus.Succeeded ||
-                rec.RunStop is not { } stop || stop.Id != body.StopId ||
-                !await _stops.FinishAsync(rec, stop, ct)) return NoContent();
+            if (_stops is null || body.Status != SessionStatus.Succeeded || Uid("X-Agent-Launch") is not { } launch)
+                return NoContent();
+            var stop = rec.RunStop is { } pending && pending.Id == body.StopId && pending.Launch == launch ? pending : null;
+            var confirmed = await _stops.FinishAsync(rec, launch, stop, ct);
+            if (confirmed is null) return NoContent();
+            if (!confirmed.Value) body = body with { StopId = null };
         }
         else await _store.UpdateStatusAsync(id, body.Status, ct);
         if (body.Status == "Running" && _completions is not null)
@@ -277,7 +280,7 @@ public sealed class InternalController : AgentResponseController
         var ends = body.Status is "Succeeded" or "Failed";
         if (body.StopId is not null && (body.Status != SessionStatus.Succeeded ||
             rec.RunStop is not { } stop || stop.Id != body.StopId || stop.Launch != Run || stop.Pod != PodUid))
-            return NoContent();
+            body = body with { StopId = null };
         // Whatever the agent's exit code says: its task was not done.
         var blocked = body.StopId is null && ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
         if (blocked is not null) body = body with { Status = "Failed", Reason = blocked };

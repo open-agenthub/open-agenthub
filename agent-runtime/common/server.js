@@ -1547,7 +1547,8 @@ function createCommonServer(options = {}) {
     const run = Boolean(env.AGENTHUB_RUN_UID);
     return fetchImpl(callback + '/status', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...hubHeaders },
+      headers: { 'Content-Type': 'application/json', ...hubHeaders,
+        ...(stopId && !run ? { 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH } : {}) },
       // The stored transcript can still belong to yesterday's scheduled run.
       body: JSON.stringify({ status, reason, ...(status === 'Succeeded' && stopId ? { stopId } : {}), ...(status !== 'Running' && mode !== 'interactive' && !transcriptAccepted
         ? { hasTranscript: false } : {}), ...(status === 'Succeeded' && runSummary ? { summary: runSummary } : {}) }),
