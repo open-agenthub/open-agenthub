@@ -176,6 +176,9 @@ export function referenceIn(value) {
   return /^(?:[A-Za-z]+\s+)?\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(String(value ?? '').trim())?.[1] || ''
 }
 
+/** What the person still has to type. A reference in a header is not: a secret fills it. */
+export const toFillIn = config => placeholders(config).filter(item => !(config?.url && referenceIn(item.text)))
+
 /** Everything in an entry that still looks like an example, as { where, text }. Nothing is judged wrong. */
 export function placeholders(config) {
   const found = []
@@ -194,10 +197,10 @@ export function placeholders(config) {
 
 const KNOWN = new Set(['type', 'command', 'args', 'env', 'url', 'headers', 'envHeaders', 'bearerTokenEnvVar', 'enabled', 'enabledTools', 'disabledTools', 'disabled', 'autoApprove', 'alwaysAllow'])
 export const STRICT_AGENTS = 'Codex, Cursor and OpenClaw'
-const asksFor = value => typeof value === 'string' ? value.includes('${input:') : value !== null && typeof value === 'object' && Object.values(value).some(asksFor)
+const asksFor = value => typeof value === 'string' ? value.includes('${input:') : value !== null && typeof value === 'object' && Object.entries(value).flat().some(asksFor)
 
 /** Whether no agent gets the server, because it asks for a value the way an editor does. */
-export const asksForInput = config => config?.disabled !== true && asksFor(config)
+export const asksForInput = (config, name = '') => config?.disabled !== true && asksFor([name, config])
 
 /**
  * Why sessions of the strict agents start without this server, as [{ id, text }]. Their runtimes leave out an

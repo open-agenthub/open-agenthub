@@ -13,8 +13,9 @@ inside the cluster, and a command could only be tested by running it.
 - Several servers become several entries, each with its own tick. They are saved one after the other, and a
   saved one leaves the list, so that a second try after an error does not store it twice.
 - What is not used is named, `inputs` for one. Sessions leave it out as well (mcp-runtime-entries.md).
-- Text like `YOUR_KEY` or `<token>` is listed as still to be filled in. It does not stop the save, because
-  nobody can tell an example from a strange value for certain.
+- Text like `YOUR_KEY` or `<token>` is listed as still to be filled in. It does not stop the save:
+  a person may want to finish later, and nobody can tell an example from a strange value for certain. The list of
+  servers goes on showing it, so that nobody wonders later why the server fails.
 - Once something is entered, a paste asks before it replaces it.
 
 It reacts to the `input` event of a paste. At the `paste` event the text is not in the field yet.
@@ -35,3 +36,5 @@ Dropping unknown fields was rejected: another agent may understand them.
   converters of the three runtimes, because a list of its own would drift from them.
 - For a token in the Authorization header, a button puts a reference to a session secret in its place. The
   typed token can be put back.
+- That a header can take its value from a session secret. Tried with the real Claude Code, Codex and OpenCode. For
+  the variables of a command nothing is said, because that was not tried.

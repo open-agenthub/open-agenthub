@@ -7,7 +7,7 @@ import { api } from '../api.js'
 import { hasLiteralMcpValues } from '../lib/mcp-literals.js'
 import { mcpNameProblem, sameNameInSession } from '../lib/mcp-names.js'
 import { configOf, createDraft, showForm, showJson, textOf, untouched, validate } from '../lib/mcp-draft.js'
-import { MAX_SNIPPET, placeholders, readSnippet, referenceIn } from '../lib/mcp-entry.js'
+import { MAX_SNIPPET, readSnippet, toFillIn } from '../lib/mcp-entry.js'
 import LibraryShareControls from './LibraryShareControls.vue'
 
 // Personal MCP library (mode=personal) or admin org catalog (mode=org).
@@ -106,7 +106,7 @@ async function take(found) {
   pasted.value = ''
   const count = found.servers.length
   const renamed = found.servers.filter(server => server.givenName && server.givenName !== server.name).map(server => `“${server.givenName}” is now “${server.name}”.`)
-  pasteNote.value = { error: '', waiting: null, text: [`${count} server${count > 1 ? 's' : ''} read. Check ${count > 1 ? 'them' : 'it'} below, nothing is saved yet.`,
+  pasteNote.value = { error: '', waiting: null, text: [`${count} server${count > 1 ? 's' : ''} read. Check ${count > 1 ? 'them' : 'it'} below. Nothing is saved yet, and the pasted text was not stored.`,
     found.ignored.length ? `Not used: ${found.ignored.slice(0, 8).join(', ')}${found.ignored.length > 8 ? ' …' : ''}.` : '', ...renamed.slice(0, 5)].filter(Boolean).join(' ') }
   await nextTick()
   card.value?.querySelector('[data-mcp-name]')?.focus()
@@ -115,7 +115,6 @@ function summary(one) {
   const config = configOf(one)
   return config?.command || config?.url || ''
 }
-// A reference in a header is filled from a secret, which the form explains; only the rest is the person's to type.
 // The button that closed the form is gone with it, so the keyboard goes on where the form was opened.
 async function close() {
   formOpen.value = false
@@ -127,7 +126,12 @@ async function keepEntered() {
   await nextTick()
   card.value?.querySelector('[data-mcp-paste]')?.focus()
 }
-const openItems = one => placeholders(configOf(one)).filter(item => !(configOf(one)?.url && referenceIn(item.text))).length
+const openItems = one => toFillIn(configOf(one)).length
+// Only an entry of one's own has its configuration here.
+function savedOpenItems(item) {
+  if (item.kind === 'api' || !item.configJson) return 0
+  try { return toFillIn(JSON.parse(item.configJson)).length } catch { return 0 }
+}
 
 function parseApiConfig(configJson) {
   try {
@@ -272,12 +276,14 @@ const note = computed(() => isOrg.value
         </div>
         <ul v-if="drafts.length > 1" class="found" aria-label="Servers to save" data-mcp-found>
           <li v-for="(one, index) in drafts" :key="index" :class="{ on: index === at }">
-            <input type="checkbox" v-model="one.include" :aria-label="`Save ${one.name || 'server without a name'}`" data-mcp-found-include />
+            <label class="tick"><input type="checkbox" v-model="one.include" :aria-label="`Save ${one.name || 'server without a name'}`" data-mcp-found-include /></label>
             <button type="button" :aria-current="index === at ? 'true' : null" data-mcp-found-open @click="at = index; formError = ''">
               <b>{{ one.name || 'No name yet' }}</b><span class="where">{{ summary(one) }}</span>
               <span v-if="openItems(one)" class="open">{{ openItems(one) }} to fill in</span></button>
           </li>
         </ul>
+        <div :role="drafts.length > 1 ? 'group' : null" :aria-labelledby="drafts.length > 1 ? 'mcp-which' : null">
+        <h5 v-if="drafts.length > 1" id="mcp-which" class="which" aria-live="polite" data-mcp-which>{{ draft.name || 'No name yet' }}, {{ at + 1 }} of {{ drafts.length }}</h5>
         <div v-if="!editingId || !isApi" class="tabs" role="group" aria-label="How the server is given">
           <button v-for="[kind, label] in [['address', 'Address'], ['command', 'Command'], ...(editingId || drafts.length > 1 ? [] : [['api', 'API']]), ['json', 'JSON']]" :key="kind" type="button"
             class="tab" :class="{ on: tab === kind }" :aria-pressed="tab === kind" :data-mcp-tab="kind" @click="choose(kind)">{{ label }}</button>
@@ -319,6 +325,7 @@ const note = computed(() => isOrg.value
         <McpEntryForm v-else :key="at" :draft="draft" :stored="stored" />
 
         <p v-if="!isApi && draft.view === 'json' && hasLiteralMcpValues(draft.json)" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
+        </div>
         <p v-if="formError" class="err" role="alert" data-mcp-form-error>{{ formError }}</p>
         <div class="row">
           <button type="button" @click="close">Cancel</button>
@@ -336,6 +343,7 @@ const note = computed(() => isOrg.value
               <div>
                 <span class="item-name">{{ item.name }}</span>
                 <span class="pill kind" data-mcp-kind>{{ item.kind || 'raw' }}</span>
+                <span v-if="savedOpenItems(item)" class="pill open" data-mcp-row-open>{{ savedOpenItems(item) }} to fill in</span>
                 <span v-if="item.hasSecret" class="pill secret" data-mcp-has-secret>has secret</span>
                 <span v-if="!isOrg && !item.mine" class="pill shared" data-mcp-shared>shared · {{ item.owner }}</span>
               </div>
@@ -376,7 +384,10 @@ const note = computed(() => isOrg.value
 .replace { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
 .api-note { margin-bottom: 14px; }
 .found { display: flex; flex-direction: column; gap: 4px; margin: 0 0 14px; padding: 0; list-style: none; }
-.found li { display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 1px solid var(--border); border-radius: 10px; }
+.which { margin: 0 0 10px; font-size: 14px; overflow-wrap: anywhere; }
+.pill.open { color: var(--warn); }
+.tick { display: flex; flex: none; align-items: center; justify-content: center; min-width: 36px; min-height: 36px; margin: 0; cursor: pointer; }
+.found li { display: flex; align-items: center; gap: 2px; padding: 0 10px 0 0; border: 1px solid var(--border); border-radius: 10px; }
 .found li.on { border-color: var(--accent); background: var(--panel-2); }
 .found input { flex: none; width: auto; }
 .found button { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 9px 0; border: 0; background: none; text-align: left; font-weight: 400; }
@@ -397,5 +408,5 @@ const note = computed(() => isOrg.value
 .muted { color: var(--muted); font-size: 12px; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
 @media (max-width: 620px) { .item-row { flex-wrap: wrap; } }
-@media (pointer: coarse) { .form-card button, .form-card .field > input, .form-card .field > select, .item-actions button { min-height: 44px; } }
+@media (pointer: coarse) { .tick { min-width: 44px; min-height: 44px; } .form-card button, .form-card .field > input, .form-card .field > select, .item-actions button { min-height: 44px; } }
 </style>

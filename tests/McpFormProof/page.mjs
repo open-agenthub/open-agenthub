@@ -53,7 +53,7 @@ for (const [key, go] of Object.entries(CASES)) {
       await page.waitForTimeout(300)
       say(asked.slice(before).every(([method]) => method === 'GET') && !outside.length, name + ': nothing saved, nothing opened outside ' + outside.join(' '))
       const form = page.locator('[data-mcp-form]')
-      const sizes = await form.evaluate(box => [...box.querySelectorAll('button, input:not([type=checkbox]), textarea')].filter(e => e.offsetParent).map(e => [e.textContent.trim().slice(0, 18) || e.getAttribute('aria-label') || e.id, Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < (matchMedia('(pointer: coarse)').matches ? 44 : 24)))
+      const sizes = await form.evaluate(box => [...box.querySelectorAll('button, .tick, input:not([type=checkbox]), textarea')].filter(e => e.offsetParent).map(e => [e.textContent.trim().slice(0, 18) || e.getAttribute('aria-label') || e.id, Math.round(e.getBoundingClientRect().height)]).filter(([, h]) => h < (matchMedia('(pointer: coarse)').matches ? 44 : 24)))
       say(!sizes.length, `${name}: targets large enough ${JSON.stringify(sizes)}`)
       say(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ': no sideways scrolling')
       // The pane scrolls by itself, so the window is made as tall as the form.

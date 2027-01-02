@@ -3,7 +3,7 @@
 // them, says what is still open and what would keep a session from starting.
 import { computed, nextTick, ref } from 'vue'
 import { configOf, secretName } from '../lib/mcp-draft.js'
-import { STRICT_AGENTS, asksForInput, leftOutBecause, otherFields, placeholders, referenceIn } from '../lib/mcp-entry.js'
+import { STRICT_AGENTS, asksForInput, leftOutBecause, otherFields, placeholders, referenceIn, toFillIn } from '../lib/mcp-entry.js'
 
 const props = defineProps({ draft: { type: Object, required: true }, stored: { type: String, default: '' } })
 const root = ref(null)
@@ -17,12 +17,13 @@ const word = computed(() => form.value.via === 'address' ? { one: 'header', titl
   : { one: 'variable', title: 'Variables', name: 'Name of the variable', add: 'Add variable', example: 'API_KEY' })
 const config = computed(() => configOf(props.draft))
 const others = computed(() => props.draft.view === 'form' ? otherFields(config.value) : [])
-const open = computed(() => config.value ? placeholders(config.value) : [])
 const problems = computed(() => config.value && (config.value.url || config.value.command) ? leftOutBecause(config.value) : [])
 const approves = computed(() => ['autoApprove', 'alwaysAllow'].filter(key => config.value && key in config.value))
 const has = id => problems.value.some(problem => problem.id === id)
 const references = computed(() => form.value.via === 'address' && props.draft.view === 'form' ? [...new Set(form.value.headers.map(row => referenceIn(row.value)).filter(Boolean))] : [])
-const toFill = computed(() => open.value.filter(item => !references.value.includes(/^\$\{(\w+)\}$/.exec(item.text)?.[1])))
+const toFill = computed(() => config.value ? toFillIn(config.value) : [])
+// Proven with the real Claude Code, Codex and OpenCode, for headers only.
+const typedToken = computed(() => form.value.via === 'address' && form.value.headers.some(row => row.value && !referenceIn(row.value)))
 const error = key => props.draft.errors[key]
 
 async function add() {
@@ -40,6 +41,11 @@ async function removeRow(index) {
 async function focusField(selector) {
   await nextTick()
   root.value?.querySelector(selector)?.focus()
+}
+function goTo(where) {
+  if (props.draft.view === 'json') return focusField('[data-mcp-config]')
+  const index = form.value[list.value].findIndex(row => row.name.trim() === where)
+  focusField(where === 'Address' ? '[data-mcp-url]' : where === 'Command' ? '[data-mcp-command]' : where.startsWith('Argument ') ? '[data-mcp-args]' : `[data-row="${list.value}.${index}"] [data-mcp-value]`)
 }
 function dropOthers() {
   const known = new Set(['enabled', 'enabledTools', 'disabledTools', 'envHeaders', 'bearerTokenEnvVar', 'disabled', 'autoApprove', 'alwaysAllow'])
@@ -100,6 +106,7 @@ function undo() {
           <button v-if="form[list].some(row => row.value)" type="button" class="ghost" data-mcp-show-values :aria-pressed="shown" @click="shown = !shown">{{ shown ? 'Hide values' : 'Show values' }}</button>
         </div>
         <p v-if="form[list].length" class="help" data-mcp-stored>{{ stored }}</p>
+        <p v-if="typedToken" class="help" data-mcp-better>Better for a token: write <code>{{ '${NAME}' }}</code> here, or <code>{{ 'Bearer ${NAME}' }}</code> in Authorization, and give the session a secret that is delivered as the variable NAME.</p>
       </fieldset>
       <p v-if="others.length" class="help" data-mcp-others>Also in this entry and kept as they are: {{ others.join(', ') }}. You can see and change them under JSON.</p>
     </template>
@@ -111,12 +118,12 @@ function undo() {
 
     <div v-if="toFill.length || references.length" class="note" role="note" data-mcp-to-fill>
       <template v-if="toFill.length"><strong>Still to fill in</strong>
-        <ul><li v-for="(item, index) in toFill" :key="index">{{ item.where }}: <code>{{ item.text }}</code></li></ul></template>
+        <ul><li v-for="(item, index) in toFill" :key="index"><button type="button" class="go" data-mcp-go @click="goTo(item.where)">{{ item.where }}: <code>{{ item.text }}</code></button></li></ul></template>
       <p v-for="name in references" :key="name"><code>{{ '${' + name + '}' }}</code> is taken from the session's variable of that name: create a secret called <code>{{ name }}</code>
         under Settings → Secrets, delivered as a variable, and select it for the session. Or type the value instead.</p>
       <button v-if="replaced" type="button" data-mcp-secret-undo @click="undo">Put the typed value back</button>
     </div>
-    <p v-if="config && asksForInput(config)" class="note warn" role="note" data-mcp-asks>No agent gets this server as it is: it takes a value from “inputs”, which an editor would ask you for. Enter the value itself.</p>
+    <p v-if="config && asksForInput(config, draft.name)" class="note warn" role="note" data-mcp-asks>No agent gets this server as it is: it takes a value from “inputs”, which an editor would ask you for. Enter the value itself.</p>
     <div v-if="problems.length" class="note warn" role="note" data-mcp-left-out>
       <strong>Sessions with {{ STRICT_AGENTS }} start without this server</strong>
       <ul><li v-for="(problem, index) in problems" :key="index">{{ problem.text }}</li></ul>
@@ -144,6 +151,8 @@ function undo() {
 .row-actions button { font-size: 12px; }
 .note { margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .note.warn { border-color: var(--warn); }
+.go { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
+.help code { font-family: var(--mono); }
 .note ul { margin: 4px 0 8px; padding-left: 18px; }
 .note p { margin: 4px 0 8px; }
 .note > :last-child { margin-bottom: 0; }

@@ -29,7 +29,7 @@ try {
   await paste('```json\n' + JSON.stringify({ inputs: [], mcpServers: { 'docs.example': { type: 'http', url: '', headers: { Authorization: 'Bearer abc' }, 'x-own': { a: [1, null] } },
     issues: { command: 'npx', args: ['-y', '@example/issues'], env: { TOKEN: 'YOUR_KEY' } } } }) + '\n```')
   await on('[data-mcp-name]')
-  assert.match(await page.locator('[data-mcp-paste-read]').innerText(), /2 servers read.*Not used: inputs\./s)
+  assert.match(await page.locator('[data-mcp-paste-read]').innerText(), /2 servers read.*not stored.*Not used: inputs\./s)
   assert.deepEqual([writes, await names()], [[], []])
   step('a pasted README fills the form and saves nothing')
 
