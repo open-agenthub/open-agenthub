@@ -327,7 +327,7 @@ describe('messaging the agent from the session view', () => {
         expect(wrapper.find('[data-send-message-priority]').exists()).toBe(false)
         expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(false)
         expect(wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')).toBe('This run works without a person. '
-          + 'It sees the message only if it checks its messages. You can stop the run in the chat.')
+          + 'It sees the message only if it checks its messages. Check the chat for how to stop the run.')
         expect(stopButton(wrapper)).toBeTruthy()
 
         await write(wrapper, 'use the other branch')
@@ -339,7 +339,7 @@ describe('messaging the agent from the session view', () => {
 
   it('keeps both options for an unattended Claude run and says so when it could not take the message', async () => {
     const wrapper = await openForm({ mode: 'Autonomous', agent: 'Claude' })
-    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+You can stop the run in the chat\.$/)
+    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+Check the chat for how to stop the run\.$/)
     await wrapper.get('[data-send-message-interrupt]').setValue(true)
     await write(wrapper, 'look here')
     expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'look here', priority: true, interrupt: true })

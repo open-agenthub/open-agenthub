@@ -1155,7 +1155,7 @@ function interruptWorkspaceAgent() {
             {{ canPush ? 'This run works without a person.' : 'This run works without a person. It sees the message only if it checks its messages.' }}
             <!-- Only what this person can do here: the button is not there in every view, a routine's run cannot be
                  paused, and deleting it would delete the routine. -->
-            <template v-if="canStopRun">You can stop the run in the chat.</template>
+            <template v-if="canStopRun">Check the chat for how to stop the run.</template>
             <template v-else-if="canPause(session) && !session.stoppedBy">To stop it, pause or delete the session.</template>
           </p>
           <div v-if="canPush" class="send-flags">
