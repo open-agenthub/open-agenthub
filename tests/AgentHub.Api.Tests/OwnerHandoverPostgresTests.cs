@@ -28,6 +28,78 @@ public class OwnerHandoverPostgresTests
     private const string To = "alice";
 
     [PostgreSqlFact]
+    public async Task UsageFollowsTheSessionDuringAndAfterHandover()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var usage = new PostgresUsageStore(db.Config);
+        Task Reports() => Task.WhenAll(
+            usage.AddReportedUsageAsync("s1", From, "codex", "api", new(123, 1, 0, 0, 0, 1, 1)),
+            usage.AddReportedUsageAsync("s2", From, "codex", "api", new(123, 1, 0, 0, 0, 1, 2)),
+            usage.AddResourceSampleAsync("s3", From, new(1, 2, 3, 4)));
+
+        Task? reports = null;
+        var store = db.Store(async (step, ct) =>
+        {
+            if (step != "session_usage") return;
+            // Session rows have moved in this transaction. Usage rows are still available.
+            reports = Task.WhenAll(Reports(), usage.AddDeltaAsync(new AgentHub.Api.Otel.SessionUsageDelta
+                { SessionId = "s3", UserId = From, InputTokens = 7 }));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+            while (await db.ScalarAsync("""
+                SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+                    AND application_name = current_setting('application_name') AND wait_event_type = 'Lock'
+                """) < 4)
+                await Task.Delay(20, timeout.Token);
+        });
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+        await reports!.WaitAsync(TimeSpan.FromSeconds(10));
+        await Reports();
+        Assert.Equal(3, await db.ScalarAsync("""
+            SELECT count(*) FROM session_usage u JOIN sessions s ON s.id=u.session_id
+            WHERE s.owner = 'alice' AND u.owner = s.owner
+            """));
+        Assert.Equal(7, await db.ScalarAsync("SELECT input_tokens FROM session_usage WHERE session_id='s3'"));
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM usage_monthly WHERE owner='admin'"));
+        Assert.Equal(8, await db.ScalarAsync("SELECT sum(cost_usd)::bigint FROM usage_monthly WHERE owner='alice'"));
+    }
+
+    [PostgreSqlFact]
+    public async Task ADeletedSessionKeepsItsAccountingOwner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var store = db.Store();
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+        await db.ExecuteAsync("DELETE FROM sessions WHERE id='s1'");
+        await new PostgresUsageStore(db.Config).AddReportedUsageAsync("s1", From, "codex", "api", new(1, 0, 0, 0, 0, 1, 1));
+        Assert.Equal(To, await db.ScalarAsync<string>("SELECT owner FROM session_usage WHERE session_id='s1'"));
+    }
+
+    [PostgreSqlFact]
+    public async Task FullSessionWritesFollowTheCurrentOwner()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var original = (await sessions.GetAsync(From, "s2"))!;
+        var store = db.Store();
+        await store.ApplyAsync("root", From, To, false, (await store.InventoryAsync(From, To)).Moves);
+
+        Task<string> Row() => db.ScalarAsync<string>("SELECT to_jsonb(s)::text FROM sessions s WHERE id='s2'");
+        var before = await Row();
+        original.AutoUpdateRuntimeImages = original.AutoUpdateRuntimeImages != true;
+        await Assert.ThrowsAsync<SessionOwnerChangedException>(() => sessions.UpsertAsync(original));
+        Assert.Equal(before, await Row());
+
+        var current = (await sessions.GetAsync(To, "s2"))!;
+        current.AutoUpdateRuntimeImages = original.AutoUpdateRuntimeImages;
+        await sessions.UpsertAsync(current);
+        Assert.Equal(current.AutoUpdateRuntimeImages, (await sessions.GetAsync(To, "s2"))!.AutoUpdateRuntimeImages);
+    }
+
+    [PostgreSqlFact]
     public async Task Apply_moves_every_owned_row_renames_clashes_and_records_the_audit()
     {
         await using var db = await HandoverDatabase.CreateAsync();
@@ -740,6 +812,54 @@ public class OwnerHandoverPostgresTests
         Assert.NotNull(held);
         Assert.NotNull(await new PostgresSessionStore(db.Config).GetAsync(From, "s1"));
         Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM owner_handovers"));
+    }
+
+    /// <summary>The message of a run that waited when the next one began (#1150) is the old owner's.</summary>
+    [PostgreSqlFact]
+    public async Task A_result_that_still_waits_is_sent_to_nobody_after_a_handover()
+    {
+        await using var db = await HandoverDatabase.CreateAsync();
+        await db.SeedAsync();
+        var sessions = new PostgresSessionStore(db.Config);
+        var completions = new ChatCompletions(db.Config);
+        await completions.InitializeAsync();
+        async Task QueueAsync(string text)
+        {
+            var session = (await sessions.GetByIdAsync("s1"))!;
+            session.Mode = AgentHub.Api.Models.SessionMode.Scheduled;
+            await completions.QueueAsync(session, "telegram", text, default);
+            await completions.ResetAsync("s1", true, default);
+        }
+        await QueueAsync("the old owner's result");
+        var handover = db.Service(new FakeRuntime(), new MemoryStorage());
+        await handover.ApplyAsync("root", (await handover.PreviewAsync("root", From, To, false, default)).Token!, default);
+        await QueueAsync("the new owner's result");
+        Assert.Equal(2, await db.ScalarAsync("SELECT count(*) FROM chat_earlier_results"));
+        await db.ExecuteAsync("UPDATE chat_earlier_results SET due = now()");
+
+        var chat = new Chat();
+        using var worker = new ChatCompletionWorker(completions, sessions, [chat], NullLogger<ChatCompletionWorker>.Instance);
+        await worker.StartAsync(default);
+        // The old one is taken first, so it has been decided when the new one arrives.
+        await chat.Arrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await worker.StopAsync(default);
+        Assert.Equal([(To, "the new owner's result")], chat.Sent);
+        Assert.Equal(0, await db.ScalarAsync("SELECT count(*) FROM chat_earlier_results"));
+    }
+
+    private sealed class Chat : ICompletionObserver
+    {
+        public readonly List<(string Owner, string Text)> Sent = [];
+        public readonly TaskCompletionSource Arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool Enabled => true;
+        public string Platform => "telegram";
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) => Task.CompletedTask;
+        public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct)
+        {
+            Sent.Add((session.Owner, message));
+            if (message.StartsWith("the new")) Arrived.TrySetResult();
+            return Task.CompletedTask;
+        }
     }
 
     /// <summary>A reply from the old owner's chat waits for a session that lost its pod. It holds no lock the handover looks at.</summary>

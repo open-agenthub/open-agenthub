@@ -18,30 +18,56 @@ public sealed class ProgramContainerResolveTests
     private static readonly TimeSpan PerService = TimeSpan.FromSeconds(10);
     private static readonly AsyncLocal<bool> Capturing = new();
 
+    /// <summary>Every client the hub registers, and one nobody has registered: no path of a request reaches the log, a
+    /// failed one is still seen (#1163).</summary>
+    [Fact]
+    public async Task No_client_writes_the_address_of_a_request_into_the_log()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var at = $"http://127.0.0.1:{((System.Net.IPEndPoint)listener.LocalEndpoint).Port}";
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                using var connection = await listener.AcceptTcpClientAsync();
+                var stream = connection.GetStream();
+                await stream.ReadAtLeastAsync(new byte[4096], 1);
+                await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray());
+            }
+        });
+
+        using var kubeconfig = KubeconfigIfMissing.Create();
+        var log = new N8nNotifierTests.Lines();
+        var (services, provider) = BuildProgramContainer([.. Arguments(chatEnabled: true), "--Logging:LogLevel:Default=Trace"],
+            added => added.AddSingleton<Microsoft.Extensions.Logging.ILoggerProvider>(log));
+        // A client without options of its own is not in this list. It is made like one nobody has registered.
+        var clients = services.Select(service => service.ImplementationInstance)
+            .OfType<Microsoft.Extensions.Options.ConfigureNamedOptions<Microsoft.Extensions.Http.HttpClientFactoryOptions>>()
+            .Select(options => options.Name).OfType<string>().Append("").Append("registered-nowhere").Distinct().ToList();
+        // That the list is found at all.
+        Assert.Superset(new HashSet<string> { "mcp-gateway", "IAgentPodRequests", "IBrowserRuntimeClient", "dictation" }, clients.ToHashSet());
+
+        var factory = provider.GetRequiredService<IHttpClientFactory>();
+        foreach (var name in clients)
+        {
+            log.Written.Clear();
+            using (await factory.CreateClient(name).GetAsync($"{at}/path-of-the-request?query-of-the-request")) { }
+            await Assert.ThrowsAsync<HttpRequestException>(() => factory.CreateClient(name).GetAsync("http://127.0.0.1:1/path-of-the-request"));
+            var written = log.Written.ToList();
+            Assert.DoesNotContain(written, line => line.Contains("of-the-request"));
+            Assert.Single(written, line => line.Contains("GET request to 127.0.0.1 was answered with 404"));
+            Assert.Single(written, line => line.Contains("GET request to 127.0.0.1 failed: ConnectionError"));
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Every_singleton_and_hosted_service_resolves(bool chatEnabled)
     {
-        var certificate = DataProtectionProof.Scenario.Certificate();
-        var args = new List<string>
-        {
-            "--ConnectionStrings:Postgres=Host=127.0.0.1;Port=1;Username=unused;Database=unused",
-            "--Auth:ApiKey=" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)),
-            "--DataProtection:CertificatePem=" + certificate.Certificate,
-            "--DataProtection:PrivateKeyPem=" + certificate.Key,
-            "--AgentHub:Namespace=agenthub-sessions",
-            "--Browser:Enabled=false",
-            "--environment=Production"
-        };
-        if (chatEnabled)
-            args.AddRange([
-                "--Chat:Telegram:Enabled=true", "--Chat:Telegram:BotToken=0:unused",
-                "--Chat:Signal:Enabled=true", "--Chat:Signal:ApiUrl=http://127.0.0.1:1", "--Chat:Signal:Number=+10000000000"
-            ]);
-
         using var kubeconfig = KubeconfigIfMissing.Create();
-        var (services, provider) = BuildProgramContainer(args.ToArray());
+        var (services, provider) = BuildProgramContainer(Arguments(chatEnabled));
 
         var failures = new List<string>();
         var constructorFailures = new List<string>();
@@ -80,7 +106,29 @@ public sealed class ProgramContainerResolveTests
             "\nConstructors that threw (expected without a database): " + string.Join(", ", constructorFailures));
     }
 
-    private static (IServiceCollection Services, IServiceProvider Provider) BuildProgramContainer(string[] args)
+    private static string[] Arguments(bool chatEnabled)
+    {
+        var certificate = DataProtectionProof.Scenario.Certificate();
+        var args = new List<string>
+        {
+            "--ConnectionStrings:Postgres=Host=127.0.0.1;Port=1;Username=unused;Database=unused",
+            "--Auth:ApiKey=" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)),
+            "--DataProtection:CertificatePem=" + certificate.Certificate,
+            "--DataProtection:PrivateKeyPem=" + certificate.Key,
+            "--AgentHub:Namespace=agenthub-sessions",
+            "--Browser:Enabled=false",
+            "--environment=Production"
+        };
+        if (chatEnabled)
+            args.AddRange([
+                "--Chat:Telegram:Enabled=true", "--Chat:Telegram:BotToken=0:unused",
+                "--Chat:Signal:Enabled=true", "--Chat:Signal:ApiUrl=http://127.0.0.1:1", "--Chat:Signal:Number=+10000000000"
+            ]);
+
+        return args.ToArray();
+    }
+
+    private static (IServiceCollection Services, IServiceProvider Provider) BuildProgramContainer(string[] args, Action<IServiceCollection>? add = null)
     {
         IServiceCollection? services = null;
         IServiceProvider? provider = null;
@@ -94,7 +142,7 @@ public sealed class ProgramContainerResolveTests
                 // Raised before the builder applies its configuration, so this callback sees the
                 // finished service collection.
                 if (e.Key == "HostBuilding" && e.Value is IHostBuilder builder)
-                    builder.ConfigureServices(collection => services = collection);
+                    builder.ConfigureServices(collection => { services = collection; add?.Invoke(collection); });
                 if (e.Key == "HostBuilt" && e.Value is IHost host)
                 {
                     provider = host.Services;

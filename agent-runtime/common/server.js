@@ -29,7 +29,7 @@ const { createSecretMask } = require('./secret-mask');
 const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
 const { isPassingStatus } = require('./hub-wait');
-const { createRequestWatch } = require('./request-watch');
+const { createRequestWatch, startOf } = require('./request-watch');
 const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
@@ -849,7 +849,7 @@ function createCommonServer(options = {}) {
   let loginWrapper = false;
   function filePromptDelivered() {
     if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
-    // All terminal drivers hand over the prompt in argv. A pipe must finish its write first.
+    // Terminal drivers hand the prompt over with the start. A pipe must finish its write first.
     fileTurnStarted = firstFileReport = true;
     workReport?.check();
   }
@@ -1403,7 +1403,9 @@ function createCommonServer(options = {}) {
     (function wait() {
       let alive = true;
       try { processLike.kill(pid, 0); } catch { alive = false; }
-      if (!alive || now() >= deadline) return done();
+      // A watcher inherited across exec can remain a zombie until the server exits.
+      // Signal zero still succeeds even though the last upload is over.
+      if (!alive || startOf(pid, fs) === null || now() >= deadline) return done();
       setTimeoutImpl(wait, WATCHER_POLL_MS);
     })();
   }
@@ -1859,11 +1861,12 @@ function createCommonServer(options = {}) {
 
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
-      cwd, env: startEnv()
+      // The program's environment can be a copy from before the wait for files, which added them to the task.
+      cwd, env: command.taskOnStdin ? { ...startEnv(), AGENTHUB_PROMPT: env.AGENTHUB_PROMPT || '' } : startEnv()
     });
 
     // A login wrapper can wait for a person before it runs the command.
-    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash';
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash' && !command.taskOnStdin;
     if (!loginWrapper) filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {

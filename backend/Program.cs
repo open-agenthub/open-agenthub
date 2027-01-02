@@ -30,6 +30,7 @@ catch (AgentHub.Api.Auth.HubAuthConfigurationException e)
     Console.Error.WriteLine($"FATAL: {e.Message}");
     return 1;
 }
+AgentHub.Api.Services.OutgoingRequestLog.Register(builder.Services);
 builder.Services.AddSharedDataProtection(builder.Configuration);
 builder.Services.AddSingleton(hubAuth);
 if (hubAuth.Mode == HubAuthMode.ApiKey)
@@ -262,8 +263,7 @@ builder.Services.AddSingleton<AgentHub.Api.Ee.Identity.UserGroupStore>();
 builder.Services.AddSingleton(AgentHub.Api.Ee.Identity.GroupSourceOptions.From(builder.Configuration));
 builder.Services.AddSingleton<AgentHub.Api.Ee.Identity.IGroupSource, AgentHub.Api.Ee.Identity.GroupSource>();
 builder.Services.AddSingleton<AgentHub.Api.Ee.Identity.IdpGroupSync>();
-// Userinfo is called with the user's access token, so neither request nor response is logged.
-builder.Services.AddHttpClient(AgentHub.Api.Ee.Identity.GroupSourceOptions.HttpClientName).RemoveAllLoggers();
+builder.Services.AddHttpClient(AgentHub.Api.Ee.Identity.GroupSourceOptions.HttpClientName);
 builder.Services.AddSingleton<AgentHub.Api.Ee.Usage.UsageLimitStore>();
 builder.Services.AddSingleton<AgentHub.Api.Usage.IAdminUsageLimitProvider, AgentHub.Api.Ee.Usage.EeUsageLimitProvider>();
 builder.Services.AddSingleton<AgentHub.Api.Admin.IAdminRoleProvider, AgentHub.Api.Ee.Usage.GroupRoleAdminProvider>();
@@ -290,7 +290,7 @@ builder.Services.AddSingleton<AgentHub.Api.Services.IScheduledRuns>(_ => new Age
     builder.Configuration["AgentHub:Namespace"] ?? "agenthub-sessions"));
 builder.Services.AddSingleton<AgentHub.Api.Persistence.RunReports>();
 // Both the request path and redirect targets can contain bot credentials.
-builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName).RemoveAllLoggers()
+builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFiles>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatFollowUps>();
@@ -308,9 +308,7 @@ builder.Services.AddSingleton<AgentHub.Api.Chat.ChatRepoService>();
 var telegramOpts = builder.Configuration.GetSection("Chat:Telegram").Get<AgentHub.Api.Chat.Telegram.TelegramOptions>() ?? new();
 builder.Services.AddSingleton(telegramOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramClient>();
-// The bot token is part of every Telegram request path, and the HTTP client factory's default
-// loggers write the full request URI — drop them for this client so the token stays out of the logs.
-builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpClientName).RemoveAllLoggers();
+builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpClientName);
 var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Api.Chat.Signal.SignalOptions>() ?? new();
 builder.Services.AddSingleton(signalOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
@@ -404,7 +402,7 @@ var claudeLoginRefresh = builder.Configuration.GetSection("AgentHub:ClaudeLoginR
 builder.Services.AddSingleton(claudeLoginRefresh);
 builder.Services.AddSingleton<IProviderLoginRepository>(sp => (KubernetesSessionService)sp.GetRequiredService<ISessionService>());
 builder.Services.AddSingleton<IProviderLoginLock, PostgresProviderLoginLock>();
-builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>().RemoveAllLoggers();
+builder.Services.AddHttpClient<IClaudeTokenEndpoint, ClaudeTokenEndpoint>();
 builder.Services.AddSingleton<AccountNotices>();
 builder.Services.AddSingleton<ClaudeLoginRefresher>();
 builder.Services.AddSingleton<IClaudeLoginSync>(sp => sp.GetRequiredService<ClaudeLoginRefresher>());

@@ -93,6 +93,7 @@ process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.
     AGENTHUB_CURSOR_AUTH_EXPECT_CREATE="$AUTH_EXPECT_CREATE" \
       AGENTHUB_CURSOR_AUTH_BASELINE_SHA256="$AUTH_BASELINE_SHA256" \
       node "$RUNTIME/cursor/auth-watcher.js" &
+    echo "$!" > /tmp/agenthub-auth-watcher.pid
   fi
   # Interactive subscription login runs in the session PTY via driver (not here).
   if [ ! -f "$CURSOR_AUTH_FILE" ] && [ "${AGENTHUB_MODE:-interactive}" = "interactive" ]; then
