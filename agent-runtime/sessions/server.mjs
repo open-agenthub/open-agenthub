@@ -283,7 +283,7 @@ register('agent_send', {
     + 'Shared sessions require collaborator access and accept normal priority only. '
     + 'Plain messages wait for agent_inbox or the next turn on supported runtimes. priority pushes into the '
     + 'peer\'s running prompt; interrupt also stops the peer\'s current work first (implies priority). '
-    + 'Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and the result is inbox with the reason non_interactive. '
+    + 'Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. '
     + 'The result\'s deliveredVia says where it went: inbox, injected, mod (queued for the running agent, which may not have read it yet) or next_turn (waiting for the next turn, still available to agent_inbox). '
     + 'Values of this session\'s secrets are replaced by their names, such as [secret:DEPLOY_TOKEN], and the result\'s note says so; '
     + 'a peer that needs the value asks for it with secret_request.',
