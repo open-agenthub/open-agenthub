@@ -270,12 +270,15 @@ After access checks the hub looks up all running Viewer sessions together and re
 Rules and automatic approvals bypass insertion. If a hook disappears without expiring its
 request, both can remain until the five-minute sweep expires requests older than 35 minutes.
 
-The insert records the current launch or scheduled run ID in the same statement so that a
-request left over from a previous start cannot explain a later wait. A trigger would hide this
-rule from readers of the store, and session creation time does not change on resume.
-The hint is omitted without a matching ID, including old rows, writes by an older hub,
-unrecorded manual runs and requests before the first run report. Handover updates the owner
-in place. Copying a session does not copy its requests.
+The insert uses the request's launch ID when supplied and otherwise reads the session's current
+launch in the same statement, so a late request naming an earlier launch cannot explain a later wait.
+A trigger would hide this rule from readers of the store, and session creation time does
+not change on resume. The hint is omitted without a matching ID, including old rows and
+writes by an older hub. Handover updates the owner in place. Copying a session does not
+copy its requests.
+
+The hint is not for routines. A manual job can overlap the recorded run and the approval
+requests do not identify their run.
 
 Approvals apply the session's MCP sharing policy as well. The backend reads it when the agent asks,
 when a person decides (web app, chat, or switching auto-approve on) and when the agent reads the

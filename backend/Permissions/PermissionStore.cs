@@ -96,6 +96,7 @@ public sealed class PermissionStore
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeat_until TIMESTAMPTZ;
             ALTER TABLE permission_requests ADD COLUMN IF NOT EXISTS repeated_by TEXT;
             CREATE INDEX IF NOT EXISTS idx_permreq_repeat ON permission_requests(session_id, input_hash) WHERE repeat_until IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS idx_permreq_pending ON permission_requests(session_id) WHERE decision IS NULL;
             -- Prompt-message lookup for reaction/quote-based deciders (Signal).
             CREATE INDEX IF NOT EXISTS idx_permreq_prompt ON permission_requests(platform, channel, message_ts);
             -- "Allow (don't ask again)" rules: once a tool is always-allowed for a
@@ -108,26 +109,16 @@ public sealed class PermissionStore
             );
             """;
         await SchemaScript.ApplyAsync(_db, nameof(PermissionStore), ddl, ct);
-        // Keep the table scan outside the ALTER transaction so existing hubs can still answer.
-        await using var index = _db.CreateCommand(
-            "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_permreq_pending ON permission_requests(session_id) WHERE decision IS NULL");
-        await index.ExecuteNonQueryAsync(ct);
     }
-
-    // Runtime launch headers are optional. The hub knows the start even for older gates.
-    private const string CurrentStart = """
-        CASE WHEN s.mode = 'Scheduled' THEN CASE WHEN NOT s.run_ended THEN s.run_uid END
-             ELSE s.model_launch END
-        """;
 
     /// <summary>Only the presence of a request belongs in a viewer's status.</summary>
     public async Task<HashSet<string>> PendingSessionIdsAsync(string[] ids, CancellationToken ct)
     {
-        await using var cmd = _db.CreateCommand($"""
+        await using var cmd = _db.CreateCommand("""
             SELECT DISTINCT p.session_id FROM permission_requests p
             JOIN sessions s ON s.id = p.session_id AND s.owner = p.owner
             WHERE p.session_id = ANY($1) AND p.decision IS NULL AND s.status = 'Running'
-              AND p.approval_start = NULLIF({CurrentStart}, '')
+              AND s.mode <> 'Scheduled' AND p.approval_start = NULLIF(s.model_launch, '')
             """);
         cmd.Parameters.AddWithValue(ids);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
@@ -140,10 +131,11 @@ public sealed class PermissionStore
     public async Task<bool> CreateAsync(PermissionRequest r, CancellationToken ct = default)
     {
         await using var cmd = _db.CreateCommand(
-            $"""
+            """
             INSERT INTO permission_requests (id, session_id, owner, tool, summary, mcp_server, input_hash, launch, approval_start)
             VALUES (@id,@s,@o,@t,@sum,@server,@hash,@launch,
-                (SELECT {CurrentStart} FROM sessions s WHERE s.id = @s AND s.owner = @o))
+                (SELECT COALESCE(NULLIF(@launch, ''), s.model_launch) FROM sessions s
+                 WHERE s.id = @s AND s.owner = @o AND s.mode <> 'Scheduled'))
             ON CONFLICT (id) DO NOTHING
             """);
         cmd.Parameters.AddWithValue("id", r.Id);

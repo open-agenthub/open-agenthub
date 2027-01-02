@@ -75,6 +75,14 @@ public sealed class SessionAccessHttpTests
         await db.ExecuteAsync("UPDATE sessions SET status='Running'");
         await Ask("unstamped");
         await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "first");
+        // The request still belongs to the original owner if the session moved or disappeared.
+        foreach (var id in new[] { "s", "deleted" })
+        {
+            Assert.True(await permissions.CreateAsync(new()
+                { Id = id, Owner = "previous", SessionId = id, Tool = "private-tool" }));
+        }
+        Assert.Equal(2L, await db.ScalarAsync<long>(
+            "SELECT count(*) FROM permission_requests WHERE owner='previous' AND approval_start IS NULL"));
         // A replica from before the update can still insert a request.
         await db.ExecuteAsync("INSERT INTO permission_requests (id, session_id, owner, tool) VALUES ('old','s','owner','private-old')");
         await Check(false);
@@ -91,13 +99,11 @@ public sealed class SessionAccessHttpTests
         await db.Sessions.BeginModelLaunchAsync("s", "callback-s", "second");
         await db.ExecuteAsync("UPDATE sessions SET status='Running'");
         Assert.False(await Ask("three"));
+        await permissions.CreateAsync(new()
+            { Id = "late", Owner = "owner", SessionId = "s", Tool = "example", Launch = "first" });
         await Check(false);
         await db.ExecuteAsync("UPDATE sessions SET mode='Scheduled',run_uid='run1',run_ended=false");
         await Ask("scheduled");
-        await Check(true);
-        await db.ExecuteAsync("UPDATE sessions SET run_ended=true");
-        await Check(false);
-        await db.ExecuteAsync("UPDATE sessions SET run_uid='run2',run_ended=false");
         await Check(false);
     }
 

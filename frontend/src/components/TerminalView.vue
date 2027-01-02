@@ -205,9 +205,8 @@ const answerBehindPane = computed(() => view.value === 'chat' ? '' : secretsAske
 // The approval row below says it with the tool's name; the activity line would be the same sentence
 // twice. It stays for a screen reader, whose live region it is, and for people without that row.
 const activityRepeated = computed(() => waitsForOthers.value || pendingPermissions.value.length > 0 && workspaceActivity.value.reason === 'approval')
-// Someone who only watches: what they can know about a turn that waits. A new turn clears the hub's
-// flag, so set while the agent works it is a decision or a secret somebody has to give. A tool
-// approval is not told to a viewer at all, and then this says no more than "Read-only".
+// Only the hub can distinguish an owner approval from other waits without exposing the tool.
+// A finished turn also sets questionPending, so that flag alone cannot tell a Viewer to wait.
 const watching = computed(() => !capabilities.value.canWrite)
 const viewerApproval = computed(() => watching.value && props.session.phase === 'Running' && props.session.approvalPending === true)
 const waitsForOthers = computed(() => watching.value && isLive.value
