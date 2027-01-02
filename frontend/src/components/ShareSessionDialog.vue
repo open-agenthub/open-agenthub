@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { api } from '../api.js'
 import { initials } from '../lib/text.js'
 import { isLicenseError } from '../lib/license.js'
@@ -152,7 +152,7 @@ async function load(policySaved = false) {
     data.value = result
     linkDrafts.value = Object.fromEntries((result.links || []).map(link => [link.id, { role: link.role, expiresAt: link.expiresAt ? link.expiresAt.slice(0, 16) : '' }]))
   } catch (e) {
-    if (generation !== loadGeneration) return
+    if (generation !== loadGeneration || sessionId !== props.session.id) return
     if (isLicenseError(e)) licenseLock.value = 'load'
     else error.value = String(e.message || e)
   }
@@ -160,9 +160,13 @@ async function load(policySaved = false) {
 // Every change goes through here: a 402 raises the gate, anything else lands in the error line.
 // Before, the handlers had no catch at all and a refused change surfaced only in the console.
 async function change(action, { policySaved = false } = {}) {
+  const epoch = sessionEpoch
   error.value = ''
-  try { await action(); await load(policySaved) }
-  catch (e) {
+  try {
+    await action()
+    if (epoch === sessionEpoch) await load(policySaved)
+  } catch (e) {
+    if (epoch !== sessionEpoch) return
     if (isLicenseError(e)) licenseLock.value = licenseLock.value || 'save'
     else error.value = String(e.message || e)
   }
@@ -212,26 +216,37 @@ async function createLink() {
 }
 async function saveLink(link) { const draft = linkDrafts.value[link.id]; await change(() => api.updateShareLink(props.session.id, link.id, { role: draft.role, expiresAt: draft.expiresAt || null })) }
 async function removeLink(link) { await change(() => api.deleteShareLink(props.session.id, link.id)) }
+let sessionEpoch = 0
+const policyButton = ref(null)
 const savingPolicy = ref(false)
 async function savePolicy() {
   if (savingPolicy.value) return
   const id = props.session.id
+  const epoch = sessionEpoch
   savingPolicy.value = true
   try {
     await change(async () => {
       let current
       try { current = (await api.listSessionShares(id)).mcpPolicy }
       catch { throw new Error('Could not read the current MCP policy. Nothing was saved. Try again.') }
-      if (id !== props.session.id) return
+      if (epoch !== sessionEpoch || id !== props.session.id) return
       const policy = mergedPolicy(current)
       policy.blockedServers = [...new Set([...policy.blockedServers, ...list(additionalServers.value)])]
       await api.updateMcpPolicy(id, policy)
     }, { policySaved: true })
-  } finally { savingPolicy.value = false }
+  } finally {
+    if (epoch === sessionEpoch) {
+      savingPolicy.value = false
+      await nextTick()
+      if (epoch === sessionEpoch) policyButton.value?.focus()
+    }
+  }
 }
 async function copyLink() { await navigator.clipboard?.writeText(oneTimeUrl.value) }
 onMounted(() => { load(); loadGit(); loadGroups() })
 function reset() {
+  ++sessionEpoch
+  savingPolicy.value = false
   data.value = { users: [], links: [], policy: { blockedServers: [], blockedTools: [] } }
   recipient.value = ''
   recipientChoice.value = null
@@ -260,7 +275,7 @@ function reset() {
   loadGroups()
 }
 watch(() => props.session.id, reset)
-onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recipientTimer); clearTimeout(groupTimer) })
+onUnmounted(() => { ++sessionEpoch; ++loadGeneration; ++recipientGeneration; ++groupGeneration; clearTimeout(recipientTimer); clearTimeout(groupTimer) })
 </script>
 <template>
   <div :class="embedded ? 'embed' : 'overlay'" @click.self="embedded || $emit('close')"><div :class="embedded ? 'embed-inner share-inner' : 'modal'">
@@ -342,7 +357,7 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
       <p v-if="gitNote" class="sub" data-share-git-note>{{ gitNote }}</p>
     </section>
 
-    <section v-if="policyLoaded" class="bordered">
+    <fieldset v-if="policyLoaded" class="bordered policy" :disabled="savingPolicy">
       <div class="sect-title">MCP security</div>
       <p class="sub">Blocks apply to everyone’s turns, including yours. Restart the session and affected child sessions
         after changing blocked servers. Earlier results stay in the transcript.</p>
@@ -353,8 +368,8 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
       <p class="sub" v-else>Tool-level changes apply on the next MCP call.</p>
       <div class="field"><label>Blocked exact tool names (one per line)
         <textarea v-model="blockedTools" :disabled="!supportsToolRestrictions" data-blocked-tools placeholder="mcp__server__tool"></textarea></label></div>
-      <button :aria-disabled="savingPolicy" @click="savePolicy">Save MCP policy</button>
-    </section>
+      <button ref="policyButton" @click="savePolicy">{{ savingPolicy ? 'Saving…' : 'Save MCP policy' }}</button>
+    </fieldset>
     </template>
 
     <p v-if="error" class="err">{{ error }}</p>
@@ -372,7 +387,8 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
 .note code { font-family: var(--mono); font-size: 11px; }
 .sect-title { font-weight: 600; font-size: 13px; color: var(--text); }
 section { margin-top: 6px; }
-section.bordered { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
+.policy { border: 0; margin: 0; padding: 0; min-width: 0; }
+.bordered { border-top: 1px solid var(--border); margin-top: 14px; padding-top: 14px; }
 .add-row { display: flex; gap: 8px; align-items: center; margin: 8px 0 10px; position: relative; }
 .add-row.tight { margin: 0; flex-wrap: wrap; }
 .add-row > input { flex: 1; }

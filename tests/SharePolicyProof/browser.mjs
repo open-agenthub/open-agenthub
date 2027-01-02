@@ -14,12 +14,16 @@ try {
     page.setDefaultTimeout(5000)
     await page.addInitScript(value => localStorage.setItem('agenthub.theme', value), theme)
     const shot = name => page.screenshot({ path: process.env.OUT + '/' + [name, width, theme].join('-') + '.png' })
+    const write = Promise.withResolvers()
     let policy = { blockedServers: ['old'], blockedTools: ['mcp__notes__write'] }
     await page.routeWebSocket('**/ws/**', () => {})
     await page.route('**/api/**', route => {
       const req = route.request()
       const path = new URL(req.url()).pathname
-      if (path.endsWith('/mcp-policy')) policy = req.postDataJSON()
+      if (path.endsWith('/mcp-policy')) {
+        policy = req.postDataJSON()
+        return write.promise.then(() => route.fulfill({ json: {} }))
+      }
       const json = {
         '/api/config': { authority: '' }, '/api/sessions': [session], '/api/agents/allowed': { agents: ['Codex'] },
         '/api/credentials': {}, '/api/mcp-servers': [{ id: 'a', name: 'catalog' }],
@@ -45,7 +49,7 @@ try {
         await box(server).press('Space')
         assert.ok(await box(server).isChecked())
       }
-      assert.ok(await pop.locator('fieldset label').evaluateAll((rows, min) =>
+      assert.ok(await pop.locator('fieldset fieldset label').evaluateAll((rows, min) =>
         rows.length === 9 && rows.every(r => r.offsetHeight >= min && r.offsetWidth >= min), phone ? 44 : 24))
       await shot('policy')
       await pop.locator('[data-blocked-servers]').fill('extra')
@@ -57,7 +61,12 @@ try {
       // A second window saved while the original form was open.
       policy = { blockedServers: ['old', 'elsewhere'], blockedTools: ['mcp__notes__write', 'mcp__other__read'] }
       await pop.getByRole('button', { name: 'Save MCP policy' }).press('Enter')
+      await pop.getByText('Saving…', { exact: true }).waitFor()
+      assert.ok(await box('agenthub_files').isDisabled())
+      assert.ok(await pop.locator('[data-blocked-tools]').isDisabled())
+      write.resolve()
       await box('extra').waitFor()
+      assert.ok(await pop.getByRole('button', { name: 'Save MCP policy' }).evaluate(b => b === document.activeElement))
       assert.deepEqual(policy, { blockedServers: ['old', 'elsewhere', 'notes', 'catalog', 'reports', 'agenthub_files', 'extra'], blockedTools: ['mcp__notes__write', 'mcp__other__read'] })
       assert.ok(await pop.evaluate(e => e.scrollWidth <= e.clientWidth))
       await page.keyboard.press('Escape')
