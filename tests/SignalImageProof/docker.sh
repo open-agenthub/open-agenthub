@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# docker.sh <chart of this branch> <old image>: the complete images with the chart's settings, each container without network.
+# Needs docker, helm, yq, node and sudo. Never registers, verifies or links a number; the account is made up (account.mjs).
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd); . "$here/lib.sh"
+chart=$1 old=$2 work=$(mktemp -d)
+trap 'docker ps -aq --filter label=signal-image-proof | xargs -r docker rm -f >/dev/null; sudo rm -rf "$work"' EXIT
+helm template t "$chart" --set postgres.password=test --set chat.signal.enabled=true --set-string chat.signal.number=+15550000009 --set backend.replicas=1 -s templates/signal-cli.yaml > "$work/chart.yaml"
+pod() { yq -r "select(.kind==\"Deployment\") | .spec.template.spec.$1" "$work/chart.yaml"; }
+new=$(pod 'containers[0].image')
+docker pull -q "$old" >/dev/null; docker pull -q "$new" >/dev/null
+echo "new ${new%%@*}, old ${old%%@*}, $(uname -m)"
+
+# ---- the block, before any signal-cli starts
+for image in "$old" "$new"; do
+  check "${image%%@*}: Java reaches the internet with network" "$(docker run --rm --entrypoint /bin/sh "$image" -c "$CERTIFICATE")" 1
+  check "${image%%@*}: and not with --network none" "$(docker run --rm --network none --entrypoint /bin/sh "$image" -c "$CERTIFICATE")" 0
+done
+[ $failed = 0 ] || { echo 'The block does not hold, so nothing else runs.'; exit 1; }
+
+run() { docker run --label signal-image-proof --network none "$@"; }
+mapfile -t added < <(pod 'containers[0].securityContext.capabilities.add[]')
+rights=(--cap-drop ALL --security-opt no-new-privileges --group-add 1000); for c in "${added[@]}"; do rights+=(--cap-add "$c"); done
+environment=(); while IFS= read -r e; do environment+=(-e "$e"); done < <(pod 'containers[0].env[] | .name + "=" + .value')
+home=/home/.local/share/signal-cli
+# As the kubelet makes an emptyDir with fsGroup.
+scratch() { sudo rm -rf "$work/scratch"; sudo mkdir "$work/scratch"; sudo chown 0:1000 "$work/scratch"; sudo chmod 2777 "$work/scratch"; }
+account() { sudo rm -rf "$work/account"; node "$here/account.mjs" "$work/account"; sudo chown -R 1000:1000 "$work/account"; }
+init() { scratch; run --rm --user 1000:1000 --group-add 1000 --read-only --cap-drop ALL --security-opt no-new-privileges -v "$work/scratch:/scratch" -v "$work/account:$home" --entrypoint /bin/sh "$1" -c "$(pod 'initContainers[0].command[2]')"; }
+start() { docker rm -f service >/dev/null 2>&1 || true; run -d --name service "${rights[@]}" "${environment[@]}" -v "$work/scratch/run:/run" -v "$work/account:$home" "$1" >/dev/null; }
+# The old chart: no prepared /run, no receive mode.
+start_old() { docker rm -f service >/dev/null 2>&1 || true; run -d --name service "${rights[@]}" -e MODE=json-rpc -v "$work/account:$home" "$old" >/dev/null; }
+answers() { until_ok docker exec service curl -sf http://127.0.0.1:8080/v1/about && echo yes || echo no; }
+says() { # <text>: the newest lines of signal-cli, wherever the image writes them
+  for _ in $(seq 20); do { docker logs service 2>&1; docker exec service sh -c 'cat /var/log/signal-cli-json-rpc-1/*.log 2>/dev/null'; } | grep -qF "$1" && { echo yes; return; }; sleep 2; done; echo no; }
+loaded='Error while checking account' refused='Config file was created by a more recent version'
+
+# ---- why /run is prepared
+account; docker rm -f service >/dev/null 2>&1 || true
+run -d --name service "${rights[@]}" "${environment[@]}" -v "$work/account:$home" "$new" >/dev/null
+check 'without the prepared /run the new image ends' "$(timeout 60 docker wait service >/dev/null && docker logs service 2>&1 | grep -c "insecure and/or unworkable permissions" || echo runs)" 1
+
+# ---- the update
+account; start_old
+check 'old image, old chart: service answers' "$(answers)" yes
+check 'old image opens the account' "$(says "$loaded")" yes
+docker stop -t 20 service >/dev/null; check 'versions before the update' "$(versions "$work/account/data")" '10 27'
+check 'init container of the chart copies' "$(init "$new" | grep -c 'was copied')" 1
+check 'versions of the copy' "$(versions "$work/account/data-before-0.14.8")" '10 27'
+start "$new"
+check 'new image: service answers' "$(answers)" yes
+check 'new image opens the account' "$(says "$loaded")" yes
+check 'user of the service' "$(docker exec service sh -c 'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = java ] && stat -c %u $p; done' | sort -u)" 1000
+docker stop -t 20 service >/dev/null; check 'versions after the update' "$(versions "$work/account/data")" '11 32'
+before=$(sudo stat -c %Y.%i "$work/account/data-before-0.14.8"); check 'second start copies nothing' "$(init "$new" | wc -l)" 0
+check 'and leaves the copy alone' "$([ "$before" = "$(sudo stat -c %Y.%i "$work/account/data-before-0.14.8")" ] && echo yes)" yes
+start "$new"; check 'new image answers after the second start' "$(answers)" yes; docker stop -t 20 service >/dev/null
+
+# ---- the way back
+start_old; check 'old image refuses the raised account' "$(says "$refused")" yes; docker stop -t 20 service >/dev/null
+sudo mv "$work/account/data" "$work/account/data-after"; sudo mv "$work/account/data-before-0.14.8" "$work/account/data"
+start_old; check 'old image opens the copy' "$(says "$loaded")" yes; check 'and answers' "$(answers)" yes; docker stop -t 20 service >/dev/null
+
+# ---- an installation that keeps the old image with the new chart
+account; check 'old image, new chart: nothing copied' "$(init "$old" | wc -l)" 0
+check 'no copy folder' "$(sudo ls "$work/account" | grep -c before || true)" 0
+start "$old"; check 'old image, new chart: service answers' "$(answers)" yes; check 'and opens the account' "$(says "$loaded")" yes
+finish
