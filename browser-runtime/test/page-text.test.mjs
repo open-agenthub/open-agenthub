@@ -26,6 +26,25 @@ test('page text retains earlier entries and covers common presentation formats',
   }
 });
 
+test('characters nobody sees do not hide a value', () => {
+  const site = 'https://example.com';
+  const shown = ['sam\u00adple value', 's\u200ba\u200cm\u200dp\u200el\u200fe value', 'sample \u2060value\u2064', 'sam\ufeffple value', 'sam&#173;ple value', 'sam%C2%ADple+value'];
+  const text = new PageText();
+  text.remember('sample value', 'first', [site]);
+  for (const one of shown) {
+    assert.equal(text.contains(`before ${one} after`), true, JSON.stringify(one));
+    assert.doesNotMatch(text.forOrigin(site)(`before ${one} after`), /ple/, JSON.stringify(one));
+  }
+  // Nothing else is changed.
+  assert.equal(text.forOrigin(site)('an\u00adother text'), 'an\u00adother text');
+  // A value with its own is not the value without them.
+  const own = new PageText();
+  own.remember('sam\u200dple value', 'own', [site]);
+  assert.equal(own.contains('sam\u200dple value'), true);
+  assert.equal(own.contains('sample value'), false);
+  assert.equal(own.forOrigin(site)('a sam\u200dple value'), 'a [secret:own]');
+});
+
 test('restore retries without returning page data while startup is pending', async () => {
   let tries = 0;
   const supervisor = new BrowserSupervisor({ callbackUrl: 'https://example.com/state', token: 'test',

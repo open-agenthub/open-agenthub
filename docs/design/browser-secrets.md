@@ -98,6 +98,63 @@ page contents in the wrong process.
 The supervisor marks the field before typing, and screenshots cover it, because many sites have a button that shows the
 password. Rejected: masking on the agent's side, which would need the value there.
 
+## Values the page shows in a picture
+
+A page can repeat what was typed ("You entered ..."). `page-picture.mjs` in the supervisor covers that too (#1027).
+There is one place that takes a picture of a page, `browser_screenshot`, for the view and for the whole page. Nothing
+else keeps pictures: not a download, a failed call or a file that is shown. The person's live view shows the page as it
+is.
+
+1. The supervisor asks Chromium for a layout snapshot of every frame: the text that is laid out, also in closed shadow
+   roots and generated content, what fields, lists with their labels, placeholders and alternative texts show, and where
+   all of it is. Of a copy in an SVG (`<use>`) Chromium gives only the place, so its text is looked up in the document. For
+   every frame it also asks where the frame is. Then it takes the picture, and asks for the same again.
+2. Only then it looks for every value typed or restored in this browser, in every frame, with the comparison used for
+   text. A value on a site it was not typed for is worse, not better. Text split over several elements counts, with or
+   without spaces between them, and characters nobody sees, such as a soft hyphen, do not hide a value.
+3. It paints grey boxes into the finished picture (`png.mjs`). It asks Chromium for the exact scale of the screen.
+   Calculated from the widths of the window, which are whole numbers, it put boxes far down a long page beside their
+   text. In an element higher than 120 pixels only the lines with the value are covered, because a picture that is one
+   grey area helps nobody. Text in an SVG is always covered as a whole element: Chromium's places of its lines are wrong
+   at a device scale other than 1. On 25 pages of our guides an element of up to 120 pixels is at most 12% of the view,
+   on a desktop and on a phone.
+4. If a value is in the second snapshot at a place that was not covered, there is no picture. The agent gets
+   `browser_picture_unchecked`, which says what to do instead. The same happens with more than 200 places in a frame, when
+   the search takes longer than five seconds, or when a place cannot be calculated. The error and the log name neither a
+   value nor a place. A page that the person has zoomed gets no picture at all
+   ([why](../browser-reliability.md#no-picture-of-a-zoomed-page)).
+
+A page must not learn whether something was found. So nothing is drawn in the page, and it is asked the same for every
+picture before the search begins. Another attempt is made only if a frame came, went or navigated, a secret was typed or
+the scale changed meanwhile, never because something was found. The picture is also taken apart and put together again
+when there is nothing to cover or when it is refused, because a page notices on its clock that the machine is busy.
+`tests/PagePictureClockProof` measures that. What it cannot measure: a picture with a value takes the agent slightly
+longer, and so does what the agent does next.
+
+A page that is busy, or has a dialog open, does not answer. After 20 seconds the agent gets `browser_action_timeout`, as it
+does when no secret was typed, and the supervisor cleans up as soon as the page answers again.
+
+For a picture of the whole page a style sheet hides the scrollbar, also when nothing was typed
+([why](../browser-reliability.md#the-scrollbar-in-a-picture-of-the-whole-page)). Chromium drops it there anyway, and
+then text can wrap elsewhere than in the snapshots.
+
+If no secret was typed, nothing is looked for and the picture is not changed. With one, every picture is a PNG, because
+a JPEG cannot be changed without loss and without a library. Its size is limited to 5 MB as base64, the lowest limit for
+one picture we know of a model provider. A larger one is halved in width and height, at most twice, and then the agent
+is told to take one part after the other (`browser_picture_too_large`).
+
+Measured: a page of 20,000 elements took about 0.5 instead of 0.05 seconds, one of 10 million letters about 2 seconds.
+The largest pictures (42 million pixels) took up to 0.25 GB for a short time and never held up the live view for longer
+than 0.15 seconds. Twenty megabytes of photos, a whole page at twice the scale, took 17 instead of 9 seconds and became
+1.7 MB. Pictures are painted one after the other, so that the memory is needed only once.
+
+- *Rejected: comparing inside the page.* The page can replace the functions that compare, and a frame of another site
+  would learn the value.
+- *Rejected: covering the places in the page before the picture.* The page would notice it, also by how long it takes.
+- *Rejected: the overlay of the debugging protocol.* The page cannot see it, but it is not in the picture either.
+- *Rejected: painting in an empty page of the browser.* The person would see its window.
+- *Rejected: a picture without the check when it fails.* It looks like a safe one.
+
 ## Browser access
 
 The supervisor launches Chromium with a fresh profile and keeps the browser
@@ -165,8 +222,16 @@ site, counts from the next request on. The session's messages are masked with th
 ## What this does not protect from
 
 - A site can put a value into a [download](browser-downloads.md) the agent can read. Text masking cannot protect file bytes.
-- A page can still show what was typed. If a page shows the value as readable text, a screenshot can contain it: the
-  supervisor masks text, and only the field itself is covered in pictures. The web app says so.
+- A picture can still contain a value that is drawn: in a canvas, an image, a video, a PDF or other plug-in content, or by
+  letters a style sheet replaces or reorders, or a copy of the letters that a style draws elsewhere. So can one in a
+  spelling the comparison does not know, or in an SVG copy from another file. The web app says so.
+- Around text with a very thick outline a rim can stay, or the tips of pointed corners. Measured with letters of 30 pixels:
+  nothing that matters up to an outline of 4, a thin rim at 8, and at 20 a rim that hints at which letters are tall. The
+  letters cannot be read.
+- The agent can write a guess into a page and see from the grey box, or from masked text, that it is the value. It has to
+  guess the whole value.
+- A value that is there only for a moment while the picture is taken, and gone when the page is searched again, is not noticed.
+- Only values typed by name are known. One that the person types in the browser pane is not, and is shown like any text.
 - An allowed site can echo input and let the agent compare what is shown. Use
   a strong password. Text on other origins is outside the masking scope.
 - A site the owner allows gets the value; that is the purpose.
