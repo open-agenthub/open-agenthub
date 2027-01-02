@@ -1666,7 +1666,8 @@ public sealed class InternalController : AgentResponseController
         await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced));
+        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced,
+            AgentMessageDispatch.DeliveryNote(message, delivery)));
     }
 
     /// <summary>

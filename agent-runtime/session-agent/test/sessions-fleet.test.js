@@ -52,7 +52,7 @@ test('sendAgentMessage passes priority and interrupt only when set', async () =>
   const bodies = [];
   const client = new SessionsBackendClient(env(), async (url, init) => {
     bodies.push(JSON.parse(init.body));
-    return Response.json({ id: 'm-1', to: 'rev-1', deliveredVia: 'mod' });
+    return Response.json({ id: 'm-1', to: 'rev-1', deliveredVia: 'mod', deliveryNote: 'Handed over.', note: 'Replaced.' });
   });
 
   await client.sendAgentMessage('rev-1', 'now', { priority: true });
@@ -63,6 +63,8 @@ test('sendAgentMessage passes priority and interrupt only when set', async () =>
     { to: 'rev-1', body: 'stop', interrupt: true }
   ]);
   assert.equal(result.deliveredVia, 'mod');
+  assert.equal(result.deliveryNote, 'Handed over.');
+  assert.equal(result.note, 'Replaced.');
 });
 
 test('inbox clamps waitSeconds to 0..60', async () => {
