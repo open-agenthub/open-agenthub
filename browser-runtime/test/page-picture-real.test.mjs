@@ -305,7 +305,8 @@ test('real browser: a picture covers a value the page shows as text', {
     const keep = dialog => dialogs.push(dialog);
     page.on('dialog', keep);
     for (const [name, [where, action]] of Object.entries(stop)) {
-      await show(`<div style="height:3000px">${VALUE}</div><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
+      // The frame is in view: Chromium delays the timers of one that is not.
+      await show(`<iframe src="${OTHER}"></iframe><div style="height:3000px">${VALUE}</div>`, '<p>in a frame</p>');
       const target = where === 'page' ? page : page.frames()[1];
       // Not the empty document that a frame has before its own.
       await page.frames()[1].waitForSelector('p');
