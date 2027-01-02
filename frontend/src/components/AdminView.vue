@@ -1,4 +1,5 @@
 <script setup>
+import ActionDialog from './ActionDialog.vue'
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { api, auth } from '../api.js'
 import { licenseBadge, licenseBadgeLabel, seatOverbooked } from '../lib/license.js'
@@ -6,6 +7,7 @@ import UserRolesCard from './UserRolesCard.vue'
 import HandoverCard from './HandoverCard.vue'
 
 defineEmits(['close'])
+const actionDialog = ref(null)
 const props = defineProps({
   embedded: { type: Boolean, default: false },
   // 'all' (standalone admin page) or one of 'license' | 'seats' | 'billing'
@@ -78,11 +80,12 @@ async function activate() {
   finally { activating.value = false }
 }
 
-async function deactivate() {
-  if (!confirm('Remove the activated license? Enterprise features (e.g. Slack) will stop working.')) return
-  error.value = ''
-  try { await api.deactivateLicense(); activateMsg.value = ''; await load() }
-  catch (e) { error.value = String(e.message || e) }
+function deactivate() {
+  actionDialog.value.open({ title: 'Remove the activated license?', message: 'Enterprise features will stop working.', action: 'Remove license', focusAfter: '[data-license-token]', cancel: 'Keep', danger: true,
+    run: async () => {
+      error.value = ''
+      await api.deactivateLicense(); activateMsg.value = ''; await load()
+    } })
 }
 
 async function toggleSeat(u) {
@@ -162,6 +165,7 @@ function fmtDateTime(d) {
 
 <template>
   <div class="admin-page">
+    <ActionDialog ref="actionDialog" />
     <div v-if="!embedded" class="bar">
       <button class="back" @click="$emit('close')">‹ Back</button>
       <span ref="heading" tabindex="-1" class="title">Admin</span>
@@ -258,7 +262,7 @@ function fmtDateTime(d) {
 
             <div class="field">
               <label>License token</label>
-              <textarea v-model="token" placeholder="eyJ… (paste the license token)"></textarea>
+              <textarea data-license-token aria-label="License token" v-model="token" placeholder="eyJ… (paste the license token)"></textarea>
             </div>
             <div class="row">
               <button v-if="lic.present" class="danger" @click="deactivate">Remove license</button>

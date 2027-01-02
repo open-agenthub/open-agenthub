@@ -48,6 +48,27 @@ describe('in-app permission approvals', () => {
     expect(labels).toEqual(['Allow', 'Deny', 'Always allow', 'Allow everything'])
   })
 
+  it.each([undefined, 'link'])('announces an approval once to a viewer (%s)', async sharedToken => {
+    const viewer = session({ accessRole: 'Viewer', approvalPending: true })
+    const wrapper = mountView({ session: viewer, sharedToken })
+    await flushPromises()
+    const line = wrapper.get('[data-watching][role=status]')
+    expect(line.text()).toBe('Read-only · Waiting for the owner to approve a tool')
+    expect(wrapper.find('[data-workspace-activity]').exists()).toBe(false)
+    expect(wrapper.find('.perm-actions').exists()).toBe(false)
+    const changes = vi.fn()
+    const observer = new MutationObserver(changes)
+    observer.observe(line.element, { subtree: true, characterData: true, childList: true })
+    await wrapper.setProps({ session: { ...viewer } })
+    await flushPromises()
+    expect(changes).not.toHaveBeenCalled()
+    observer.disconnect()
+    await wrapper.setProps({ session: session({ accessRole: 'Viewer' }) })
+    expect(line.text()).toBe('Read-only')
+    expect(mocks.api.listPermissions).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('tells a viewer that somebody is waited for when the hub knows, and only "Read-only" otherwise (#800 review)', async () => {
     const wrapper = mountView({ session: session({ accessRole: 'Viewer' }) })
     await flushPromises()

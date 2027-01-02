@@ -140,6 +140,7 @@ export function sessionMark(session) {
 export function sessionLine(session, now = new Date(), asking = false) {
   if (!session) return ''
   if (session.stoppedBy) return statusLabel(session)
+  if (session.accessRole === 'Viewer' && session.phase === 'Running' && session.approvalPending === true) return 'Waiting for owner approval'
   if (session.questionOpen || asking) return 'Waiting for your answer'
   if (session.questionPending) return statusLabel(session)
   if (session.scheduleState === 'missing') return 'No schedule'

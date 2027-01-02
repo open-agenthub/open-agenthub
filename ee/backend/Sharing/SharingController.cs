@@ -19,7 +19,7 @@ namespace AgentHub.Api.Ee.Sharing;
 [ApiController]
 [Authorize]
 [Route("api/ee/sessions/{sessionId}")]
-public sealed class SharingController(ISessionSharingService sharing) : ControllerBase
+public sealed class SharingController(ISessionSharingService sharing, Permissions.PermissionStore? permissions = null) : ControllerBase
 {
     private string Owner =>
         User.FindFirstValue("preferred_username")
@@ -38,6 +38,7 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
         try
         {
             var shared = await sharing.ListSharedWithAsync(Owner, ct);
+            shared = await shared.WithApprovalsAsync(permissions, ct);
             if (sessions is null) return Ok(shared);
             var schedules = await sessions.CheckSchedulesAsync(shared.Where(s => s.Mode == SessionMode.Scheduled).Select(s => s.Id).ToList(), ct);
             return Ok(shared.Select(s => s.WithSchedule(schedules.GetValueOrDefault(s.Id))).ToList());
