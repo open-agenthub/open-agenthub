@@ -90,7 +90,10 @@ test('no call of ours starts a program that a repository or the home folder name
   }
 });
 
-test('the environment of the process is the same after several places in a test', () => assert.deepEqual({ ...process.env }, BEFORE));
+test('the environment of the process is the same after several places in a test', () => {
+  // Names only: a failure prints what it compares, and the values of a session are credentials.
+  assert.deepEqual([...new Set([...Object.keys(process.env), ...Object.keys(BEFORE)])].filter(name => process.env[name] !== BEFORE[name]), []);
+});
 
 test('hooks of a repository and a submodule with its own configuration start nothing either', async t => {
   const here = place(t), { top, dir, git, put, run } = here;
