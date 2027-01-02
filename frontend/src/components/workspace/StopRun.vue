@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api } from '../../api.js'
 import ActionDialog from '../ActionDialog.vue'
 
@@ -22,9 +22,6 @@ function follow(target) {
   }
 }
 onBeforeUnmount(() => clearTimeout(deadline))
-const stopping = computed(() => !!pending.value && !pending.value.updateRuntime && !notice.value)
-// What is on the page, for a hint elsewhere that names the button.
-defineExpose({ stopping, offered: computed(() => !pending.value?.updateRuntime && !stopping.value) })
 
 // A sleeping tab can miss the end of one routine run and wake up in the next.
 watch(() => props.session, async session => {
@@ -68,7 +65,7 @@ async function confirmStop() {
 
 <template>
   <span v-if="pending?.updateRuntime" role="status">Update the session runtime to stop a run here. You can still use Ctrl+C in Terminal.</span>
-  <span v-else-if="stopping" role="status">Stopping and saving…</span>
+  <span v-else-if="pending && !notice" role="status">Stopping and saving…</span>
   <template v-else>
     <span v-if="notice" role="alert">{{ notice }}</span>
     <button type="button" class="danger stop" :aria-disabled="busy" @click="confirmStop">Stop run</button>

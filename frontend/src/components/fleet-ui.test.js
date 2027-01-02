@@ -15,8 +15,6 @@ const mocks = vi.hoisted(() => ({
     listPermissions: vi.fn().mockResolvedValue([]),
     listSessionMessages: vi.fn().mockResolvedValue([]),
     sendSessionMessage: vi.fn(),
-    checkRunStop: vi.fn(),
-    stopRun: vi.fn(),
     decidePermission: vi.fn(),
     createSession: vi.fn(),
     updateSession: vi.fn(),
@@ -329,7 +327,7 @@ describe('messaging the agent from the session view', () => {
         expect(wrapper.find('[data-send-message-priority]').exists()).toBe(false)
         expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(false)
         expect(wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')).toBe('This run works without a person. '
-          + 'It sees the message only if it checks its messages. To stop it, choose Stop run in the chat.')
+          + 'It sees the message only if it checks its messages. You can stop the run in the chat.')
         expect(stopButton(wrapper)).toBeTruthy()
 
         await write(wrapper, 'use the other branch')
@@ -341,7 +339,7 @@ describe('messaging the agent from the session view', () => {
 
   it('keeps both options for an unattended Claude run and says so when it could not take the message', async () => {
     const wrapper = await openForm({ mode: 'Autonomous', agent: 'Claude' })
-    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+To stop it, choose Stop run in the chat\.$/)
+    expect(wrapper.get('[data-send-message-unattended]').text()).toMatch(/^This run works without a person\.\s+You can stop the run in the chat\.$/)
     await wrapper.get('[data-send-message-interrupt]').setValue(true)
     await write(wrapper, 'look here')
     expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'look here', priority: true, interrupt: true })
@@ -361,7 +359,7 @@ describe('messaging the agent from the session view', () => {
       expect(toggle.exists()).toBe(offered)
       if (offered) await toggle.trigger('click')
       expect(wrapper.find('[data-send-message-form]').exists()).toBe(offered)
-      expect(wrapper.text().includes('To stop it')).toBe(offered)
+      expect(wrapper.text().includes('You can stop the run')).toBe(offered)
     })
 
   // Where the button is not there: the run has not started, waits for its files, or was stopped.
@@ -377,30 +375,8 @@ describe('messaging the agent from the session view', () => {
     const text = wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')
     expect(text.includes('To stop it')).toBe(!!advice)
     expect(text).toContain(advice)
-    expect(text).not.toContain('Stop run')
+    expect(text).not.toContain('in the chat')
     expect(stopButton(wrapper)).toBeFalsy()
-  })
-
-  it.each([
-    ['Autonomous', { updateRuntime: true }, 'To stop it, pause or delete the session.'],
-    ['Scheduled', { updateRuntime: true }, ''],
-    ['Autonomous', { launch: 'job-1', pod: 'pod-1' }, ''],
-    ['Scheduled', { launch: 'job-1', pod: 'pod-1' }, '']
-  ])('follows the button after it was pressed: %s %o', async (mode, target, advice) => {
-    mocks.api.checkRunStop.mockResolvedValue(target)
-    mocks.api.stopRun.mockResolvedValue(null)
-    const wrapper = await openForm({ mode, agent: 'Codex' })
-    const hint = () => wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')
-    expect(hint()).toContain('choose Stop run in the chat')
-    await stopButton(wrapper).trigger('click')
-    await flushPromises()
-    document.querySelector('dialog button[type=submit]')?.click()
-    await flushPromises()
-    expect(mocks.api.stopRun).toHaveBeenCalledTimes(target.updateRuntime ? 0 : 1)
-    expect(stopButton(wrapper)).toBeFalsy()
-    expect(hint()).not.toContain('Stop run')
-    expect(hint().includes('To stop it')).toBe(!!advice)
-    expect(hint()).toContain(advice)
   })
 
   it('says nothing about an unattended run in an interactive session', async () => {

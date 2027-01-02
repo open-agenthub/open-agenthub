@@ -470,14 +470,6 @@ const unattended = computed(() => isUnattended(props.session))
 const canStopRun = computed(() => unattended.value && !isChat.value && props.session.phase === 'Running' && !props.session.stoppedBy &&
   !props.session.waitingForFiles && !props.sharedToken && capabilities.value.canWrite)
 const canPush = computed(() => canPushMessage(props.session))
-const stopRun = ref(null)
-// Only what this person can do here. The button goes once it was pressed, and with an older runtime it does not come
-// back. A routine's run cannot be paused, and deleting it would delete the routine.
-const stopAdvice = computed(() => {
-  if (props.session.stoppedBy || stopRun.value?.stopping) return ''
-  if (canStopRun.value && stopRun.value?.offered) return 'To stop it, choose Stop run in the chat.'
-  return canPause(props.session) ? 'To stop it, pause or delete the session.' : ''
-})
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
 watch(sendPriority, urgent => { if (!urgent) sendInterrupt.value = false })
 
@@ -1161,7 +1153,10 @@ function interruptWorkspaceAgent() {
             data-send-message-text :disabled="sendBusy" @keydown.ctrl.enter.prevent="sendMessage"></textarea>
           <p v-if="unattended" class="send-note" data-send-message-unattended>
             {{ canPush ? 'This run works without a person.' : 'This run works without a person. It sees the message only if it checks its messages.' }}
-            {{ stopAdvice }}
+            <!-- Only what this person can do here: the button is not there in every view, a routine's run cannot be
+                 paused, and deleting it would delete the routine. -->
+            <template v-if="canStopRun">You can stop the run in the chat.</template>
+            <template v-else-if="canPause(session) && !session.stoppedBy">To stop it, pause or delete the session.</template>
           </p>
           <div v-if="canPush" class="send-flags">
             <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — request delivery during the current turn</label>
@@ -1248,7 +1243,7 @@ function interruptWorkspaceAgent() {
         </WorkspaceStream>
         <WorkspaceActivity v-if="!isChat && !viewerApproval" :class="{ 'said-below': activityRepeated && !canStopRun }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn">
           <template v-if="canStopRun" #stop>
-            <StopRun ref="stopRun" :key="session.id" :session="session" @refresh="emit('runtime-updated')" />
+            <StopRun :key="session.id" :session="session" @refresh="emit('runtime-updated')" />
           </template>
         </WorkspaceActivity>
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
