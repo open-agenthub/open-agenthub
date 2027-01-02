@@ -537,11 +537,15 @@ test('common transport always archives when the agent exits, unchanged state and
   assert.equal(signatures(harness).length, 1);
 });
 
-function watcherHarness(probesUntilGone, extra = {}) {
+function watcherHarness(probesUntilGone, extra = {}, state = 'S') {
   const events = [];
   let probes = 0;
   const harness = createHarness({}, {}, {
-    files: { '/tmp/agenthub-auth-watcher.pid': '4242\n' },
+    files: {
+      '/tmp/agenthub-auth-watcher.pid': '4242\n',
+      '/proc/4242': '',
+      '/proc/4242/stat': `4242 (node) ${state} ${'0 '.repeat(18)}123 0`
+    },
     kill(pid, signal) {
       events.push([pid, signal]);
       if (signal === 0 && ++probes >= probesUntilGone) throw Object.assign(new Error('gone'), { code: 'ESRCH' });
@@ -557,6 +561,20 @@ test('common transport lets the credential watcher flush before it exits on SIGT
 
   assert.deepEqual(events[0], [4242, 'SIGTERM']);
   assert.deepEqual(events.slice(1), [[4242, 0], [4242, 0], [4242, 0]]);
+  assert.deepEqual(harness.exits, [0]);
+});
+
+test('an incomplete process status does not end the wait for a watcher', () => {
+  const { harness, events } = watcherHarness(2, {}, '');
+  harness.signals.SIGTERM();
+  assert.deepEqual(events, [[4242, 'SIGTERM'], [4242, 0], [4242, 0]]);
+  assert.deepEqual(harness.exits, [0]);
+});
+
+test('an exited watcher needs no further wait while its PID is still listed', () => {
+  const { harness, events } = watcherHarness(Infinity, {}, 'Z');
+  harness.signals.SIGTERM();
+  assert.deepEqual(events, [[4242, 'SIGTERM'], [4242, 0]]);
   assert.deepEqual(harness.exits, [0]);
 });
 

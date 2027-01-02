@@ -28,7 +28,7 @@ import RepositoryCommandsNote from './RepositoryCommandsNote.vue'
 import RepositorySettingsNote from './RepositorySettingsNote.vue'
 import { couldNotLeaveOut, repositorySettingsState } from '../lib/repository-settings.js'
 import { useRefusedGitProviders } from '../lib/git-sign-in.js'
-import { canPause, isSessionStopped, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
+import { canPause, canPushMessage, isSessionStopped, isUnattended, questionTooltip, statusLabel, statusStyle, modeLabel } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
 import { canConvert, convertedLabel } from '../lib/conversion.js'
 import { config } from '../auth.js'
@@ -453,6 +453,8 @@ const sendInterrupt = ref(false)
 const sendBusy = ref(false)
 const sendNote = ref('')
 const showSendMessage = computed(() => showMessages.value && isLive.value)
+const unattended = computed(() => isUnattended(props.session))
+const canPush = computed(() => canPushMessage(props.session))
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
 watch(sendPriority, urgent => { if (!urgent) sendInterrupt.value = false })
 
@@ -462,14 +464,15 @@ async function sendMessage() {
   sendBusy.value = true
   try {
     const result = await api.sendSessionMessage(props.session.id, {
-      body, priority: sendPriority.value, interrupt: sendInterrupt.value
+      body, priority: canPush.value && sendPriority.value, interrupt: canPush.value && sendInterrupt.value
     })
     sendText.value = ''
     sendNote.value = result?.deliveredVia === 'injected' || result?.deliveredVia === 'mod'
       ? 'Delivered to the agent.'
       : result?.deliveredVia === 'next_turn'
         ? 'The agent gets it as soon as its current turn ends.'
-        : 'Waiting. The agent reads it when it next checks its messages.'
+        // The sentence above the button says already who sees it.
+        : result?.note || (canPush.value ? 'Waiting. The agent reads it when it next checks its messages.' : 'Sent.')
     await refreshMessages()
   } catch (e) {
     sendNote.value = e?.message || 'The message could not be sent.'
@@ -1121,7 +1124,12 @@ function interruptWorkspaceAgent() {
           <strong>Message this agent</strong>
           <textarea v-model="sendText" rows="2" maxlength="4000" placeholder="What should the agent know or do?"
             data-send-message-text :disabled="sendBusy" @keydown.ctrl.enter.prevent="sendMessage"></textarea>
-          <div class="send-flags">
+          <p v-if="unattended" class="send-note" data-send-message-unattended>
+            {{ canPush ? 'This run works without a person.' : 'This run works without a person. It sees the message only if it checks its messages.' }}
+            <!-- A routine's run cannot be paused, and deleting it would delete the routine. -->
+            <template v-if="canPause(session)">To stop it, pause or delete the session.</template>
+          </p>
+          <div v-if="canPush" class="send-flags">
             <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — deliver into the running prompt now</label>
             <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — stop the current work first</label>
           </div>
@@ -1639,7 +1647,7 @@ function interruptWorkspaceAgent() {
 .send-flags { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); }
 .send-flags label { display: flex; align-items: center; gap: 6px; margin: 0; }
 .send-flags input { width: auto; margin: 0; }
-.send-note { white-space: normal; color: var(--muted); }
+.send-note { margin: 0; white-space: normal; color: var(--muted); }
 .bar-btn.on { background: var(--border-2); color: var(--strong); }
 .msg-badge { display: inline-block; min-width: 18px; margin-left: 6px; padding: 1px 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 11px; font-weight: 700; line-height: 16px; text-align: center; }
 .messages-panel { display: flex; flex-direction: column; border-bottom: 1px solid var(--border-2); background: var(--bg); max-height: 48vh; overflow-y: auto; }
@@ -1759,7 +1767,7 @@ function interruptWorkspaceAgent() {
 /* Allow and Deny are the most consequential taps here: full targets, not the bar's reach. */
 @media (pointer: coarse) { .perm .bar-btn { min-height: 44px; } }
 @media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
-  .share-pop :deep(:is(button, input, select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
+  .share-pop :deep(:is(button, input:not([type=checkbox]), select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
   .tabs { align-items: stretch; }
 }
 /* Last in the sheet: these override the bar rules above at equal specificity. */

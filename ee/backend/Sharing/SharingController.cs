@@ -48,6 +48,11 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
         }
     }
 
+    /// <summary>In which chats the signed-in person gets messages about sessions shared with them, and why not.</summary>
+    [HttpGet("/api/sessions/shared/chats"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public Task<IReadOnlyList<SharedChatState>> SharedChats([FromServices] SharedChatRelay relay, CancellationToken ct) =>
+        relay.StatesAsync(Owner, ct);
+
     [HttpPut("messages")]
     public async Task<IActionResult> SetMessages(string sessionId, [FromBody] bool enabled,
         [FromServices] SharedChatStore messages, CancellationToken ct) =>

@@ -487,7 +487,7 @@ public sealed class SessionsController : ControllerBase
         };
         await _messages.AddAsync(message, ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, null, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(AgentMessageDispatch.AnswerToPerson(message, delivery));
     }
 
     /// <summary>
@@ -518,7 +518,7 @@ public sealed class SessionsController : ControllerBase
             : (await _svc.GetSessionAsync(Owner, stored.FromSessionId, ct))?.Title);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, fromTitle, ct);
         if (delivery.Reason == "delivery_changed") return Conflict(new { code = delivery.Reason });
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(AgentMessageDispatch.AnswerToPerson(message, delivery));
     }
 
     public record PermissionDecisionBody(string Decision);

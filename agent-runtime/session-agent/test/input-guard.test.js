@@ -105,3 +105,27 @@ test('a peer message is not typed into a dialog, whichever way it takes', async 
     assert.ok(!writes.includes('\r'));
   }
 });
+
+// An older hub sends a reply as it came. The page sends no launch, and its keys are a person's.
+test('of a reply from a chat only the text is typed, and a person keeps every key', async () => {
+  const { answers, input, writes } = await agent();
+  const every = Array.from({ length: 160 }, (_, code) => String.fromCharCode(code)).join('');
+  await input('a' + every + 'b', true, 'launch-a');
+  await input('\r', true, 'launch-a');
+  await input('\x1b[200~a' + every + 'b\x1b[201~', true, 'launch-a');
+  const text = every.replace(/[\x0b-\x0d\x85]/g, '\n').replace(/[\x00-\x08\x0e-\x1f\x7f-\x9f]/g, '');
+  assert.deepEqual(writes.splice(0), ['a' + text.replace('\t', ' ') + 'b', '\r', '\x1b[200~a' + text + 'b\x1b[201~']);
+  await input('a' + every, true);
+  await input(every);
+  assert.deepEqual([writes, answers()], [['a' + every, every], [true, true, true, true]]);
+});
+
+test('a CLI that reads plain keys one by one gets a reply as one paste, and a number as a key', async () => {
+  const { input, turn, writes } = await agent({ turnHooks: true, pastesReplies: true });
+  for (const data of ['Great! go', '\r', '\x1b[200~Great! go\x1b[201~']) await input(data, true, 'launch-a');
+  await input('mine', true);
+  await turn('prompt');
+  await turn('question', { questions: [{ question: 'Which?' }] });
+  await input('2', 1, 'launch-a');
+  assert.deepEqual(writes, ['\x1b[200~Great! go\x1b[201~', '\r', '\x1b[200~Great! go\x1b[201~', 'mine', '2']);
+});

@@ -83,7 +83,9 @@ test('all provider commands receive the prompt on the first launch after a wait'
   const { createHarness } = require('./common-server-harness');
   for (const driver of providers) for (const mode of ['interactive', 'autonomous']) {
     const agent = createHarness({ ...env, AGENTHUB_WAIT_FOR_FILES: '1', AGENTHUB_MODE: mode,
-      AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1' }, { buildCommand: driver.buildCommand }, {
+      AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1' }, { buildCommand: driver.buildCommand,
+      // With a key for the program alone, its environment is a copy from before the wait.
+      prepare: () => ({ childEnv: { SAMPLE_KEY: 'k' } }) }, {
       fetchResponse(url, options) {
         if (url.endsWith('/start-files')) return options.method === 'GET'
           ? { status: 200, json: async () => ({ revision: 'r', files: [file] }) } : { status: 204 };
@@ -96,7 +98,10 @@ test('all provider commands receive the prompt on the first launch after a wait'
     assert.equal(work?.options.headers['X-Agent-Launch'], 'launch', driver.name);
     assert.equal(JSON.parse(work.options.body).firstTurn, true, driver.name);
     assert.equal(JSON.parse(work.options.body).state, 'working', driver.name);
-    const prompts = agent.spawns[0].args.filter(arg => arg.includes(env.AGENTHUB_PROMPT));
+    const { args, options: { env: started } } = agent.spawns[0];
+    assert.equal(started.SAMPLE_KEY, 'k');
+    const onStdin = driver.name === 'OpenCode' && mode === 'autonomous';
+    const prompts = (onStdin ? [started.AGENTHUB_PROMPT] : args).filter(arg => arg.includes(env.AGENTHUB_PROMPT));
     assert.equal(prompts.length, 1, driver.name);
     assert.ok(prompts[0].includes('"/files/chart.png"'));
   }
@@ -162,7 +167,9 @@ test('saved state uses each ordinary resume command, including the autonomous pr
         AGENTHUB_CLAUDE_SESSION_ID: 'ae34908e-4001-488b-a977-fb53ec251100', AGENTHUB_MODE: mode };
       const h = createHarness(session, { buildCommand: driver.buildCommand });
       assert.equal(h.spawns.length, 1, name);
-      assert.equal(h.spawns[0].args.includes(env.AGENTHUB_PROMPT), mode === 'autonomous', name);
+      const { args, options } = h.spawns[0];
+      const task = name === 'opencode' && mode === 'autonomous' ? [options.env.AGENTHUB_PROMPT] : args;
+      assert.equal(task.includes(env.AGENTHUB_PROMPT), mode === 'autonomous', name);
       assert.ok(!h.requests.some(r => r.url.endsWith('/start-files')));
     }
   }

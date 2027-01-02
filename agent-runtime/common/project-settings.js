@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { plain } = require('./mcp-entries');
 const { writeTermination } = require('./model-endpoint');
+const { prepare } = require('./own-git');
 
 /**
  * Leaves a repository's own agent settings out of a session, or brings them back (#1028).
@@ -26,7 +27,8 @@ const ALL = Object.freeze({ hide: HIDE.map(name => '**/' + name), keep: KEEP.map
 const SAVED = 'agenthub-sparse-checkout.json';
 
 function git(dir, args, input) {
-  return execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const call = prepare(dir, args);
+  return execFileSync('git', call.args, { ...call.options, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
 }
 
 const list = text => text.split('\0').filter(Boolean);

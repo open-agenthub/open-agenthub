@@ -46,7 +46,12 @@ public sealed class N8nNotifier : INotifier
             timestamp = DateTime.UtcNow
         };
 
-        try { await _http.PostAsJsonAsync(_webhookUrl, payload, ct); }
+        try
+        {
+            using var response = await _http.PostAsJsonAsync(_webhookUrl, payload, ct);
+            // Nobody waits for an answer here, so a webhook that is switched off or has moved shows only in the log.
+            if (!response.IsSuccessStatusCode) _log.LogWarning("The n8n webhook answered {Status}", (int)response.StatusCode);
+        }
         catch (Exception e) { _log.LogWarning(e, "n8n notification failed"); }
     }
 }

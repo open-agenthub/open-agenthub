@@ -19,6 +19,7 @@
 
 const { formatFleetMessage, SUBMIT_PAUSE_MS, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
 const { detectMenu } = require('./cli-menu');
+const { PASTE_START, PASTE_END, typedText, typedMessage } = require('./typed-text');
 
 // The CLI's own spinner redraws several times a second while a turn runs (Codex 0.160.0: faster
 // than the Workspace's 150 ms menu check, #166). A second and a half without output is well past
@@ -32,14 +33,6 @@ const MAX_CHAINED_TURNS = 3;
 // occupies, and a TUI redraws them often.
 const SCREEN_REPLAY_BYTES = 256 * 1024;
 const HUB_TIMEOUT_MS = 5_000;
-// A typed message goes in as one bracketed paste (#219). Typed as plain keys, Codex 0.160.0
-// classifies the stream as a paste burst and keeps its tail buffered until a UI tick that does
-// not come; every Enter after that is appended to the burst as a newline, so a message of about
-// 1 KB or more stayed in the prompt for good. OpenCode 1.18.35 reads plain keys one at a time:
-// 4 KB took 15 s to arrive and 8 KB had not after a minute. As a paste, 8 KB was in the composer
-// of both within 300 ms.
-const PASTE_START = '\x1b[200~';
-const PASTE_END = '\x1b[201~';
 // How long Enter waits for the screen to show the paste. Measured at under 300 ms for 8 KB, so
 // this only bounds a CLI that draws it somewhere the check below does not look.
 const SHOWN_TIMEOUT_MS = 3_000;
@@ -151,7 +144,7 @@ function createNextTurnDelivery(options) {
       if (!response || !response.ok) throw new Error('inbox unavailable');
       const body = await response.json();
       return Array.isArray(body && body.messages)
-        ? body.messages.filter(m => m && typeof m.body === 'string' && !typedIds.has(m.id))
+        ? body.messages.filter(m => m && typeof m.body === 'string' && !typedIds.has(m.id)).map(typedMessage)
         : [];
     } catch (error) {
       if (forMod) throw error;
@@ -239,6 +232,8 @@ function createNextTurnDelivery(options) {
    */
   async function typeAndSubmit(term, text, scrollback, screenSize, { interrupt = false, confirm = true, beforeScreen, id, deferred } = {}) {
     const render = async () => (await renderScreen(scrollback(), screenSize, Terminal())).join('\n');
+    // Without control characters no text can end the paste early and turn its rest into keys.
+    text = typedText(text);
     if (interrupt) {
       for (const key of interruptKeys) {
         if (!await guard('')) return null;
@@ -259,8 +254,7 @@ function createNextTurnDelivery(options) {
       typedIds.add(id);
       if (typedIds.size > 64) typedIds.delete(typedIds.values().next().value);
     }
-    // A body that carried the end marker would end the paste early and turn the rest into keys.
-    term.write(PASTE_START + text.split(PASTE_START).join('').split(PASTE_END).join('') + PASTE_END);
+    term.write(PASTE_START + text + PASTE_END);
     const tail = shownTail(text);
     await wait(SUBMIT_PAUSE_MS);
     // Counted in polls rather than against the clock, so a clock that stands still cannot keep
