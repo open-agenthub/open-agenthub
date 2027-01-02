@@ -487,7 +487,9 @@ push racing a poll never reports a delivery that did not happen.
 2.1.358: an interrupt cut off the running command, the model read the message at once, and the run went on and ended as
 `Succeeded`. The other agents refuse with `non_interactive` and work on (measured with OpenCode 1.19.6). So the web app offers
 priority, interrupt and **Send now** for a running unattended session only with Claude, and says for the others that the run sees a
-message only if it checks its messages. When a person's message is refused anyway, the answer's `note` says that
+message only if it checks its messages. The form points to **Stop run** ([stop-run.md](stop-run.md)) where the chat has it, and
+to pausing or deleting the session only where it has not: both cost more than stopping one run. It does not name the button,
+because after a press its place shows the progress or what else to do. When a person's message is refused anyway, the answer's `note` says that
 nothing was stopped: "inbox" alone reads as if the work had been interrupted. *Rejected: hiding both for every unattended run.*
 It would take away what works with Claude. *Rejected: deciding the note by the agent.* The mod of a Claude run can
 be missing, and only the pod knows.

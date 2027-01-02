@@ -177,6 +177,64 @@ their value directly.
 Setting `value` and sending the events ourselves was rejected: frameworks that watch the value
 setter drop such an event, and undo in the field is lost.
 
+### Pictures of a long page
+
+`browser_screenshot` with `fullPage` returns a long page in parts, one per call (#1204). A part is at most 2000 pixels high,
+and the answer says "Part 1 of 5 of the page." `part` asks for another one. A page that fits into one part is as before.
+
+Measured with the pinned versions, a local mock model and a tool that returns a PNG: Claude Code and OpenCode make a picture
+smaller until its longer side has 2000 pixels, Codex 2048. Of a page of 1280 x 9000 pixels the model got 284 x 1997, which
+nobody can read, and no error. OpenClaw sends every size as it is, and there the limit of a model provider can be hit.
+Pictures of 1280 x 1900 arrive unchanged in all four. Cursor was not measured, because it needs an account.
+
+- Two parts overlap by 100 pixels, so that a line cut at the end of one is whole in the next.
+- The number of parts is the one of now. Nothing is remembered between two calls, so a page that has grown has more parts,
+  and one that loads more while it is scrolled has those that exist at that moment. A part behind the end is an error with
+  the number of parts. They are counted just before the picture, so for a page that gets shorter at that moment the number
+  can be too high. The next call corrects it.
+- A browser that was started before the parts existed sends the whole page for every part. For a part after the first the
+  agent then gets an error that says so, instead of a picture that looks like the part.
+- An element that stays in place while the page scrolls, such as a header, is in the picture once, where the person's view
+  has it.
+- The line of text has only the two numbers, nothing of the page.
+- An agent that was started before the parts existed does not ask for one, and gets the whole page as before.
+
+- *Rejected: making the picture smaller here.* The programs of the agents do that already, and it is why nobody can read it.
+- *Rejected: an error that advises the view.* The agent cannot scroll, so it would only ever see the top.
+- *Rejected: all parts in one answer.* A long page would fill the context of the agent without being asked.
+- The price: there is no small overview of a long page any more.
+
+### The scrollbar in a picture of the whole page
+
+For a picture beyond the view Chromium lays the page out without its scrollbar. Two things went wrong (#1183): the picture
+had the width of the page with the scrollbar, so the last 15 pixels on the right were missing, and the scrollbar did not
+come back to the person's view until the window changed its size.
+
+Now the supervisor puts a style sheet on the page that hides the scrollbar, takes the picture or a part of it, and takes
+the sheet away again. Both are right then. Each picture has a sheet of its own, so that one which ends late does not take
+away the one of the next. If the sheet cannot be put there, the picture is taken without it. A page that does not answer
+ends in a timeout after 20 seconds, and the sheet goes as soon as the page answers again.
+
+- *Rejected: `Emulation.setScrollbarsHidden`.* Switching it off after the picture did not bring the scrollbar back.
+- *Rejected: changing the size of the window for a moment.* It brings the scrollbar back, but the page and the person
+  notice it, and the picture is still cut.
+- The price: a page can notice the sheet. It is the same for every page and every picture of the whole page, whether a
+  secret was typed or not.
+
+### No picture of a zoomed page
+
+When the person zooms a page (Ctrl and +), Playwright still cuts the picture by the page's own measures. At 150 % the
+right and the lower third are missing, in the view, in the whole page and in its parts, and the picture looks complete.
+The places for covering secrets would be wrong too. So there is no picture, whether a secret was typed or not, and the
+agent is told to ask for a zoom of 100 % or to read the text (`browser_picture_zoomed`). The zoom is read before and
+after the picture. If the browser does not say it, there is no picture either (`browser_picture_unchecked`). A zoom in a
+style sheet, and another scale of the screen, are not affected.
+
+- *Rejected: a note beside the picture.* A model can overlook it and take the missing part for an empty one.
+- *Rejected: setting the zoom back for the picture.* The person would see the page jump.
+- *Rejected: refusing only pictures that lose something.* A smaller zoom keeps the whole page, but the rule would be harder
+  to explain, and a place in the picture would still not be the one on the screen.
+
 ### Where page actions run
 
 The browser supervisor runs page tools against the same visible window as the viewer.

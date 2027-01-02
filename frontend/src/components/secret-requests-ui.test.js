@@ -551,7 +551,7 @@ describe('a request to sign in to a website (#958)', () => {
     const wrapper = await card()
     expect(wrapper.get('[data-secret-request-site]').text()).toContain(site)
     expect(wrapper.text()).toContain('AgentHub types it only on these exact https addresses.')
-    expect(wrapper.text()).toContain('A screenshot or a downloaded file can contain the value')
+    expect(wrapper.text()).toContain('So can a screenshot, if the site shows it inside an image')
     expect(wrapper.text()).toContain('Direct access on port 9222 turns off.')
     expect(wrapper.text()).not.toContain('$shop-login')
     await wrapper.get('[data-secret-request-value]').setValue('synthetic value 1')
