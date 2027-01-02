@@ -205,6 +205,8 @@ jobs:
       - name: Verify the Signal service values
         shell: pwsh
         run: ./tests/helm/signal-values.ps1
+      - name: Verify the copy of the Signal account
+        run: ./tests/SignalImageProof/copy.sh
       - name: Verify the Postgres pool size value
         shell: pwsh
         run: ./tests/helm/database-values.ps1

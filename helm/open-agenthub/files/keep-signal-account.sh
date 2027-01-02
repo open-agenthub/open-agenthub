@@ -27,8 +27,9 @@ version=$(ls "$opt" | sed -n 's/^signal-cli-\([0-9][0-9.]*\)$/\1/p' | head -n 1)
 
 # A copy left half by a stopped pod is not one.
 rm -rf "$part" 2>/dev/null || fail 'an unfinished copy cannot be removed'
-[ -d "$data" ] || exit 0
-[ ! -e "$copy" ] || exit 0
+[ -e "$data" ] || exit 0
+# A folder that cannot be listed looks empty, and the account in it would be raised without a copy.
+{ [ -d "$data" ] && [ -r "$data" ] && [ -x "$data" ]; } || fail 'the folder of the account cannot be read'
 
 old=
 for file in "$data"/*; do
@@ -40,6 +41,15 @@ for file in "$data"/*; do
   [ "${number:-0}" -ge 11 ] || old=yes
 done
 [ -n "$old" ] || exit 0
+
+if [ -e "$copy" ] || [ -L "$copy" ]; then
+  # Never overwritten, but it must be one: an empty file or folder in its place would be no way back.
+  for file in "$copy"/*; do
+    case "$file" in *.json) continue ;; esac
+    if [ -f "$file" ] && [ -r "$file" ] && [ -s "$file" ] && [ -s "$copy/accounts.json" ]; then exit 0; fi
+  done
+  fail 'data-before-0.14.8 is already there but holds no account; move it away'
+fi
 
 need=$(du -sk "$data" 2>/dev/null | cut -f1) || fail 'the account cannot be read'
 free=$(df -Pk "$root" | awk 'NR==2 {print $4}')

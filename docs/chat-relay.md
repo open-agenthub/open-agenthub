@@ -244,14 +244,19 @@ an account in the older format and the image holds a signal-cli that would raise
 copy counts only once it is complete and on the disk. The copy holds the keys of the account, with the same owner and
 rights as the original.
 
-If the copy fails, the service does not start and the log of `keep-account` names the reason; the account is unchanged.
+If the copy fails, or something without an account is in its place, the service does not start and the log of `keep-account` names the reason; the account is unchanged.
 With too little room, enlarge the volume (`chat.signal.storage`) or go back to the image before.
 
 The way back:
 
 1. Scale `agenthub-signal-cli` to 0. Two versions must never use the account at the same time.
-2. On the volume, rename `data` to `data-after`, and `data-before-0.14.8` to `data`.
+2. On the volume, first check that `data-before-0.14.8` holds `accounts.json` and an account file. Then rename `data` to a
+   name that is still free, such as `data-after-1`, and `data-before-0.14.8` to `data`. With a name that exists, `mv`
+   would put the folder inside it.
 3. Roll back the chart, or set `chat.signal.image` to the image before.
+
+The copy is a way back only for accounts that were in the older format when it was made. An account that an image of one's
+own had raised before is in it as it was, raised.
 
 Messages since the update have moved the encryption keys on, so some chats may be unreadable for a while after going back
 to an old copy. This was not tried with a registered number. Delete `data-before-0.14.8` once the new version has worked

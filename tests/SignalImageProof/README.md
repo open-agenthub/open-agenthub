@@ -16,7 +16,9 @@ K3S_VERSION=<version> tests/SignalImageProof/k3s.sh helm/open-agenthub <folder o
 tests/SignalImageProof/steps.sh <image>
 ```
 
-There is no workflow for it. Run it again when the image moves: add a workflow with a push trigger for the branch, with
+`copy.sh` tests only the script that copies the account, with files in every state. It needs no image and runs in CI.
+
+There is no workflow for the others. Run them again when the image moves: add a workflow with a push trigger for the branch, with
 `contents: read` and without secrets, and remove it before the merge.
 
 Not covered: signing in, sending and receiving, which need a registered number. "Opens the account" means that
