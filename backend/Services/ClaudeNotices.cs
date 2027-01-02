@@ -7,8 +7,8 @@ namespace AgentHub.Api.Services;
 
 /// <summary>What the CLI itself put into the conversation, for a reader that can fold it.</summary>
 /// <param name="Kind"><c>task</c>, <c>compaction</c>, <c>command</c>, <c>output</c>,
-/// <c>scheduled</c> or <c>system</c>.</param>
-/// <param name="State">Of a background task: <c>finished</c>, <c>failed</c> or <c>stopped</c>.</param>
+/// <c>scheduled</c>, <c>turn</c> or <c>system</c>.</param>
+/// <param name="State">Of a background task: <c>finished</c>, <c>failed</c> or <c>stopped</c>; of a turn <c>stopped</c>.</param>
 /// <param name="Body">Plain text behind the entry's one line; untrusted, never markup.</param>
 /// <param name="Repeated">The same end of a task was shown before; a reader leaves this one out.</param>
 public sealed record TranscriptNotice(string Kind, string? State = null, string? Body = null, bool Repeated = false);

@@ -259,7 +259,7 @@ public sealed partial class KubernetesSessionService
                 if (request.Repositories is not null) await RequireUnchangedProviderRepositoriesAsync(record, source, request.Repositories, ct);
                 if (!reserved.Checkpointed || string.IsNullOrWhiteSpace(reserved.NativeId)) throw new ProviderReplacementRefusedException("Source checkpoint was not acknowledged.");
                 var sourceText = await ReadTargetTranscriptAsync(record, source, ct, tail: true);
-                if (string.IsNullOrEmpty(sourceText) || NativeTranscript.Parse(sourceText).Count == 0)
+                if (string.IsNullOrEmpty(sourceText) || !NativeTranscript.HasConversation(sourceText))
                     throw new ProviderReplacementRefusedException("Source transcript checkpoint is unavailable.");
                 var entries = RetainedSource(NativeTranscript.Parse(sourceText), request.SourceGeneration, request.SourceAgent);
                 progress = progress.WithSource(entries) with { Phase = "prepared", SourceNativeId = reserved.NativeId };

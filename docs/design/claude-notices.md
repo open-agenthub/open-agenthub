@@ -73,6 +73,11 @@ which it does once with the update.
 
 ## Other agents
 
-Checked with Codex 0.180.0: its injected messages and shell lines were hidden already. A compaction runs
-at the provider and needs an account. OpenCode marks its own parts `synthetic`, and the export skips
+Codex 0.180.0 (#1240) names the kind of each message (`content_item_kinds`), and that decides. A shell line of the
+person's own is a note with its exit code and the output folded, Escape is "Turn stopped". Both were hidden,
+so the agent seemed to fall silent or to know things nobody had told it. They are the Workspace's own entries, for the
+reasons above. Startup context and the text of a selected skill stay hidden, they are for the model. So does a message about a
+subagent, which was never seen recorded, and everything of old versions, which name no kinds: only the text
+could tell there. A shell line run during a turn that is then stopped is never recorded as a message and does not
+show. A compaction runs at the provider and needs an account. OpenCode marks its own parts `synthetic`, and the export skips
 them. Cursor has no native record. OpenClaw was read, not run.
