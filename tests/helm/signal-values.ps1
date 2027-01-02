@@ -16,7 +16,11 @@ $signal = Signal @('--set', 'chat.signal.enabled=true', '--set-string', 'chat.si
 if ($signal -notmatch 'image: "bbernhard/signal-cli-rest-api:[^"@]+@sha256:[0-9a-f]{64}"') { throw 'the Signal image must be pinned by digest' }
 # A second entry of the same name would silently replace the first one.
 if ([regex]::Matches($signal, 'name: JAVA_OPTS,').Count -ne 1 -or $signal -notmatch '\{ name: JAVA_OPTS, value: "-XX:\+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics" \}') {
-    throw 'Java in the Signal image must run without its Base64 fast path (CVE-2026-114938)'
+    throw 'Java in a Signal image of one''s own must run without its Base64 fast path (CVE-2026-114938)'
 }
+# The start program of the image ends at once if /run belongs to somebody else and it may not gain rights.
+if ($signal -notmatch 'mkdir -p -m 0755 /scratch/run' -or $signal -notmatch '\{ name: scratch, mountPath: /run, subPath: run \}') { throw '/run must be prepared for the user of the Signal service' }
+if ($signal -notmatch 'name: keep-account' -or $signal -notmatch 'data-before-0\.14\.8') { throw 'the account must be copied before a newer signal-cli raises it' }
+if ($signal -notmatch '\{ name: JSON_RPC_RECEIVE_MODE, value: manual \}') { throw 'messages must wait at Signal while no backend listens' }
 
 Write-Host 'Signal values verified.'

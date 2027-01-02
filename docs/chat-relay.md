@@ -222,10 +222,9 @@ service's interface promises it, and the failure is silent for the person.
 From 0.101 the service answers with a list of such objects, one for each kind of recipient. We send to one recipient at a
 time, so the list has one entry. `SignalClient` reads both forms, because an installation can run an image of its own.
 
-A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. The version in the chart
-(0.94) answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
-ignores it and sends a message without text. Rejected here: a newer image, which can change the stored account data
-and needs a check of its own.
+A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. An older service
+answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
+ignores it and sends a message without text.
 
 That route has the sender's number in its path, and the default log lines of .NET's HTTP client contain the whole
 address. `SignalClient` therefore has an HTTP client without them, as the one for Telegram has.
@@ -258,7 +257,23 @@ Messages since the update have moved the encryption keys on, so some chats may b
 to an old copy. This was not tried with a registered number. Delete `data-before-0.14.8` once the new version has worked
 for some days: its use falls with every message, and it holds keys.
 
-Rejected: only a warning in the release notes, which most people would read after the rollback has failed. A copy at
+The image starts as its own user and its start program needs a `/run` that belongs to that user. As root it would take it
+over itself, but the chart does not let it gain rights. `keep-account` therefore prepares the folder in an `emptyDir`.
+
+### Messages while no backend listens
+
+The chart sets `JSON_RPC_RECEIVE_MODE=manual`. signal-cli then fetches messages only while a backend is connected; until
+then they stay on Signal's server. Before, signal-cli fetched them at once and the service dropped them, so every restart
+of the backend could lose answers. In `tests/SignalServiceProof/receiving.mjs`, 5 of 5 messages sent meanwhile arrive
+afterwards, and 0 of 5 without the setting. That the server keeps them is the statement of the service's README; it was
+not tried with a registered number. Two backends share one subscription and both get every message, as before.
+
+The price: if signal-cli alone restarts inside the container, the service connects to it again but does not renew the
+subscription. The backend notices nothing and hears nothing until its next connection, at most 15 minutes after the last
+message. These messages come late and are not lost. Accepted, because a backend restarts with every update and signal-cli
+alone rarely does. A shorter limit was rejected: every idle installation would reconnect more often.
+
+Rejected for the copy: only a warning in the release notes, which most people would read after the rollback has failed. A copy at
 every start was rejected too, because it would replace the one from before the update with files already raised.
 
 ## Completion delivery (#656)

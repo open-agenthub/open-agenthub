@@ -451,3 +451,25 @@ account link, preference and effective access again before sending, editing or
 accepting input. If the check fails, stop. A stored receipt alone grants nothing.
 Use the same conditional decision update as the web app, since two replicas
 cannot coordinate through an in-memory lock.
+
+## Choosing server blocks in Share (#934)
+
+The sharing form leads with the recipient and role. Terminal access has consequences
+for the whole session, so its warning stays visible even when the lookup help is closed.
+
+The saved policy is authoritative. Configured names from inline settings, selected
+library ids and the project are suggestions, alongside the built-ins. The startup
+filter matches the configured name before runtime name translation. The choice
+applies to the session, regardless of who submitted a turn. A built-in may be
+unavailable in a particular image or disabled by the administrator.
+
+Listing only known servers would silently withdraw rules when a server was
+removed or a lookup failed. Saved names therefore remain individual rows until
+explicitly unchecked. A separate input covers future names. Unlike a text-only
+editor, the checkboxes keep saved names intact even when they contain a comma.
+
+Refreshing the shares and saving the policy both replay local additions and
+removals onto the latest server and tool lists. If the read before Save fails,
+nothing is sent. A change made between that read and the write can still be
+overwritten. A versioned conditional write would close that gap but needs an
+API change beyond the dialog.
