@@ -290,6 +290,7 @@ builder.Services.AddSingleton<AgentHub.Api.Services.IScheduledRuns>(_ => new Age
     new k8s.Kubernetes(k8s.KubernetesClientConfiguration.IsInCluster() ? k8s.KubernetesClientConfiguration.InClusterConfig() : k8s.KubernetesClientConfiguration.BuildConfigFromConfigFile()),
     builder.Configuration["AgentHub:Namespace"] ?? "agenthub-sessions"));
 builder.Services.AddSingleton<AgentHub.Api.Persistence.RunReports>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.RunStops>();
 // Both the request path and redirect targets can contain bot credentials.
 builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });

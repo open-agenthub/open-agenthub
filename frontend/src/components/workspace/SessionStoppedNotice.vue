@@ -13,7 +13,8 @@ defineEmits(['resume', 'failure-details', 'memory-limit'])
 // and its phase alone would not say why.
 const stopped = computed(() => isSessionStopped(props.session) || props.session.interruption?.state === 'restarting')
 const interruption = computed(() => interruptionText(props.session))
-const title = computed(() => props.session.interruption?.state === 'restarting' ? 'Restarting after an interruption'
+const title = computed(() => props.session.stoppedBy ? 'Stopped by ' + props.session.stoppedBy
+  : props.session.interruption?.state === 'restarting' ? 'Restarting after an interruption'
   : props.session.interruption?.state === 'gaveUp' ? 'Paused after an interruption'
   : ({ Paused: 'Session is paused', Succeeded: 'Session has finished', Failed: 'Session has failed',
     Scheduled: 'Session is waiting for its schedule' }[props.session.phase] || 'Session is stopped'))

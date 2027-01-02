@@ -33,6 +33,17 @@ function apply(pkgDir, pins) {
   const file = path.join(pkgDir, 'package.json');
   const pkg = readJson(file);
   checkVersion(pkg, pins);
+  // Check before npm flattens the tree. A later CLI may ship a newer top-level
+  // reader alongside an older nested one, which a global override would downgrade.
+  if (pins.pins.domutils) {
+    const readers = installedCopies(pkgDir).filter(c => c.name === 'domutils');
+    // The image proof can start from an image that already carries this override.
+    const reapplied = pkg.overrides?.domutils === pins.pins.domutils &&
+      readers.every(c => c.version === pins.pins.domutils);
+    if (!readers.length || (!reapplied && readers.some(c => c.version !== '3.2.2'))) {
+      throw new Error('Review or remove the domutils pin before replacing a changed dependency tree.');
+    }
+  }
   pkg.overrides = { ...pkg.overrides };
   for (const [name, version] of Object.entries(pins.pins)) {
     if (pkg.dependencies?.[name]) {

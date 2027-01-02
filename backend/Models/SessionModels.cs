@@ -909,6 +909,7 @@ public record SessionInfo
     public string? SaveWarning { get; init; }
     public DateTime? WarningSaveTime { get; init; }
     public bool MaintenanceInProgress { get; init; }
+    public string? StoppedBy { get; init; }
     public required string Phase { get; init; }       // Pending | Running | Paused | Succeeded | Failed | Scheduled
     public string? PodIp { get; init; }
     public DateTime CreatedAt { get; init; }

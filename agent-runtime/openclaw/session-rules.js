@@ -140,16 +140,47 @@ function toolNames(names) {
  * A command of the list by name runs only from the folders programs are in, and not from a project that has one of the same
  * name. Folders the agent can write to do not count; a person who wants a program there lists its whole path.
  */
-function patternsOf(env) {
+function programs(env) {
   const own = [env.HOME, '/workspace', '/tmp', env.AGENTHUB_WORKDIR, env.TMPDIR].filter(Boolean).map(dir => path.resolve(dir));
   const folders = [...new Set(String(env.PATH || '').split(':').filter(dir => path.isAbsolute(dir)).map(dir => path.resolve(dir)).flatMap(dir => { try { return [dir, fs.realpathSync(dir)]; } catch { return []; } }))]
     .filter(dir => !own.some(one => dir === one || dir.startsWith(one + '/')));
   // Where mergeConfig sends OpenClaw first: our git, which adds the commit trailer.
   if (env.AGENTHUB_COMMIT_TRAILER === '1') folders.unshift(path.resolve(__dirname, '..', 'common', 'git-tools'));
-  return allowlistPatterns(parseCommands(env.AGENTHUB_ALLOWED_COMMANDS)).flatMap(pattern => pattern.startsWith('**/') ? folders.map(dir => `${dir}/${pattern.slice(3)}`) : [pattern]);
+  const patterns = allowlistPatterns(parseCommands(env.AGENTHUB_ALLOWED_COMMANDS)).flatMap(pattern => pattern.startsWith('**/') ? folders.map(dir => `${dir}/${pattern.slice(3)}`) : [pattern]);
+  const { behind, refused } = behindLinks(patterns, folders, own);
+  return { patterns: [...new Set([...patterns, ...behind])], refused };
 }
 
 const names = dir => { try { return fs.readdirSync(dir).sort(); } catch { return []; } };
+const realFile = file => { try { const real = fs.realpathSync(file); return fs.statSync(real).isFile() ? real : undefined; } catch { return undefined; } };
+
+const realFolder = dir => { try { return fs.realpathSync(dir); } catch { return dir; } };
+/** The file is this name itself, and no link but perhaps the folder it is in. */
+const isItself = (file, real) => path.join(realFolder(path.dirname(file)), path.basename(file)) === real;
+/** python, python3 and python3.11 */
+const withoutVersion = file => path.basename(file).replace(/-?[\d.]+$/, '');
+
+/**
+ * OpenClaw compares the file that runs, and npm and python3 are links to one with another name. So that file is listed
+ * too. Not where a name that is not on the list leads to it as well: with one file for many programs, as in busybox, one name
+ * would allow all of them. That also refuses awk, whose other names do the same: nothing tells the two cases apart.
+ */
+function behindLinks(patterns, folders, own) {
+  const behind = [], refused = [], listed = new Set(patterns);
+  // The first one in PATH is the one that runs, so a later one of the same name is not worth a word.
+  const comesLater = file => folders.includes(path.dirname(file)) && folders.map(dir => path.join(dir, path.basename(file))).find(one => listed.has(one) && realFile(one)) !== file;
+  let all;
+  for (const pattern of patterns) {
+    const real = path.isAbsolute(pattern) ? realFile(pattern) : undefined;
+    if (!real || listed.has(real)) continue;
+    const no = own.some(dir => real.startsWith(realFolder(dir) + '/')) || /[*?[\]{}]/.test(real);
+    all ??= folders.flatMap(dir => names(dir).map(name => path.join(dir, name))).map(file => [file, realFile(file)]);
+    const anotherProgram = ([file, target]) => target === real && !listed.has(file) && withoutVersion(file) !== withoutVersion(pattern);
+    if (no || !isItself(pattern, real) && all.some(anotherProgram)) { if (!comesLater(pattern)) refused.push([pattern, real]); }
+    else behind.push(real);
+  }
+  return { behind, refused };
+}
 const isFolder = file => fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory() === true;
 
 /** What OpenClaw loads plugins and hooks from. */
@@ -383,7 +414,8 @@ function limit(env = process.env) {
   if (fs.lstatSync(stateDir).isSymbolicLink()) throw new Error('the folder of OpenClaw is a link');
   for (const dir of [stateDir, path.join(stateDir, ASIDE)]) removeUnfinished(dir);
   const policy = resolvePolicy(env), free = policy.security === 'full';
-  const approvals = approvalsFile(policy, free ? [] : patternsOf(env), env.AGENTHUB_OPENCLAW_AGENT_ID || 'main');
+  const { patterns, refused } = free ? { patterns: [], refused: [] } : programs(env);
+  const approvals = approvalsFile(policy, patterns, env.AGENTHUB_OPENCLAW_AGENT_ID || 'main');
   const full = path.join(stateDir, FULL), written = path.join(stateDir, WRITTEN), whole = wholeConfig(stateDir, configPath);
   let engine, leftOut = [], notBack = [], relative = [], servers = [];
   if (free) {
@@ -407,12 +439,12 @@ function limit(env = process.env) {
   }
   put(path.join(stateDir, 'exec-approvals.json'), JSON.stringify(approvals, null, 2) + '\n');
   const config = parsed(configPath), workspaces = [config.agents?.defaults, ...Array.isArray(config.agents?.list) ? config.agents.list : []].map(agent => agent?.workspace).filter(Boolean).map(dir => path.resolve(dir.replace(/^~(?=\/|$)/, env.HOME)));
-  return { approvals, engine, free, kept: keptFiles(stateDir), leftOut, notBack, policy, relative, servers, workspaces };
+  return { approvals, engine, free, kept: keptFiles(stateDir), leftOut, notBack, policy, refused, relative, servers, workspaces };
 }
 
 /** Returns { rules, leftOut }: what gate.mjs holds on to, and the names of what was set aside. Throws if it is not as it should be. */
 function apply(env = process.env, { run = spawnSync } = {}) {
-  const { approvals, engine, free, kept, leftOut, notBack, policy, relative, servers, workspaces } = limit(env);
+  const { approvals, engine, free, kept, leftOut, notBack, policy, refused, relative, servers, workspaces } = limit(env);
   const ask = args => {
     const result = run('openclaw', args, { env, encoding: 'utf8', timeout: 60_000, maxBuffer: 32 * 1024 * 1024 });
     if (result.error || result.status !== 0) throw new Error(`openclaw ${args.slice(0, 2).join(' ')} ended with ${result.error?.code ?? 'code ' + result.status}`);
@@ -427,7 +459,7 @@ function apply(env = process.env, { run = spawnSync } = {}) {
   if (foreign.length) throw new Error(`a plugin from elsewhere would be loaded: ${foreign.map(plugin => shown(plugin.id)).join(', ')}. It can be in the folder an agent is set to work in`);
   const engines = free ? [] : plugins.flatMap(plugin => [...plugin.cliBackendIds ?? [], ...plugin.agentHarnessIds ?? []]).filter(id => !ENGINES.includes(id));
   if (engines.length) throw new Error(`OpenClaw would start another agent for some models: ${engines.map(shown).join(', ')}`);
-  return { rules: free ? null : { approvals: { defaults: approvals.defaults, agents: approvals.agents }, servers, workspaces }, engine, kept, leftOut, notBack, relative };
+  return { rules: free ? null : { approvals: { defaults: approvals.defaults, agents: approvals.agents }, servers, workspaces }, engine, kept, leftOut, notBack, refused, relative };
 }
 
 const shown = name => String(name).replace(/[^\w.@-]/g, '').slice(0, 60);
@@ -441,10 +473,11 @@ if (require.main === module) {
     // In the entrypoint. The person hears of it at the start of the CLI.
     if (process.argv[2] === 'limit') limit();
     else {
-      const { rules, engine, kept, leftOut, notBack, relative } = apply();
+      const { rules, engine, kept, leftOut, notBack, refused, relative } = apply();
       tell(leftOut, notBack);
       if (kept.length) console.error(`[openclaw] A configuration could not be read, or had a value that was changed later. It is kept in ~/.openclaw: ${kept.map(shown).slice(0, 10).join(', ')}${kept.length > 10 ? ` and ${kept.length - 10} more` : ''}. Delete it if you do not need it.`);
       for (const [name, arg] of relative) console.error(`[openclaw] The MCP server ${shown(name)} starts in an empty folder without auto-approve. Give a full path instead of "${plainText(arg, 80)}".`);
+      for (const [link, file] of refused) console.error(`[openclaw] "${plainText(link, 120)}" does not run with the list: it leads to a file that the agent can change, or that other programs use too. To allow it with all its names, list ${plainText(file, 120)}.`);
       if (engine) console.error(`[openclaw] A model is set to run in another agent (${engine}). Without auto-approve that one does not start. Choose another model.`);
       const names = parseCommands(process.env.AGENTHUB_ALLOWED_COMMANDS).length;
       console.error(rules ? `[openclaw] Without auto-approve: only commands on the list of this session run (${names}). Change the list in Edit session.` : '[openclaw] Auto-approve is on: OpenClaw runs commands without asking.');
@@ -456,4 +489,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { apply, bringBack, difference, limit, limited, patternsOf, put, setAside, toolNames };
+module.exports = { apply, behindLinks, bringBack, difference, limit, limited, programs, put, setAside, toolNames };
