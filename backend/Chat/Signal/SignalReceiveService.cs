@@ -32,7 +32,8 @@ public sealed class SignalReceiveService : BackgroundService
     private readonly ChatRepoService _repos;
     private readonly WorkingIndicator _indicator;
     private readonly IAgentPodRequests _pods;
-    private readonly AgentHub.Api.Ee.Sharing.SharedTelegramRelay? _shared;
+    private readonly AgentHub.Api.Ee.Sharing.SharedChatRelay? _shared;
+    private readonly DecisionRequestService? _decisions;
     private readonly int _agentPort;
     private readonly string _frontendOrigin;
     private readonly ILogger<SignalReceiveService> _log;
@@ -46,8 +47,9 @@ public sealed class SignalReceiveService : BackgroundService
     public SignalReceiveService(SignalOptions opts, SignalClient signal, ChatBindingStore bindings,
         UserDirectory users, PermissionStore permissions, ISessionService sessions,
         ChatRepoService repos, WorkingIndicator indicator, IAgentPodRequests pods, IConfiguration cfg, ILogger<SignalReceiveService> log,
-        AgentHub.Api.Ee.Sharing.SharedTelegramRelay? sharedQuestions = null)
+        AgentHub.Api.Ee.Sharing.SharedChatRelay? sharedQuestions = null, DecisionRequestService? decisions = null)
     {
+        _decisions = decisions;
         _shared = sharedQuestions;
         _pods = pods;
         _titles = new(() => sessions);
@@ -122,6 +124,8 @@ public sealed class SignalReceiveService : BackgroundService
         }
     }
 
+    private Ee.Sharing.SharedSignalChat? Copies => _shared is { Enabled: true } ? _shared.Chat<Ee.Sharing.SharedSignalChat>() : null;
+
     private async Task DispatchAsync(SignalEnvelope e, CancellationToken ct)
     {
         // The sender's number IS the identity: only verified, opted-in users may
@@ -134,6 +138,9 @@ public sealed class SignalReceiveService : BackgroundService
             await HandleReactionAsync(e, user, ct);
             return;
         }
+
+        // Before the commands: whatever quotes a copy is meant for that copy, never for the sender's own sessions.
+        if (_decisions is not null && Copies is { } copies && await copies.HandleAsync(_shared!, e, _decisions, ct)) return;
 
         var text = e.Text?.Trim() ?? "";
         if (text.Length == 0) return;
@@ -168,6 +175,9 @@ public sealed class SignalReceiveService : BackgroundService
                 return;
             case "!unpin":
                 await _signal.SendAsync(e.Sender, ChatFormatting.UnpinnedAnswer(await _bindings.UnpinAsync("signal", e.Sender, ct)), ct);
+                return;
+            case Ee.Sharing.SharedSignalChat.OffCommand when Copies is not null:
+                await _signal.SendAsync(e.Sender, e.QuotedTimestamp is null ? Ee.Sharing.SharedSignalChat.OffHint : Ee.Sharing.SharedChatRelay.Invalid, ct);
                 return;
             case "!status":
                 await HandleStatusAsync(e, user, ct);
@@ -450,7 +460,8 @@ public sealed class SignalReceiveService : BackgroundService
     /// </summary>
     private async Task<string?> DeletedAnswerAsync(SignalEnvelope e, AppUser user, CancellationToken ct)
     {
-        if (e.QuotedTimestamp is not null) return null;
+        // It can also be a copy of a shared session whose share ended.
+        if (e.QuotedTimestamp is not null) return Copies is null ? null : Ee.Sharing.SharedChatRelay.Invalid;
         if (await _bindings.GetPinAsync("signal", e.Sender, ct) is { } pin && pin.Owner == user.Owner)
             return ChatFormatting.PinnedSessionGoneAnswer(pin.SessionId,
                 await _titles.ForChatAsync(user.Owner, (await _bindings.GetDeletedAsync("signal", pin.SessionId, ct))?.Title, ct), "!");

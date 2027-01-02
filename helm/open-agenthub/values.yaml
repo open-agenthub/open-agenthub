@@ -388,6 +388,11 @@ oidc:
   # Backend startup fetches discovery and signing keys; only isolated HTTP tests should
   # disable HTTPS metadata. Browser access and TLS trust must work independently.
   requireHttpsMetadata: true
+  # Slack messages about a session that somebody else shared go only to an email address the
+  # provider confirms (claim email_verified in the access token). If your provider never sends
+  # that claim because your organisation assigns the addresses itself, set this to true. An
+  # address the provider reports as not confirmed stays excluded. See docs/confirmed-addresses.md.
+  emailsManaged: false
 
 # Login for installs without OIDC (oidc.authority empty), docs/no-oidc-api-key.md. The backend
 # refuses to start unless OIDC, an API key or insecureDevMode is configured.
@@ -486,7 +491,8 @@ chat:
     # Pinned version on purpose: the Signal account state (registration/keys) lives
     # on the PVC — check the signal-cli-rest-api release notes for data/API migration
     # steps before bumping this tag.
-    image: bbernhard/signal-cli-rest-api:0.94
+    # Pinned by index digest as well, so the tag cannot start to mean another build.
+    image: bbernhard/signal-cli-rest-api:0.94@sha256:e4bc92213b2a4da10fc429d16ed1754e90c2c169f186efbb9ce5f04da5322771
     storage: 1Gi      # PVC for the number registration/keys
 
 # Token/cost usage dashboard via OpenTelemetry. When enabled, session pods export

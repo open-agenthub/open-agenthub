@@ -22,20 +22,30 @@ function ownArguments(args) {
   return separator < 0 ? args : args.slice(0, separator);
 }
 
+// A driver that hands the task over on standard input says so with `taskOnStdin`. Then no argument may
+// hold it. Without that word an unattended start that has a task and does not pass it on is refused as
+// well: it would run with no task, and this check would have looked at nothing.
+//
 // Asks the driver for the same command with a word of its own as the task and refuses to start when
 // that word stands anywhere else. Comparing the real text instead would refuse a harmless task
 // that happens to equal one of the driver's own options, and a fixed word one whose system prompt
 // or model name contains it.
 function assertTaskIsText(driver, env, allowResume) {
   const probe = randomUUID();
-  const { args } = driver.buildCommand({ ...env, AGENTHUB_PROMPT: probe }, allowResume, { trial: true });
+  const { args, taskOnStdin } = driver.buildCommand({ ...env, AGENTHUB_PROMPT: probe }, allowResume, { trial: true });
+  let found = false;
   args.forEach((arg, index) => {
-    if (!String(arg).includes(probe) || arg === `--prompt=${probe}`) return;
+    if (!String(arg).includes(probe)) return;
+    found = true;
+    if (taskOnStdin) throw new Error(`Agent driver ${driver.name} passes the task as an argument and on standard input`);
+    if (arg === `--prompt=${probe}`) return;
     const last = index === args.length - 1 && arg.trim() === probe;
     if (!last || !['--', '--message'].includes(args[index - 1])) {
       throw new Error(`Agent driver ${driver.name} does not separate the task from its options`);
     }
   });
+  const unattended = ['autonomous', 'scheduled'].includes((env.AGENTHUB_MODE || '').toLowerCase());
+  if (env.AGENTHUB_PROMPT && unattended && !found && !taskOnStdin) throw new Error(`Agent driver ${driver.name} does not pass the task on`);
 }
 
 module.exports = { assertTaskIsText, notASubcommand, ownArguments };

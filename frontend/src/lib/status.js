@@ -23,6 +23,18 @@ export function canPause(session) {
   return session.phase === 'Running' || session.phase === 'Pending'
 }
 
+/** A run nobody types into. */
+export function isUnattended(session) {
+  return ['autonomous', 'scheduled'].includes(String(session?.mode).toLowerCase())
+}
+
+/** Whether priority and interrupt can reach the agent while it works. Nobody types into an unattended run, and only
+ * Claude takes a message from inside the CLI (docs/priority-messages.md). The others refuse and work on, so neither is
+ * offered there. Whether Claude did take it tells the answer. */
+export function canPushMessage(session) {
+  return !isUnattended(session) || session?.agent === 'Claude'
+}
+
 /** Labels for the terminal tabs. */
 export const TAB_LABELS = { agent: 'Agent', shell: 'Shell' }
 

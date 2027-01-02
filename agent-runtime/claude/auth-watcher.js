@@ -1,5 +1,6 @@
 'use strict';
 
+const { scheduleCredentialChecks, flushOnExit, SHUTDOWN_FLUSH_MS } = require('../common/credential-watch');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -8,8 +9,6 @@ const { readIdentity, encodeIdentityHeader } = require('./account-identity');
 const { markFile } = require('./setup-token');
 
 const MAX_CREDENTIAL_BYTES = 64 * 1024;
-// Bounds the final upload so a hung callback cannot hold the pod open past its grace period.
-const SHUTDOWN_FLUSH_MS = 5_000;
 
 function validCredential(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > MAX_CREDENTIAL_BYTES) return false;
@@ -29,10 +28,10 @@ function validCredential(buffer) {
 
 function watchCredential(options) {
   const {
-    source, callbackUrl, callbackToken, intervalMs = 30_000,
+    source, callbackUrl, callbackToken,
     fetchImpl = globalThis.fetch, logger = console,
-    fsImpl = fs, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
-    unrefTimer = true, expectCreate = false, baselineHash, baselineFile: baselinePath,
+    fsImpl = fs,
+    expectCreate = false, baselineHash, baselineFile: baselinePath,
     identitySource, identityRequired = () => false
   } = options || {};
   if (!source || !callbackUrl || !callbackToken || typeof fetchImpl !== 'function') {
@@ -44,8 +43,6 @@ function watchCredential(options) {
   // Everything in here has either been uploaded or was installed by the hub itself (the
   // entrypoint's restore, or a swap by the session agent) and must not be echoed back.
   const known = new KnownHashes(hasBaseline ? baselineHash : undefined);
-  let stopped = false;
-  let active = Promise.resolve();
 
   async function readBounded() {
     let handle;
@@ -67,7 +64,6 @@ function watchCredential(options) {
   }
 
   async function runPoll() {
-    if (stopped) return;
     // A swap by the session agent counts as "already uploaded", and marks the watcher as past
     // its first read even if the file did not exist when it started.
     if (baselinePath && known.adopt(baselinePath, fsImpl)) initialized = true;
@@ -115,36 +111,7 @@ function watchCredential(options) {
     }
   }
 
-  function poll() {
-    active = active.then(runPoll, runPoll);
-    return active;
-  }
-
-  const ready = poll();
-  const timer = setIntervalImpl(poll, intervalMs);
-  if (unrefTimer && timer && typeof timer.unref === 'function') timer.unref();
-  return {
-    ready,
-    poll,
-    /**
-     * One last upload before the process goes away. Anthropic hands out a new refresh token
-     * each time the old one is redeemed, so a rotation the CLI performed since the last poll
-     * exists only in the pod's file. Losing it does not cost a session's worth of freshness:
-     * the stored token has already been spent, so every later session starts from a refresh
-     * token the server rejects, and the account has to be linked by hand again.
-     */
-    async flush() {
-      if (stopped) return;
-      await Promise.race([
-        poll(),
-        new Promise(resolve => setTimeout(resolve, SHUTDOWN_FLUSH_MS).unref?.())
-      ]);
-    },
-    stop() {
-      stopped = true;
-      clearIntervalImpl(timer);
-    }
-  };
+  return scheduleCredentialChecks(runPoll, options);
 }
 
 if (require.main === module) {
@@ -160,14 +127,7 @@ if (require.main === module) {
     identityRequired: () => fs.existsSync(markFile(process.env)),
     unrefTimer: false
   });
-  for (const signal of ['SIGTERM', 'SIGINT']) {
-    process.once(signal, () => {
-      watcher.flush().finally(() => {
-        watcher.stop();
-        process.exit(0);
-      });
-    });
-  }
+  flushOnExit(watcher);
 }
 
 module.exports = { watchCredential, validCredential, MAX_CREDENTIAL_BYTES, SHUTDOWN_FLUSH_MS };

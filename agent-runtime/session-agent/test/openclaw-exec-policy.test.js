@@ -65,11 +65,15 @@ test('an auto-approving session carries no allow list, which could only narrow i
   assert.deepEqual(written.approvals.agents, {});
 });
 
-test('an interactive session asks its own terminal, where a person is sitting', () => {
-  const written = write({ AGENTHUB_MODE: 'interactive', AGENTHUB_AUTO_APPROVE: '1' });
-
-  assert.deepEqual(written.config.tools.exec, { security: 'allowlist', ask: 'on-miss' });
-  assert.equal(written.approvals.defaults.askFallback, 'deny');
+test('auto-approve means the same with a person at the terminal, and is off unless it is switched on', () => {
+  const on = write({ AGENTHUB_MODE: 'interactive', AGENTHUB_AUTO_APPROVE: '1' });
+  assert.deepEqual(on.config.tools.exec, { security: 'full', ask: 'off' });
+  assert.equal(on.approvals.defaults.security, 'full');
+  for (const flag of ['0', '', undefined, 'true']) {
+    const off = write({ AGENTHUB_MODE: 'interactive', AGENTHUB_AUTO_APPROVE: flag });
+    assert.deepEqual(off.config.tools.exec, { security: 'allowlist', ask: 'on-miss' }, String(flag));
+    assert.equal(off.approvals.defaults.askFallback, 'deny');
+  }
 });
 
 test('a missing auto-approve variable is off, not on', () => {
@@ -167,16 +171,14 @@ test('both files are written with owner-only permissions', () => {
   }
 });
 
-test('the entrypoint writes the policy after the MCP config and reports it', () => {
+test('the entrypoint writes the policy after the MCP config', () => {
   const entrypoint = fs.readFileSync(path.join(runtimeDir, 'openclaw', 'entrypoint.sh'), 'utf8');
   const mcpStep = entrypoint.indexOf('openclaw/mcp-config.js');
-  const policyStep = entrypoint.indexOf('openclaw/exec-policy.js');
+  const policyStep = entrypoint.indexOf('openclaw/session-rules.js');
 
   assert.ok(mcpStep > 0 && policyStep > 0);
   // Both write openclaw.json; the policy step merges into what the MCP step produced.
   assert.ok(policyStep > mcpStep);
-  assert.ok(entrypoint.includes('exec-approvals.json'));
-  assert.ok(entrypoint.includes('OpenClaw exec policy:'));
 });
 
 test('the exec policy module ships in the OpenClaw image', () => {

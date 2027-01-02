@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using AgentHub.Api.Services;
 
 namespace AgentHub.Api.Models;
 
@@ -51,7 +52,7 @@ public sealed record RemoteAgentMessageRequest(string? Body, bool? Priority = nu
 public sealed record PushAgentMessageRequest(bool? Interrupt = null);
 
 /// <summary>What the sender is told about where the message went, and in <c>Note</c> whether secret values were
-/// replaced in it.</summary>
+/// replaced in it or the running agent could not take it.</summary>
 public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
 
@@ -126,7 +127,7 @@ public static class AgentMessaging
     /// <summary>Trimmed body, or null when empty or over <see cref="MaxBodyChars"/>.</summary>
     public static string? NormalizeBody(string? body)
     {
-        var trimmed = body?.Trim();
+        var trimmed = body is null ? null : TypedText.Clean(body).Trim();
         return string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxBodyChars ? null : trimmed;
     }
 

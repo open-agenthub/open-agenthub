@@ -14,6 +14,7 @@ const path = require('node:path');
 const { plain } = require('../common/mcp-entries');
 const { configuredNames } = require('../common/mcp-names');
 const { plainJson, projectRoot } = require('./project-mcp');
+const { prepare } = require('../common/own-git');
 
 const CLAUDE_FILE = '.claude/settings.json';
 // A name of our own, so that one line in Git's exclude file can never mean a file of somebody else.
@@ -46,7 +47,8 @@ function read(file) {
 }
 
 function git(root, args, input) {
-  return execFileSync('git', ['-C', root, '--no-optional-locks', ...args], { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 2 * MAX_BYTES });
+  const call = prepare(root, args);
+  return execFileSync('git', call.args, { ...call.options, encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 2 * MAX_BYTES });
 }
 
 const inside = (root, file) => { const name = path.relative(root, file); return Boolean(name) && name !== '..' && !name.startsWith('../') && !path.isAbsolute(name); };

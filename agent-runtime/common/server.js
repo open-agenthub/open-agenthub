@@ -12,10 +12,12 @@ const { slimRecord } = require('./transcript-records');
 
 const { loadDriver, validateDriver } = require('./driver-contract');
 const { assertTaskIsText } = require('./prompt-argument');
+const { startLine } = require('./start-line');
 const { LocalFileStore, LocalFileError } = require('../files/local-store');
 const { AttachmentMaterializer } = require('../files/materialize');
 const credentials = require('./credential-install');
 const { injectTerminalInput, formatFleetMessage, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
+const { typedMessage, typedReply } = require('./typed-text');
 const { createNextTurnDelivery, renderScreen, isTerminalReply, IDLE_QUIET_MS } = require('./next-turn');
 const { createStallWatch, stallSettings, CHECK_MS: STALL_CHECK_MS } = require('./stall-watch');
 const { createWorkReport, REPORT_MS: WORK_REPORT_MS, SEND_TIMEOUT_MS: WORK_SEND_TIMEOUT_MS } = require('./work-report');
@@ -29,7 +31,7 @@ const { createSecretMask } = require('./secret-mask');
 const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
 const { isPassingStatus } = require('./hub-wait');
-const { createRequestWatch } = require('./request-watch');
+const { createRequestWatch, startOf } = require('./request-watch');
 const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
@@ -799,8 +801,11 @@ function createCommonServer(options = {}) {
       && (message.launch == null || message.launch === env.AGENTHUB_MODEL_LAUNCH)
       && term === target && !exited && !runtimeDraining && restartReason === null && !nextTurn?.isTyping();
     if (accepted) {
-      guardedText.set(socket, message.data === '\r' ? '' : message.data);
-      personInput(message.data);
+      // Only the hub names the launch: a reply from a chat, which is a text and not a person's keys.
+      const data = message.launch === undefined || message.data === '\r' ? message.data
+        : typedReply(message.data, question === null && driver.pastesReplies === true);
+      guardedText.set(socket, data === '\r' ? '' : data);
+      personInput(data);
     }
     safeSend(socket, agenthubEvent('input', { accepted }));
   }
@@ -849,7 +854,7 @@ function createCommonServer(options = {}) {
   let loginWrapper = false;
   function filePromptDelivered() {
     if (env.AGENTHUB_WAIT_FOR_FILES !== '1' || fileTurnStarted) return;
-    // All terminal drivers hand over the prompt in argv. A pipe must finish its write first.
+    // Terminal drivers hand the prompt over with the start. A pipe must finish its write first.
     fileTurnStarted = firstFileReport = true;
     workReport?.check();
   }
@@ -1403,7 +1408,9 @@ function createCommonServer(options = {}) {
     (function wait() {
       let alive = true;
       try { processLike.kill(pid, 0); } catch { alive = false; }
-      if (!alive || now() >= deadline) return done();
+      // A watcher inherited across exec can remain a zombie until the server exits.
+      // Signal zero still succeeds even though the last upload is over.
+      if (!alive || startOf(pid, fs) === null || now() >= deadline) return done();
       setTimeoutImpl(wait, WATCHER_POLL_MS);
     })();
   }
@@ -1850,7 +1857,7 @@ function createCommonServer(options = {}) {
     agentReady = chatMode || typeof driver.inputReadyScreen !== 'function';
     console.log('[agent] driver=' + driver.name + ' mode=' + mode + ' resume=' + attemptedResume +
       (chatMode ? ' ui=chat' : '') +
-      ' cwd=' + cwd + ' cmd=' + command.cmd + ' ' + command.args.join(' '));
+      ' cwd=' + cwd + ' cmd=' + startLine(command));
 
     if (chatMode) {
       startPiped(command);
@@ -1859,11 +1866,13 @@ function createCommonServer(options = {}) {
 
     term = pty.spawn(command.cmd, command.args, {
       name: 'xterm-256color', cols: lastSize ? lastSize.cols : 120, rows: lastSize ? lastSize.rows : 32,
-      cwd, env: startEnv()
+      // The program's environment can be a copy from before the wait for files, which added them to the task.
+      cwd, env: command.taskOnStdin ? { ...startEnv(), AGENTHUB_PROMPT: env.AGENTHUB_PROMPT || '' } : startEnv()
     });
 
     // A login wrapper can wait for a person before it runs the command.
-    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash';
+    // A script asks the person to sign in first, unless the driver says that it starts the CLI at once.
+    loginWrapper = env.AGENTHUB_WAIT_FOR_FILES === '1' && command.cmd === 'bash' && !command.taskOnStdin && !command.startsCli;
     if (!loginWrapper) filePromptDelivered();
     // Without it there is no telling whether an Enter would answer a dialog.
     if (stallWatch || mode === 'interactive') {
@@ -2807,7 +2816,7 @@ function createCommonServer(options = {}) {
     try { parsed = JSON.parse(raw.toString('utf8')); } catch { return null; }
     if (!parsed || typeof parsed !== 'object' || typeof parsed.body !== 'string' || !parsed.body.trim()) return null;
     const text = field => typeof parsed[field] === 'string' && parsed[field] ? parsed[field] : null;
-    return {
+    const message = typedMessage({
       id: text('id') || '',
       from: text('from'),
       fromTitle: text('fromTitle'),
@@ -2815,7 +2824,8 @@ function createCommonServer(options = {}) {
       ...(parsed.chatReply === true ? { chatReply: true } : {}),
       priority: parsed.priority === true,
       interrupt: parsed.interrupt === true
-    };
+    });
+    return message.body.trim() ? message : null;
   }
 
   /**

@@ -195,7 +195,7 @@ function createHarness(environment = {}, driverOverrides = {}, harnessOptions = 
         },
         statSync(file) {
           if (harnessOptions.files && file in harnessOptions.files) {
-            return { size: Buffer.byteLength(harnessOptions.files[file]), mtimeMs: harnessOptions.mtimeMs || 1 };
+            return { uid: process.getuid?.(), size: Buffer.byteLength(harnessOptions.files[file]), mtimeMs: harnessOptions.mtimeMs || 1 };
           }
           throw Object.assign(new Error('ENOENT: ' + file), { code: 'ENOENT' });
         },

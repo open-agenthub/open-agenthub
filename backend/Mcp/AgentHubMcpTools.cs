@@ -460,7 +460,8 @@ public sealed class AgentHubMcpTools(
     [Description("Send a message or task to one of your agents. \"to\" is a session id or a unique title; "
                  + "scope the lookup with projectId. By default the agent reads it via its in-session "
                  + "agent_inbox tool; with priority the message is pushed straight into the running agent's "
-                 + "prompt. deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).")]
+                 + "prompt. Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. "
+                 + "deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).")]
     public async Task<AgentMessageResult> SendToAgent(
         [Description("Session id or unique agent title.")] string to,
         [Description("Message body, 1..4000 characters.")] string message,
