@@ -112,9 +112,10 @@ is.
 2. Only then it looks for every value typed or restored in this browser, in every frame, with the comparison used for
    text. A value on a site it was not typed for is worse, not better. Text split over several elements counts, with or
    without spaces between them, and characters nobody sees, such as a soft hyphen, do not hide a value.
-3. It paints grey boxes into the finished picture (`png.mjs`). In an element higher than 120 pixels only the lines with
-   the value are covered, because a picture that is one grey area helps nobody. On 25 pages of our guides an element of up
-   to 120 pixels is at most 12% of the view, on a desktop and on a phone.
+3. It paints grey boxes into the finished picture (`png.mjs`). In an element higher than 120 pixels only the lines
+   with the value are covered, because a picture that is one grey area helps nobody. Text in an SVG is always covered
+   as a whole element: Chromium's places of its lines are wrong at a device scale other than 1. On 25 pages of our
+   guides an element of up to 120 pixels is at most 12% of the view, on a desktop and on a phone.
 4. If a value is in the second snapshot at a place that was not covered, there is no picture. The agent gets
    `browser_picture_unchecked`, which says what to do instead. The same happens with more than 200 places in a frame, when
    the search takes longer than five seconds, or when a place cannot be calculated. The error and the log name neither a

@@ -80,7 +80,10 @@ function shownIn({ nodes, layout, textBoxes }, strings) {
   const add = (at, string, element, more) => { if (string) shown.push({ at, text: string, element, ...more }); };
   layout.text.forEach((string, index) => {
     const node = layout.nodeIndex[index];
-    add(node, strings[string], around(node), { own: layout.bounds[index], lines: lines.get(index) });
+    // In an SVG Chromium multiplies the size of a line by the scale twice, and the place of the text is without strokes
+    // and turned letters. Only the place of the element has all of it.
+    const whole = ['text', 'tspan', 'textPath', 'a'].includes(name(nodes.parentIndex[node]));
+    add(node, strings[string], around(node), { own: layout.bounds[index], lines: whole ? undefined : lines.get(index), whole });
   });
   for (const { index, value } of [nodes.inputValue, nodes.textValue])
     index.forEach((node, position) => { if (places.has(node)) add(node, strings[value[position]], around(node)); });
@@ -139,10 +142,10 @@ const isInside = ([x, y, width, height], [left, top, outerWidth, outerHeight]) =
   x >= left - 1 && y >= top - 1 && x + width <= left + outerWidth + 1 && y + height <= top + outerHeight + 1;
 
 // The rectangles [x, y, width, height] to cover for the letters [from, to) of one piece of text.
-function rectangles({ element, own, lines }, from, to, large) {
+function rectangles({ element, own, lines, whole }, from, to, large) {
   const inLines = (lines ?? []).filter(line => line.from < to && line.to > from).map(({ bounds }) => bounds);
   const text = inLines.length ? inLines : own ? [own] : [];
-  if (!element || (element[3] > large && text.length)) return text;
+  if (!element || (element[3] > large && text.length && !whole)) return text;
   // Text can be wider than its element.
   return [element, ...text.filter(rectangle => !isInside(rectangle, element))];
 }

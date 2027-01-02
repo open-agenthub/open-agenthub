@@ -8,6 +8,7 @@ import { launchBrowser } from './launch-browser.mjs';
 const VALUE = 'synthetic Value 1';
 const red = (style = '') => `<b style="background:#f00;color:#f00;${style}">${VALUE}</b>`;
 const RED = 'color:#f00;background:#f00;font:bold 30px sans-serif';
+const SVG = 'fill="#f00" font-size=30 font-weight=bold';
 const body = content => `<!doctype html><body style="margin:20px;background:#fff">${content}`;
 const space = height => `<div style="height:${height}px"></div>`;
 const frame = (src, style, width = 400, height = 200) => `<iframe src="${src}" style="border:5px solid;${style}" width=${width} height=${height}></iframe>`;
@@ -15,7 +16,7 @@ const FRAME = 'https://frame.example/';
 const INNER = 'https://inner.example/';
 const scrolledFrame = [body(space(100) + red() + space(500)), () => scrollTo(0, 60)];
 
-// The page, what to do in it, the frame, what to do there, and the frame in the frame.
+// The page, what to do in it, the frame, what to do there, the frame in the frame, and how many pixels may be grey.
 const layouts = {
   plain: [body(red())],
   scrolled: [body(space(900) + red() + space(900)), () => scrollTo(0, 700)],
@@ -35,6 +36,14 @@ const layouts = {
   'the label of an option in an open list': [body(`<select size=3><option label="${VALUE}" style="${RED}">1<option>2</select>`)],
   'the label of a group in an open list': [body(`<select size=3><optgroup label="${VALUE}" style="${RED}"><option style="color:#00f;background:#fff">1</optgroup></select>`)],
   'characters nobody sees': [body(red().replace(VALUE, 'syn&shy;thetic&#8288; &#8203;Va&#65279;lu&zwnj;e 1'))],
+  'shifted text in an SVG': [body(`${space(90)}<svg width=700 height=250 viewBox="0 0 560 200" ${SVG}><g transform="translate(70 50) scale(1.1)"><text x=10 y=40>${VALUE}</text></g></svg>`)],
+  'text in a scrolled SVG, zoomed': [body(`<div style="zoom:1.3">${space(300)}<svg width=500 height=150 ${SVG}><text x=10 y=40>synthetic <tspan x=30 dy=50>Value 1</tspan></text></svg>${space(900)}</div>`), () => scrollTo(0, 250)],
+  'one of many texts in a large SVG': [body(`<svg width=700 height=500 ${SVG}><text fill="#00f">${'<tspan x=10 dy=40>some words</tspan>'.repeat(5)}<tspan x=10 dy=40 fill="#f00">${VALUE}</tspan>${'<tspan x=10 dy=40>some words</tspan>'.repeat(5)}</text></svg>`)],
+  'text on a path in a large SVG': [body(`<svg width=700 height=400 ${SVG}><path id="way" d="M30 300 Q200 20 400 300" fill="none"/><text><textPath href="#way">${VALUE}</textPath></text></svg>`), null, null, null, null, 120_000],
+  'single letters in a large SVG': [body(`<svg width=700 height=450 ${SVG}><text x="${[...VALUE].map((_, at) => 10 + at * 35).join(' ')}" y="${[...VALUE].map((_, at) => 30 + at * 20).join(' ')}" rotate="40">${VALUE}</text></svg>`), null, null, null, null, 300_000],
+  'text with a thick edge in an SVG': [body(`<svg width=700 height=250 ${SVG}><text x=30 y=90 stroke="#f00" stroke-width=20>${VALUE}</text></svg>`), null, null, null, null, 50_000],
+  'turned letters in an SVG': [body(`<svg width=700 height=250 ${SVG}><text x=30 y=90 rotate=30>${VALUE}</text></svg>`)],
+  'text from top to bottom in an SVG': [body(`<svg width=700 height=400 ${SVG}><text x=100 y=20 style="writing-mode:vertical-rl">${VALUE}</text></svg>`)],
   'a copy in an SVG': [body(`<svg width=700 height=250 fill="#f00" font-size=30 font-weight=bold><text id="it" x=10 y=40>${VALUE}</text><use href="#it" x=200 y=150 /></svg>`)],
   'a copy of a copy, from a part that is not shown': [body(`<svg style="display:none"><text id="it" x=10 y=40>synthetic <tspan>Value 1</tspan></text><symbol id="sign"><use href="#it"/></symbol></svg>
     <svg width=700 height=250 fill="#f00" font-size=30 font-weight=bold><use xlink:href="#sign" y=90 /></svg>`)],
@@ -98,7 +107,8 @@ for (const scale of [1, 1.5, 2]) {
         assert.ok(open.red > 500 * scale, `${name}: the value is in the picture (${open.red})`);
         assert.equal(covered.red, 0, `${name}, ${fullPage ? 'whole page' : 'view'}`);
         // A turned place needs the box around it, and in a large element the whole line is covered.
-        assert.ok(covered.grey < 50_000 * scale * scale, `${name}: only the place is covered (${covered.grey})`);
+        const most = layout[5] ?? (name.includes('SVG') ? 25_000 : 50_000);
+        assert.ok(covered.grey < most * scale * scale, `${name}: only the place is covered (${covered.grey})`);
       }
     }
   });
