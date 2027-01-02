@@ -3,9 +3,8 @@
 Codex, Cursor, OpenClaw and OpenCode translate the same stored MCP document into
 different native formats. Each converter validates one server at a time.
 An unsupported entry no longer prevents an unrelated tool from loading.
-Malformed JSON, a malformed server map or unsupported top-level settings
-still fail validation because the boundary between entries is then unclear
-or the settings concern the whole session.
+Malformed JSON or a malformed server map still fail validation because the
+boundary between entries is then unclear.
 
 ## What survives conversion
 
@@ -15,6 +14,19 @@ preserve order and duplicates because a command can take the same flag
 several times. A disabled entry is silent. An automatic approval list
 (including an empty one) produces a notice and grants no permissions.
 Session policy continues to decide which actions require approval.
+
+## What stands beside the servers (#1111)
+
+Editors write more into the same file, `inputs` for one. That used to stop
+the start: such settings concern the whole session. Now one step before all
+converters passes on nothing but the servers, for every agent, and names the
+rest once. Whatever a key is called, it has no effect, so a pasted file cannot
+widen what the session may do. A list of harmless keys was rejected; it would
+have to follow every editor and every agent.
+
+A server with `${input:...}` in it is left out and reported. An editor asks the
+person for that value; here the server would receive these characters as its
+token.
 
 ## Reporting the result
 

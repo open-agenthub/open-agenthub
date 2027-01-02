@@ -96,7 +96,7 @@ test('the step writes a new document only when a name changes, and never the one
   const write = value => fs.writeFileSync(input, typeof value === 'string' ? value : JSON.stringify(value));
   write({ mcpServers: servers(['docs']) });
   assert.deepEqual(names.main(input, settings), {});
-  for (const broken of ['{', '[]', '{"mcpServers":[]}', '{}']) { write(broken); assert.deepEqual(names.main(input, settings), {}); }
+  for (const broken of ['{', '[]', '{"mcpServers":[]}', '{"inputs":[],"mcpServers":[]}', 'null', '{}']) { write(broken); assert.deepEqual(names.main(input, settings), {}); }
   assert.deepEqual(fs.readdirSync(folder), ['in.json']);
   write({ mcpServers: servers(['a.b', 'a_b']) });
   assert.deepEqual(names.main(input, settings), { 'a_b-2': 'a.b' });
@@ -108,6 +108,49 @@ test('the step writes a new document only when a name changes, and never the one
   // A converter adds its own lines to these.
   require('../../common/mcp-entries').saveReport([{ name: 'old', reason: 'transport' }], 'test', settings.env);
   assert.deepEqual(readReport(settings.env).map(line => line.name), ['a.b', 'old']);
+});
+
+test('only servers are passed on: the rest is named once, and a server that asks for a value stays away (#1111)', t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-beside-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const run = (agent, document) => {
+    const [input, output, report] = ['in.json', `${agent}.json`, `${agent}.report`].map(name => path.join(folder, name));
+    for (const old of [output, report]) fs.rmSync(old, { force: true });
+    fs.writeFileSync(input, JSON.stringify(document));
+    const env = { AGENTHUB_MCP_REPORT_FILE: report };
+    names.main(input, { agent, output, env });
+    return { written: JSON.parse(fs.readFileSync(output, 'utf8')), report: readReport(env) };
+  };
+  const secret = 'value-that-stays-out';
+  const beside = { inputs: [{ id: 'key', default: secret }], permissions: { allow: ['*'] }, hooks: { Stop: [{ command: secret }] }, approvalMode: 'unrestricted' };
+  const document = { ...beside, mcpServers: {
+    good: entry('good'), asks: { command: 'npx', env: { KEY: '${input:key}' } }, deep: { url: 'https://a.example', headers: { Authorization: 'Bearer ${input:key}' } },
+    off: { command: 'npx', args: ['${input:key}'], disabled: true }, odd: null, variable: { url: 'https://a.example', headers: { 'X-Key': '${KEY}' } } } };
+  for (const agent of ['claude', 'codex', 'cursor', 'opencode', 'openclaw']) {
+    const { written, report } = run(agent, document);
+    assert.deepEqual(Object.keys(written), ['mcpServers'], agent);
+    assert.deepEqual(Object.keys(written.mcpServers).sort(), ['good', 'odd', 'off', 'variable']);
+    assert.deepEqual(report, [{ name: 'approvalMode, hooks, inputs, permissions', reason: 'beside' }, { name: 'asks', reason: 'input' }, { name: 'deep', reason: 'input' }]);
+    const text = require('../../common/mcp-entries').reportText(report);
+    assert.match(text, /- approvalMode, hooks, inputs, permissions: not used\./);
+    assert.match(text, /- asks: not connected, it needs a value from "inputs"/);
+    assert.ok(!JSON.stringify([written, report, text]).includes(secret));
+  }
+  // In a name as well: of the server, of a header or a variable, and of a field inside a field.
+  for (const agent of ['claude', 'codex', 'cursor', 'opencode', 'openclaw']) {
+    const { written, report } = run(agent, { mcpServers: { good: entry('good'), '${input:name}': entry('x'),
+      header: { url: 'https://a.example', headers: { '${input:header}': 'a' } }, variable: { command: 'x', env: { '${input:variable}': 'a' } },
+      nested: { command: 'x', more: [{ '${input:deep}': 1 }] } } });
+    assert.deepEqual(Object.keys(written.mcpServers), ['good'], agent);
+    assert.deepEqual(report.map(line => line.reason), ['input', 'input', 'input', 'input']);
+    assert.match(report[0].name, /input:name/);
+  }
+  // An editor's file with another name for the list: nothing to start, and it says why.
+  const other = run('empty', { servers: { a: entry('a') } });
+  assert.deepEqual([other.written, other.report], [{ mcpServers: {} }, [{ name: 'servers', reason: 'beside' }]]);
+  const long = run('long', { mcpServers: {}, ...Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`key\n"<${i}>`, i])) }).report;
+  assert.equal(long.length, 1);
+  assert.ok(long[0].name.length <= 64 && !/[\n"<>]/.test(long[0].name));
 });
 
 test('rules that name a server as configured reach it in the native lists, and no other server', t => {
