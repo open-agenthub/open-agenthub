@@ -34,6 +34,26 @@ namespace AgentHub.Api.Tests;
 public sealed class SessionFileDeleteHttpPostgresTests
 {
     [PostgreSqlFact]
+    public async Task Listing_can_count_pending_slots_without_showing_their_names()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 5);
+        await rig.ReserveAsync("alice", "pending.txt");
+        await rig.UploadAsync("alice", "done.txt");
+        foreach (var user in new[] { "bob", null })
+        {
+            var url = user is null ? $"/api/shared/{rig.ViewerLink}/files" : "/api/sessions/s1/files";
+            using var response = await rig.Send(user, HttpMethod.Get, url + "?includeUsage=true");
+            response.EnsureSuccessStatusCode();
+            var value = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(2, value.GetProperty("count").GetInt32());
+            Assert.Equal(5, value.GetProperty("limit").GetInt32());
+            Assert.Equal(1, value.GetProperty("files").GetArrayLength());
+            Assert.DoesNotContain("pending.txt", value.GetRawText());
+        }
+        Assert.Equal(new[] { "done.txt" }, await rig.ListAsync("alice"));
+    }
+
+    [PostgreSqlFact]
     public async Task Agent_batch_releases_only_its_own_slots_and_records_a_shared_receipt()
     {
         await using var rig = await Rig.StartAsync(maxSessionFiles: 2);

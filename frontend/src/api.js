@@ -176,7 +176,7 @@ export const api = {
     ? req('DELETE', `/sessions/${encodeURIComponent(id)}/browser/downloads/${encodeURIComponent(transferId)}`)
     : req('POST', `/sessions/${encodeURIComponent(id)}/browser/downloads`, {}),
   fileDeletions: id => req('GET', `/sessions/${encodeURIComponent(id)}/files/deletions`),
-  listSessionFiles: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files`),
+  listSessionFiles: (id, includeUsage = false) => req('GET', `/sessions/${encodeURIComponent(id)}/files${includeUsage ? '?includeUsage=true' : ''}`),
   // A url a <video> element can play from: it fetches ranges itself and cannot send our header.
   issueSessionFileStream: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/stream`),
   sessionFileContentUrl: (id, fileId) => `/api/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/content`,
@@ -433,7 +433,7 @@ export const getSharedConversation = (token, offset, max) =>
   sharedReq(`/shared/${encodeURIComponent(token)}/conversation${conversationQuery(offset, max)}`)
 export const getSharedFileCapabilities = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files/capabilities`)
 export const sharedFileDeletions = token => sharedReq(`/shared/${encodeURIComponent(token)}/files/deletions`)
-export const listSharedSessionFiles = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files`)
+export const listSharedSessionFiles = (token, includeUsage = false) => sharedReq(`/shared/${encodeURIComponent(token)}/files${includeUsage ? '?includeUsage=true' : ''}`)
 export const getSharedFilePresentation = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files/presentation`)
 export const sharedSessionFileContentUrl = (token, fileId) => `/api/shared/${encodeURIComponent(token)}/files/${encodeURIComponent(fileId)}/content`
 export const getSessionFileContent = (id, fileId) =>

@@ -8,6 +8,7 @@ import FilePreview from './FilePreview.vue'
 import ChatAttachments from './ChatAttachments.vue'
 
 const props = defineProps({
+  usage: Object,
   sessionId: { type: String, required: true },
   files: { type: Array, default: () => [] },
   selectedId: { type: String, default: null },
@@ -26,7 +27,7 @@ const search = ref(null)
 const words = computed(() => query.value.toLowerCase().split(/\s+/).filter(Boolean))
 const shown = computed(() => props.files.filter(file => words.value.every(word => file.name.toLowerCase().includes(word))))
 // Without the word while searching: "2 of 7 files" and Upload do not fit side by side on a 150 px list.
-const count = computed(() => words.value.length ? `${shown.value.length} of ${props.files.length}` : `${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`)
+const count = computed(() => words.value.length ? `${shown.value.length} of ${props.files.length}` : props.usage?.count >= props.usage?.limit * 0.8 ? `${props.usage.count} of ${props.usage.limit} files` : `${props.files.length} ${props.files.length === 1 ? 'file' : 'files'}`)
 function clearSearch() { query.value = ''; search.value?.focus() }
 watch(() => props.sessionId, () => { query.value = '' })
 
@@ -147,6 +148,80 @@ function deletable(file) {
   return canDelete.value && file.state === 'Ready' && !previewIds.value.has(file.id)
 }
 
+const selecting = ref(false)
+const chosen = ref(new Set())
+const batchFiles = computed(() => props.files.filter(f => chosen.value.has(f.id) && deletable(f)))
+const reviewing = ref(false)
+const removing = ref(false)
+const batchError = ref('')
+const selectButton = ref(null)
+const reviewButton = ref(null)
+const cancelButton = ref(null)
+const keepButton = ref(null)
+let operation
+function resetSelection() {
+  operation = null
+  selecting.value = reviewing.value = removing.value = false
+  chosen.value.clear()
+  batchError.value = ''
+}
+watch([() => props.sessionId, canDelete], resetSelection)
+onBeforeUnmount(resetSelection)
+watch(batchFiles, files => { if (!files.length && !removing.value) reviewing.value = false })
+
+function escapeSelection(event) {
+  if (!selecting.value) return
+  event.stopPropagation()
+  if (!removing.value) return reviewing.value ? review(false) : toggleSelection()
+}
+
+async function toggleSelection() {
+  if (removing.value) return
+  if (selecting.value) resetSelection()
+  else { keep(); selecting.value = true }
+  await nextTick()
+  if (selecting.value) cancelButton.value?.focus()
+  else (selectButton.value || search.value)?.focus()
+}
+
+async function review(value) {
+  reviewing.value = value
+  await nextTick()
+  if (value) keepButton.value?.focus()
+  else reviewButton.value?.focus()
+}
+
+function toggleFile(file) {
+  if (!selecting.value) return read(file)
+  if (chosen.value.has(file.id)) chosen.value.delete(file.id)
+  else chosen.value.add(file.id)
+}
+
+async function removeSelected() {
+  if (removing.value || !reviewing.value) return
+  const run = operation = {}
+  removing.value = true
+  const removed = []
+  const failed = []
+  // Reuse the single-file permission check. Never expand a confirmed selection on refresh.
+  for (const file of batchFiles.value) {
+    if (operation !== run) return
+    try {
+      await api.deleteSessionFile(props.sessionId, file.id)
+    } catch (error) {
+      if (error?.status !== 404) { failed.push(file.id); continue }
+    }
+    removed.push(file.id)
+  }
+  if (operation !== run) return
+  if (removed.length) emit('deleted', removed)
+  removing.value = false
+  if (!failed.length) return toggleSelection()
+  chosen.value = new Set(failed)
+  batchError.value = 'Some files could not be deleted. They remain selected.'
+  await review(false)
+}
+
 function askDelete(file) {
   deleteError.value = ''
   confirmingId.value = file.id
@@ -223,12 +298,35 @@ async function download(file) {
       <span>{{ downloadError }}</span>
       <button type="button" aria-label="Close" data-files-download-error-close @click="downloadError = ''">×</button>
     </p>
-    <aside ref="rail" class="file-rail">
+    <aside @keydown.esc="escapeSelection" ref="rail" class="file-rail">
       <header>
-        <strong role="status" data-files-count>{{ count }}</strong>
-        <button v-if="canUpload" type="button" class="upload-btn" data-files-upload
-          title="Upload files to this session" @click="fileInput?.click()">Upload</button>
-        <div v-if="files.length || query" class="file-search">
+        <template v-if="selecting">
+          <div v-if="reviewing" class="batch-review" role="group" aria-label="Confirm deletion">
+            <p>Delete {{ batchFiles.length }} {{ batchFiles.length === 1 ? 'file' : 'files' }} for everyone? This cannot be undone.</p>
+            <ul tabindex="0"><li v-for="file in batchFiles" :key="file.id">{{ file.name }}</li></ul>
+            <p v-if="batchFiles.some(f => f.id === presentedId)">The presentation closes.</p>
+            <p v-if="batchFiles.some(f => f.previewFileId)">PDF previews are deleted too.</p>
+            <p v-if="inProject">Other sessions in this project lose access. Existing copies stay.</p>
+            <span class="confirm-actions">
+              <button ref="keepButton" class="ghost" type="button" :disabled="removing" @click="review(false)">Keep</button>
+              <button class="danger" type="button" data-confirm-selected :disabled="removing" @click="removeSelected">{{ removing ? 'Deleting…' : 'Delete' }}</button>
+            </span>
+          </div>
+          <template v-else>
+            <button ref="cancelButton" type="button" class="upload-btn" @click="toggleSelection">Cancel</button>
+            <button ref="reviewButton" type="button" class="upload-btn" data-delete-selected :disabled="!batchFiles.length"
+              @click="review(true)">Delete ({{ batchFiles.length }})</button>
+            <span v-if="batchError" role="alert" class="delete-error">{{ batchError }}</span>
+          </template>
+        </template>
+        <template v-else>
+          <strong role="status" data-files-count>{{ count }}</strong>
+          <button v-if="canDelete && files.filter(deletable).length > 1" ref="selectButton" type="button"
+            class="upload-btn" data-select-files :disabled="!!deletingId" @click="toggleSelection">Select</button>
+          <button v-if="canUpload" type="button" class="upload-btn" data-files-upload
+            title="Upload files to this session" @click="fileInput?.click()">Upload</button>
+        </template>
+        <div v-if="!reviewing && (files.length || query)" class="file-search">
           <input ref="search" v-model="query" type="text" enterkeyhint="search" autocomplete="off" autocapitalize="none" spellcheck="false"
             aria-label="Search files" placeholder="Search files" data-files-search @keydown.esc="query && ($event.stopPropagation(), clearSearch())" />
           <button v-if="query" type="button" aria-label="Clear search" data-files-search-clear @click="clearSearch">×</button>
@@ -251,14 +349,15 @@ async function download(file) {
            a click on the download would select the row as well. -->
       <div v-for="file in shown" :key="file.id" class="file-row" :class="{ active: file.id === selectedId }">
         <button type="button" class="file-select" :class="{ active: file.id === selectedId }" :data-file="file.id"
-          :aria-current="file.id === selectedId || undefined" @click="read(file)">
-          <span class="file-icon">{{ fileIcon(file) }}</span>
+          :aria-current="!selecting && file.id === selectedId || undefined" :aria-pressed="selecting ? chosen.has(file.id) : undefined"
+          :disabled="selecting && (!deletable(file) || reviewing)" @click="toggleFile(file)">
+          <span class="file-icon">{{ selecting && deletable(file) ? (chosen.has(file.id) ? '✓' : '□') : fileIcon(file) }}</span>
           <span class="file-name"><strong>{{ file.name }}</strong><small class="file-facts"><!--
             The exact time is a tooltip for a mouse and takes the place of the short one for the keyboard. Touch has
             neither: a tap opens the file, and the line above its preview says it.
             --><time v-if="hasTime(file)" :datetime="file.savedAt" :title="`Saved ${savedExact(file.savedAt)}`" data-file-saved><span class="visually-hidden">Saved {{ savedExact(file.savedAt) }}</span><span class="short" aria-hidden="true">{{ savedShort(file.savedAt) }}</span><span class="exact" aria-hidden="true">{{ savedExact(file.savedAt) }}</span></time><span class="file-size">{{ fileSize(file.size) }}</span></small></span>
         </button>
-        <span class="row-actions">
+        <span v-if="!selecting" class="row-actions">
           <button v-if="file.state !== 'Expired'" type="button" class="file-download" :data-file-download="file.id"
             :disabled="downloading.has(file.id)" :title="`Download ${file.name}`"
             :aria-label="`Download ${file.name}`" @click="download(file)">↓</button>
@@ -317,7 +416,11 @@ async function download(file) {
 /* At the foot, so that the files do not move when it arrives. */
 .session-skills { position: sticky; bottom: 0; width: 100%; min-height: 36px; margin-top: 6px; padding: 4px 10px; border: 0; border-radius: 0; background: var(--panel-2); color: var(--pane-muted); font-size: 13px; font-weight: 500; text-align: left; }
 .session-skills:hover { background: var(--panel-2); color: var(--accent); }
-.file-rail > header strong { white-space: nowrap; }
+.batch-review { width: 100%; font-size: 14px; overflow-wrap: anywhere; }
+.batch-review ul { max-height: 15vh; overflow: auto; padding-left: 1.5em; }
+.file-select[aria-pressed] .file-icon { font: inherit; }
+.file-select[aria-pressed=true] { background: var(--soft); }
+.upload-btn:disabled { opacity: .5; }
 .file-rail > header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 0 6px 10px; background: var(--panel-2); font-size: 16px; }
 .file-search { position: relative; flex: 1 1 100%; margin: 4px 0 2px -10px; }
 .file-search input { width: 100%; min-height: 40px; box-sizing: border-box; padding: 8px 40px 8px 12px; background: var(--input); font-size: 14px; }
