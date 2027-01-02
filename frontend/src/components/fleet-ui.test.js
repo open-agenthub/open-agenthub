@@ -15,6 +15,8 @@ const mocks = vi.hoisted(() => ({
     listPermissions: vi.fn().mockResolvedValue([]),
     listSessionMessages: vi.fn().mockResolvedValue([]),
     sendSessionMessage: vi.fn(),
+    checkRunStop: vi.fn(),
+    stopRun: vi.fn(),
     decidePermission: vi.fn(),
     createSession: vi.fn(),
     updateSession: vi.fn(),
@@ -296,6 +298,7 @@ describe('messaging the agent from the session view', () => {
     await wrapper.get('[data-send-message-toggle]').trigger('click')
     return wrapper
   }
+  const stopButton = wrapper => wrapper.findAll('button').find(button => button.text() === 'Stop run')
   const write = async (wrapper, text) => {
     await wrapper.get('[data-send-message-text]').setValue(text)
     await wrapper.get('[data-send-message-submit]').trigger('click')
@@ -327,7 +330,7 @@ describe('messaging the agent from the session view', () => {
         expect(wrapper.find('[data-send-message-interrupt]').exists()).toBe(false)
         expect(wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')).toBe('This run works without a person. '
           + 'It sees the message only if it checks its messages. To stop it, choose Stop run in the chat.')
-        expect(wrapper.text()).toContain('Stop run')
+        expect(stopButton(wrapper)).toBeTruthy()
 
         await write(wrapper, 'use the other branch')
         expect(mocks.api.sendSessionMessage).toHaveBeenCalledWith('s1', { body: 'use the other branch', priority: false, interrupt: false })
@@ -375,6 +378,29 @@ describe('messaging the agent from the session view', () => {
     expect(text.includes('To stop it')).toBe(!!advice)
     expect(text).toContain(advice)
     expect(text).not.toContain('Stop run')
+    expect(stopButton(wrapper)).toBeFalsy()
+  })
+
+  it.each([
+    ['Autonomous', { updateRuntime: true }, 'To stop it, pause or delete the session.'],
+    ['Scheduled', { updateRuntime: true }, ''],
+    ['Autonomous', { launch: 'job-1', pod: 'pod-1' }, ''],
+    ['Scheduled', { launch: 'job-1', pod: 'pod-1' }, '']
+  ])('follows the button after it was pressed: %s %o', async (mode, target, advice) => {
+    mocks.api.checkRunStop.mockResolvedValue(target)
+    mocks.api.stopRun.mockResolvedValue(null)
+    const wrapper = await openForm({ mode, agent: 'Codex' })
+    const hint = () => wrapper.get('[data-send-message-unattended]').text().replace(/\s+/g, ' ')
+    expect(hint()).toContain('choose Stop run in the chat')
+    await stopButton(wrapper).trigger('click')
+    await flushPromises()
+    document.querySelector('dialog button[type=submit]')?.click()
+    await flushPromises()
+    expect(mocks.api.stopRun).toHaveBeenCalledTimes(target.updateRuntime ? 0 : 1)
+    expect(stopButton(wrapper)).toBeFalsy()
+    expect(hint()).not.toContain('Stop run')
+    expect(hint().includes('To stop it')).toBe(!!advice)
+    expect(hint()).toContain(advice)
   })
 
   it('says nothing about an unattended run in an interactive session', async () => {
