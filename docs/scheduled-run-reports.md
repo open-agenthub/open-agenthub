@@ -31,6 +31,13 @@ A Job counts as listed only while it is unfinished and belongs to the CronJob by
 Jobs are found by the session's label, which they get from the pod template. That works only as long as
 the Job template sets no labels of its own.
 
+**The first request of a run records it, and in the same transaction forgets what the chat still knows of the run
+before** (#1146). Which request is first does not matter: the session agent sends "Running" and the state of its
+question at once. If another one has recorded the same run while the cluster was asked, the request goes on as usual. The
+503 stays for a run that was really overtaken. A run that is never recorded, one started by hand or without an ID,
+still does this with its "Running". A message of the previous run that still waits to be
+sent when the next run begins is dropped, as before. Messages wait about three seconds.
+
 The pod repeats a report that got no answer or 502 to 504, with one deadline of 60 seconds for all
 attempts and at most 10 seconds each. Then it exits. Once it reports its end, it repeats no "Running" any
 more, and one still under way is waited for: a run started by hand is not recorded, so the hub could not
@@ -71,11 +78,14 @@ Proven on a real API server with routines made by the 1.40.0 code (`tests/Schedu
 - Two runs that name none are not told apart, as before.
 - A late report of an older image can still replace the status of a newer run, if it is held until that
   run has begun and ended. This needs a routine whose image was changed just before.
-- While hubs are being replaced, an old one still writes without this check.
+- While hubs are being replaced, an old one still writes without this check. It can also record a run without
+  forgetting the message of the run before, so that of a very short run can still get lost (#1146) until all hubs are new.
 - Usage, transcripts and files are not covered. Sessions of other modes behave as before.
 
 ## Rejected
 
+- **Leaving the chat to "Running" alone.** It got 503 when another first request was faster, and was repeated five seconds
+  later. A run that had ended by then met the sent message of the run before, and its own was dropped as a repeat.
 - **Checking first and writing afterwards.** The next run can begin in between, which is this bug.
 - **A lock held while a report is handled.** Losing its database connection would lose the guarantee
   halfway, and the next run's first report would wait for chat platforms.
