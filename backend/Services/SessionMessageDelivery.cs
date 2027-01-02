@@ -107,8 +107,8 @@ public sealed class SessionMessageDelivery : ISessionMessageDelivery
             {
                 id = message.Id,
                 from = message.FromSessionId,
-                fromTitle,
-                body = message.Body,
+                fromTitle = TypedText.Name(fromTitle),
+                body = TypedText.Body(message.Body),
                 priority = message.Priority,
                 interrupt = message.Interrupt
             });

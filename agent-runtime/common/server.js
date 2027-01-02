@@ -17,6 +17,7 @@ const { LocalFileStore, LocalFileError } = require('../files/local-store');
 const { AttachmentMaterializer } = require('../files/materialize');
 const credentials = require('./credential-install');
 const { injectTerminalInput, formatFleetMessage, INTERRUPT_PAUSE_MS, ESCAPE } = require('./terminal-inject');
+const { typedMessage, typedReply } = require('./typed-text');
 const { createNextTurnDelivery, renderScreen, isTerminalReply, IDLE_QUIET_MS } = require('./next-turn');
 const { createStallWatch, stallSettings, CHECK_MS: STALL_CHECK_MS } = require('./stall-watch');
 const { createWorkReport, REPORT_MS: WORK_REPORT_MS, SEND_TIMEOUT_MS: WORK_SEND_TIMEOUT_MS } = require('./work-report');
@@ -800,8 +801,11 @@ function createCommonServer(options = {}) {
       && (message.launch == null || message.launch === env.AGENTHUB_MODEL_LAUNCH)
       && term === target && !exited && !runtimeDraining && restartReason === null && !nextTurn?.isTyping();
     if (accepted) {
-      guardedText.set(socket, message.data === '\r' ? '' : message.data);
-      personInput(message.data);
+      // Only the hub names the launch: a reply from a chat, which is a text and not a person's keys.
+      const data = message.launch === undefined || message.data === '\r' ? message.data
+        : typedReply(message.data, question === null && driver.pastesReplies === true);
+      guardedText.set(socket, data === '\r' ? '' : data);
+      personInput(data);
     }
     safeSend(socket, agenthubEvent('input', { accepted }));
   }
@@ -2811,7 +2815,7 @@ function createCommonServer(options = {}) {
     try { parsed = JSON.parse(raw.toString('utf8')); } catch { return null; }
     if (!parsed || typeof parsed !== 'object' || typeof parsed.body !== 'string' || !parsed.body.trim()) return null;
     const text = field => typeof parsed[field] === 'string' && parsed[field] ? parsed[field] : null;
-    return {
+    const message = typedMessage({
       id: text('id') || '',
       from: text('from'),
       fromTitle: text('fromTitle'),
@@ -2819,7 +2823,8 @@ function createCommonServer(options = {}) {
       ...(parsed.chatReply === true ? { chatReply: true } : {}),
       priority: parsed.priority === true,
       interrupt: parsed.interrupt === true
-    };
+    });
+    return message.body.trim() ? message : null;
   }
 
   /**
