@@ -20,7 +20,10 @@ public class SignalClientTests
     }
 
     [Theory]
-    [InlineData("""{"timestamp":"1752900000001"}""", "1752900000001")] // what signal-cli-rest-api 0.94 sends
+    [InlineData("""{"timestamp":"1752900000001"}""", "1752900000001")] // what signal-cli-rest-api sends up to 0.100
+    [InlineData("""[{"timestamp":"1752900000001"}]""", "1752900000001")] // from 0.101
+    [InlineData("""[{"timestamp":"1752900000001"},{"timestamp":"1752900000002"}]""", null)] // one recipient has one message
+    [InlineData("[1]", null)]
     [InlineData("""{"timestamp":1752900000001}""", "1752900000001")]
     [InlineData("""{"timestamp":"soon"}""", null)]
     [InlineData("""{"timestamp":null}""", null)]

@@ -136,7 +136,7 @@ public sealed class PostgresProjectStore : IProjectStore
         await using var cmd = new NpgsqlCommand("""
             UPDATE projects SET
                 name = COALESCE(@name, name),
-                color = COALESCE(@color, color),
+                color = NULLIF(COALESCE(@color, color), ''),
                 sort_order = COALESCE(@sortOrder, sort_order),
                 secret_ids = COALESCE(@secretIds, secret_ids),
                 agent_controls = COALESCE(@agentControls, agent_controls),

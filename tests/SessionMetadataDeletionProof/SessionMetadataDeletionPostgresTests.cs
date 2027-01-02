@@ -62,6 +62,7 @@ public class SessionMetadataDeletionPostgresTests
         Assert.Equal(0L, await db.ScalarAsync<long>("""
             SELECT count(*) FROM pg_constraint
             WHERE connamespace = current_schema()::regnamespace AND conname LIKE '%_session_fk'
+                AND conrelid <> 'shared_chat_receipts'::regclass
             """));
         await db.ExecuteAsync("DROP TRIGGER refuse_prune ON session_share_links");
         await db.Shares.InitializeAsync();
@@ -85,6 +86,7 @@ public class SessionMetadataDeletionPostgresTests
         Assert.Equal(4L, await db.ScalarAsync<long>("""
             SELECT count(*) FROM pg_constraint
             WHERE connamespace = current_schema()::regnamespace AND conname LIKE '%_session_fk'
+                AND conrelid <> 'shared_chat_receipts'::regclass
             """));
     }
 

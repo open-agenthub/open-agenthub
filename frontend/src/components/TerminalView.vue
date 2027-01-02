@@ -1767,7 +1767,7 @@ function interruptWorkspaceAgent() {
 /* Allow and Deny are the most consequential taps here: full targets, not the bar's reach. */
 @media (pointer: coarse) { .perm .bar-btn { min-height: 44px; } }
 @media (max-width: 760px) and (pointer: coarse), (max-width: 520px) {
-  .share-pop :deep(:is(button, input, select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
+  .share-pop :deep(:is(button, input:not([type=checkbox]), select)), .share-head .ghost { min-height: 44px; min-width: 44px; }
   .tabs { align-items: stretch; }
 }
 /* Last in the sheet: these override the bar rules above at equal specificity. */

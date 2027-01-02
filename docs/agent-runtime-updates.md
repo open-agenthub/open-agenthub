@@ -174,6 +174,14 @@ until `dependency-pins.json` is rechecked: scan the new tree (`npm install -g --
 openclaw@<version>`, then `trivy rootfs` on the package), drop pins the release already meets,
 and rerun `tests/OpenClawBuiltinMcpProof` and `openclaw backup create --verify`.
 
+### glob in the agent images (#977)
+
+npm 11.21.3 and 12.2.3 both bundle glob 13.0.6. All five agent images keep npm.
+OpenClaw also pins a separate glob 13.0.7. Wait for compatible upstream releases
+with glob 15.0.5 or later, or a backport. Replacing npm internals and overriding
+OpenClaw across two major versions would put both outside their tested ranges.
+Recheck both copies when updating the images.
+
 ### npm's own libraries (#899)
 
 npm brings its own copies of its libraries, and the `node` base image brings npm. Their findings, most of them in

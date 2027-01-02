@@ -219,6 +219,9 @@ incoming messages with numbers. Reading only a number made every sent message lo
 of a session and never its question. `SignalClient` accepts both. Rejected: only the string, because nothing in the
 service's interface promises it, and the failure is silent for the person.
 
+From 0.101 the service answers with a list of such objects, one for each kind of recipient. We send to one recipient at a
+time, so the list has one entry. `SignalClient` reads both forms, because an installation can run an image of its own.
+
 A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. The version in the chart
 (0.94) answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
 ignores it and sends a message without text. Rejected here: a newer image, which can change the stored account data
@@ -367,10 +370,11 @@ messages, with the owner's secret store.
 - *Rejected: the copies of each session, as for messages.* A list of 15 sessions would take 45 reads, and a
   deleted session has none.
 
-## Copies for direct Collaborators
+## Copies for Collaborators
 
-On Enterprise, a private Telegram chat or the bot's direct message in Slack can receive results, failures
-and decisions from a session shared directly with its account as Collaborator.
+On Enterprise, a private Telegram chat, the bot's direct message in Slack or a verified Signal number can receive results, failures
+and decisions from a session shared directly with its account as Collaborator. People with access through a group, a project or
+a parent session get them when they [switch them on](session-sharing.md#messages-for-access-through-a-group-a-project-or-a-parent-session-949).
 A command approval notice names the owner and offers no approval action.
 See [session sharing](session-sharing.md#private-chat-copies-for-direct-collaborators-949) for eligibility and removal.
 
@@ -385,13 +389,48 @@ can give up after three seconds, less than the time a chat needs for a long
 answer. Sharing the request deadline would lose copies or the owner's message.
 The copies use `ChatDeliveries` like the owner's messages, but an instance of their own. In a common one a session
 shared with many people could use up the room and the owner's message would be dropped. One queue for each
-session keeps its events in order. It hands over to one for each person and chat, so nobody waits for a slow chat of
-somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
+session keeps its events in order. It hands over to one for each person and chat, across all sessions, so nobody waits for
+a slow chat of somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
 delivery receipt and the same conditional update as a web answer.
+
+Somebody can switch on a project with many sessions, and their own sessions write to the same conversation. Telegram and
+Slack take about one message a second there. So the copies go out two seconds apart. When a chat refuses a message, the
+person's own ones come first: they are repeated up to three times within 30 seconds, as soon as the chat allows. A
+copy waits two seconds longer and is repeated until the two minutes of its delivery are over. Rejected: one
+repetition for both. A copy could take the place again, and the person's own message was lost (`TelegramClient.Pause`).
+At most 100 copies wait for one person and chat; more are dropped with a line in the log.
+
+`chat_completions.failed` marks a waiting notice as a failure, for people who get failures but no results. A hub of the
+version before does not write it. Without the mark the notice counts as a result, and people who chose failures only do not get it.
+There is one exception to what they chose: a result and a failure reported within the same three seconds become one
+notice. It counts as a failure, so they get the text of the result with it. Dropping the notice would lose the failure.
 
 In Slack the parts of a long message follow in the thread of the first one. Only the first has buttons and a receipt:
 a reply in the thread names no part. Parts beside each other would leave open which one a reply belongs to.
 Slack copies need the app token. Without it the button that turns them off would do nothing.
+
+Signal has neither buttons nor edits:
+
+- A copy is answered by quoting it. A number chooses an option, other text is an answer in the person's own words. The
+  quote is looked up before the commands of the chat, so whatever quotes a copy never reaches the sender's own
+  session, and a copy never becomes the chat's current session.
+- Quoting with `!off` turns the messages off, also when the closing line below is quoted. The short replies to a person's
+  own message ("Answer accepted.") are not recorded: they name no session, and the message before them does. Rejected: "off" alone. It can be the answer to "on or off?", which would
+  then be lost while the messages stop. `!off` without a quote gets a hint.
+- What became of a question follows as one short line for each person, for decisions and for questions that could be
+  answered in the chat. Whoever answered there gets no second line, and a copy that only points to AgentHub gets none.
+  `shared_chat_receipts.told` keeps it to one line for all parts and hubs. Rejected: Signal's own editing. An edited
+  message gets a new timestamp, so a quote of it would no longer find its receipt.
+- A quote that fits nothing gets "This message is no longer valid." instead of "No active session". The share may have ended.
+- The number decides, as for the owner: verified, switched on, and unique in the database. A receipt also keeps the number
+  it was sent to, so a number that now belongs to somebody else answers nothing.
+
+The service (0.94) can lose a message that arrives while it hands over the one before. With that program the second
+of two messages was lost in 13 of 14 tries when they came together, and in none of 6 from 5 ms apart (#1166). The hub
+never sees it, so its sender gets no reply. An answer is still accepted only once.
+
+While two hubs overlap in an update, both receive each Signal message. The conditional update still accepts one answer,
+but the person can get two replies to it.
 
 The queue is in memory. A clean shutdown finishes what is running; a crash or a full queue can drop a copy. We chose
 this over replay across restarts because the bot may already have accepted a
@@ -426,6 +465,11 @@ apply to the owner and to a Collaborator. A copy also requires the question
 to still be open. An idle prompt cannot take a reply to an old question.
 If the pod explicitly refuses the first write, the same question can reopen.
 A refusal after the first write leaves delivery uncertain.
+
+A reply to another message of the chat is not an answer. It goes the way of an ordinary message, so an idle prompt takes
+it as a new task (#1037). If the id of a question's message could not be stored, a reply to it looks the same and can
+become a new task, too. *Rejected: refusing every reply that is not known.* That loses an ordinary message whenever the
+reports that close a question are lost.
 
 Claim before writing, acknowledge after submission. A failure before any input
 can reopen the same question. Once a write might have happened, keep it closed.

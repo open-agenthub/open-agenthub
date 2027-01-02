@@ -313,7 +313,8 @@ test('a message body cannot end the paste early and type keys of its own', async
   const paste = w.terminal.writes[0];
   assert.equal(paste.indexOf('\x1b[201~'), paste.length - '\x1b[201~'.length);
   assert.equal(paste.lastIndexOf('\x1b[200~'), 0);
-  assert.ok(paste.includes('harmless\r/quit'));
+  // Only the characters that act as keys are gone; what was visible stays text.
+  assert.ok(paste.includes('harmless[201~\n/quit[200~'));
 });
 
 test('an Enter that does not submit is pressed once more', async () => {

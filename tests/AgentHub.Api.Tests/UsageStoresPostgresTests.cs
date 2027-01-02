@@ -615,7 +615,7 @@ internal sealed class PostgresUsageDatabase : IAsyncDisposable
             await command.ExecuteNonQueryAsync();
         }
 
-        var builder = new NpgsqlConnectionStringBuilder(baseConnectionString) { SearchPath = schema };
+        var builder = new NpgsqlConnectionStringBuilder(baseConnectionString) { SearchPath = schema, Pooling = false };
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -657,7 +657,7 @@ internal sealed class PostgresUsageDatabase : IAsyncDisposable
 
     public async Task ExecuteAsync(string sql)
     {
-        var builder = new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = _schema };
+        var builder = new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = _schema, Pooling = false };
         await using var connection = new NpgsqlConnection(builder.ConnectionString);
         await connection.OpenAsync();
         await using var command = new NpgsqlCommand(sql, connection);
