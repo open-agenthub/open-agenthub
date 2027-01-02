@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using AgentHub.Api.Services;
 
 namespace AgentHub.Api.Models;
 
@@ -126,7 +127,7 @@ public static class AgentMessaging
     /// <summary>Trimmed body, or null when empty or over <see cref="MaxBodyChars"/>.</summary>
     public static string? NormalizeBody(string? body)
     {
-        var trimmed = body?.Trim();
+        var trimmed = body is null ? null : TypedText.Clean(body).Trim();
         return string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxBodyChars ? null : trimmed;
     }
 
