@@ -13,6 +13,7 @@ import { mcpBadgeLabel } from '../lib/agent.js'
 import { focusableIn, trapKeydown } from '../lib/focus-trap.js'
 import { MCP_CUT_OFF, mcpProblemLabel } from '../lib/project-mcp.js'
 import SecretConflictNote from './SecretConflictNote.vue'
+import ProjectSecretForm from './ProjectSecretForm.vue'
 import SecretLevels from './SecretLevels.vue'
 
 const LEVELS = [
@@ -21,7 +22,7 @@ const LEVELS = [
 ]
 
 const props = defineProps({ project: { type: Object, required: true } })
-const emit = defineEmits(['close', 'saved'])
+const emit = defineEmits(['close', 'saved', 'updated'])
 
 const secrets = ref([])
 const library = ref([])
@@ -72,7 +73,28 @@ const modal = ref(null)
 const saveButton = ref(null)
 const opener = document.activeElement
 // On the document: while saving, the focused button is disabled and the focus falls back to the page behind.
-const onKeydown = event => trapKeydown(event, modal.value, () => emit('close'))
+const adding = ref(false)
+const trigger = ref(null)
+function finishAdding() {
+  adding.value = false
+  emit('updated')
+  nextTick(() => trigger.value?.focus())
+}
+function stored(secret) {
+  secrets.value.push(secret)
+}
+function added(project, secret) {
+  // Leave the versions of unrelated settings alone so a concurrent edit still conflicts.
+  base.value = { ...base.value, secretIds: project.secretIds, secretsVersion: project.secretsVersion }
+  secretChoices.value = open(secretIds(project), secretChoices.value)
+  unfinished.value.secrets = false
+  notice.value = secret.name + ' added to this project.'
+  error.value = ''
+  finishAdding()
+}
+const onKeydown = event => trapKeydown(event, modal.value, () => {
+  if (!busy.value) adding.value ? finishAdding() : emit('close')
+})
 
 onMounted(async () => {
   document.addEventListener('keydown', onKeydown)
@@ -163,48 +185,51 @@ async function recover(e, changes) {
 </script>
 
 <template>
-  <div class="overlay" data-project-secrets @click.self="$emit('close')">
+  <div class="overlay" data-project-secrets @click.self="!busy && !adding && $emit('close')">
     <div ref="modal" class="modal" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="project-settings-title">
       <h3 id="project-settings-title">Settings of “{{ project.name }}”</h3>
       <h4>Secrets</h4>
       <p class="note">Sessions in this project, and the child sessions they start in it, receive what is
         allowed here unless a session narrows it. Files reach running sessions within about a minute,
         variables at their next start.</p>
-      <p v-if="loaded && !secrets.length && !error" class="note" data-project-secrets-empty>No secrets stored yet —
-        add them under Settings → Secrets.</p>
-      <div v-for="secret in secrets" :key="secret.id" class="secret-row">
-        <span :id="`project-secret-${secret.id}`" class="name"><code>{{ secret.name }}</code> <small v-if="hasNamesake(secrets, secret)" class="dim" :data-secret-id="secret.id">{{ secret.id }}</small> <span class="kind">{{ deliveryLabel(secret.delivery) }}</span><span v-if="secret.description" class="dim desc">{{ secret.description }}</span>
-          <span v-if="changedElsewhere.has(secret.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
-        <SecretLevels :levels="LEVELS" :model-value="selected.includes(secret.id) ? 'project' : 'none'"
-          :labelledby="`project-secret-${secret.id}`" :data-project-secret="secret.id" @update:model-value="choose(secret.id, $event)" />
-      </div>
-      <SecretConflictNote :secrets="ticked" subject="Every session in this project" />
-      <h4>MCP servers</h4>
-      <p class="note">Tools and data every session in this project gets, in addition to its own. If a session has
-        its own server of the same name, that one is used.</p>
-      <p v-if="loaded && !servers.length && !error" class="note" data-project-mcp-empty>No MCP servers saved yet —
-        add them under Settings → MCP servers.</p>
-      <label v-for="server in servers" :key="server.id" class="server">
-        <input type="checkbox" :checked="chosenServers.includes(server.id)" :data-project-mcp="server.id" @change="chooseServer(server.id, $event.target.checked)" />
-        <span>{{ server.name }} <small v-if="server.withdrawn" class="dim" data-last-known-name>last known name</small> <span v-if="server.kind" class="kind">{{ mcpBadgeLabel(server) }}</span>
-          <span v-if="server.problem" class="problem" :data-project-mcp-problem="server.problem">⚠ Not added to sessions: {{ mcpProblemLabel(server.problem) }}</span>
-          <span v-if="changedElsewhere.has(server.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
-      </label>
-      <p class="note applies" data-project-mcp-applies>Applies to sessions of this project at their next start.
-        <template v-if="!withdrawing">Running sessions keep their servers.</template><span v-else data-project-mcp-cut-off>{{ MCP_CUT_OFF }}</span></p>
-      <h4>Session controls</h4>
-      <label class="server">
-        <input type="checkbox" data-project-agent-controls :checked="controlsAllowed"
-          @change="controls = $event.target.checked === (base.agentControls !== false) ? null : $event.target.checked" />
-        <span>Allow agents to pause and resume your sessions in this project</span>
-      </label>
-      <p class="note">Applies when you save. If you paused a session, only you can allow it to resume.</p>
-      <p v-if="notice" class="notice" role="status" data-project-changed>{{ notice }}</p>
-      <p v-if="error" class="err" role="alert" data-project-secrets-error>{{ error }}</p>
-      <div class="row">
-        <button ref="saveButton" class="primary" data-project-secrets-save :disabled="busy || !loaded || clash" @click="save">{{ busy ? 'Saving…' : 'Save' }}</button>
-        <button @click="$emit('close')">Cancel</button>
-      </div>
+      <ProjectSecretForm v-if="adding" v-model:busy="busy" :project="base" :selected="selected" :secrets="secrets"
+        :reload="reload" @library="secrets = $event" @stored="stored" @added="added" @cancel="finishAdding" />
+      <template v-else>
+        <button v-if="loaded" ref="trigger" data-project-secret-add type="button" :disabled="busy || outdated" @click="adding = true">Add secret</button>
+        <p v-if="notice" class="notice" role="status" data-project-changed>{{ notice }}</p>
+        <div v-for="secret in secrets" :key="secret.id" class="secret-row">
+          <span :id="`project-secret-${secret.id}`" class="name"><code>{{ secret.name }}</code> <small v-if="hasNamesake(secrets, secret)" class="dim" :data-secret-id="secret.id">{{ secret.id }}</small> <span class="kind">{{ deliveryLabel(secret.delivery) }}</span><span v-if="secret.description" class="dim desc">{{ secret.description }}</span>
+            <span v-if="changedElsewhere.has(secret.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
+          <SecretLevels :levels="LEVELS" :model-value="selected.includes(secret.id) ? 'project' : 'none'"
+            :labelledby="`project-secret-${secret.id}`" :data-project-secret="secret.id" @update:model-value="choose(secret.id, $event)" />
+        </div>
+        <SecretConflictNote :secrets="ticked" subject="Every session in this project" />
+        <h4>MCP servers</h4>
+        <p class="note">Tools and data every session in this project gets, in addition to its own. If a session has
+          its own server of the same name, that one is used.</p>
+        <p v-if="loaded && !servers.length && !error" class="note" data-project-mcp-empty>No MCP servers saved yet —
+          add them under Settings → MCP servers.</p>
+        <label v-for="server in servers" :key="server.id" class="server">
+          <input type="checkbox" :checked="chosenServers.includes(server.id)" :data-project-mcp="server.id" @change="chooseServer(server.id, $event.target.checked)" />
+          <span>{{ server.name }} <small v-if="server.withdrawn" class="dim" data-last-known-name>last known name</small> <span v-if="server.kind" class="kind">{{ mcpBadgeLabel(server) }}</span>
+            <span v-if="server.problem" class="problem" :data-project-mcp-problem="server.problem">⚠ Not added to sessions: {{ mcpProblemLabel(server.problem) }}</span>
+            <span v-if="changedElsewhere.has(server.id)" class="elsewhere" data-changed-elsewhere>Changed in another window</span></span>
+        </label>
+        <p class="note applies" data-project-mcp-applies>Applies to sessions of this project at their next start.
+          <template v-if="!withdrawing">Running sessions keep their servers.</template><span v-else data-project-mcp-cut-off>{{ MCP_CUT_OFF }}</span></p>
+        <h4>Session controls</h4>
+        <label class="server">
+          <input type="checkbox" data-project-agent-controls :checked="controlsAllowed"
+            @change="controls = $event.target.checked === (base.agentControls !== false) ? null : $event.target.checked" />
+          <span>Allow agents to pause and resume your sessions in this project</span>
+        </label>
+        <p class="note">Applies when you save. If you paused a session, only you can allow it to resume.</p>
+        <p v-if="error" class="err" role="alert" data-project-secrets-error>{{ error }}</p>
+        <div class="row">
+          <button ref="saveButton" class="primary" data-project-secrets-save :disabled="busy || !loaded || clash" @click="save">{{ busy ? 'Saving…' : 'Save' }}</button>
+          <button @click="$emit('close')">Cancel</button>
+        </div>
+      </template>
     </div>
   </div>
 </template>
@@ -222,7 +247,7 @@ h4 { margin: 18px 0 4px; color: var(--strong); font: 600 15px/1.4 var(--ui); }
 .elsewhere { display: block; color: var(--warn-text, var(--text)); font-size: 12px; font-weight: 400; }
 .notice { margin: 0 0 14px; padding: 8px 10px; border: 1px solid var(--border-2); border-radius: var(--radius); color: var(--text); font-size: 13px; line-height: 1.5; }
 .modal:focus { outline: none; }
-@media (hover: none), (pointer: coarse), (max-width: 760px) { .server, .row button { min-height: 44px; } }
+@media (hover: none), (pointer: coarse), (max-width: 760px) { .server, button { min-height: 44px; } }
 .note { margin: 0 0 14px; color: var(--muted-2); font-size: 12px; line-height: 1.5; }
 .secret-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; font-size: 13px; color: var(--text); }
 .name { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
