@@ -202,18 +202,17 @@ public sealed class SlackClient : ISlackUserEmails
     private static TimeSpan After(HttpResponseMessage resp) =>
         resp.Headers.RetryAfter?.Delta is { } after && after > TimeSpan.FromSeconds(1) ? after : TimeSpan.FromSeconds(1);
 
-    // As in Telegram: a message is repeated once. A copy for somebody else, which brings current, is repeated until ct
-    // ends, but later than asked, so that what the person's own sessions write there comes first. Its pause can span a
-    // change of the person's access.
+    // A copy for somebody else brings current: the pause can span a change of the person's access.
     private async Task<HttpResponseMessage> WriteAsync(string method, object body, Func<Task<bool>>? current, CancellationToken ct)
     {
+        var waited = TimeSpan.Zero;
         for (var attempt = 0; ; attempt++)
         {
             var resp = await Client(_opts.BotToken).PostAsJsonAsync("https://slack.com/api/" + method, body, ct);
-            if (resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests || (current is null && attempt > 0)) return resp;
-            var after = After(resp);
-            if (after > TimeSpan.FromSeconds(30)) after = TimeSpan.FromSeconds(30);
-            await Task.Delay(current is null ? after : after + TelegramClient.CopyPause, ct);
+            if (resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests ||
+                TelegramClient.Pause(After(resp), attempt, waited, current is not null) is not { } pause) return resp;
+            await Task.Delay(pause, ct);
+            waited += pause;
             if (current is not null && !await current()) return resp;
             resp.Dispose();
         }
