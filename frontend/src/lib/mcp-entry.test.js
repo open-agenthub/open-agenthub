@@ -70,7 +70,7 @@ describe('form and entry', () => {
     { type: 'http', url: 'https://a.example/mcp', headers: { 'X-B': '1', 'X-A': '2' }, enabled: true },
     { timeout: 30, url: ' https://a.example/mcp ', type: 'sse', headers: {} },
     { env: { B: '', A: 'x' }, args: ['', ' spaced ', '-y', '-y'], command: 'npx', disabled: false, autoApprove: [], nested: { deep: [1, null] } },
-    { command: 'npx', args: [], env: {} }, { command: 'node' }, { url: 'https://a.example' }
+    { command: 'npx', args: [], env: {} }, { url: 'https://${HOST}/mcp' }, { url: 'https://a.example/${TEAM}/mcp' }, { command: 'node' }, { url: 'https://a.example' }
   ]
   it.each(entries.map(entry => [JSON.stringify(entry), entry]))('opening %s and saving it changes nothing', (text, entry) => {
     expect(formObstacle(entry)).toBe('')
@@ -119,7 +119,7 @@ describe('what the strict agents leave out, against the runtimes themselves', ()
   const left = [
     { command: 'npx', cwd: '/x' }, { command: 'npx', timeout: 5, weird: 1 }, { command: 'npx', disabled: 'no' }, { type: 'sse', url: 'https://a.example/sse' }, { type: 'stdio', url: 'https://a.example' },
     { url: 'https://a.example', headers: { Authorization: 'Bearer abc' } }, { url: 'https://a.example', headers: { authorization: '${TOKEN}' } }, { url: 'https://a.example', headers: { 'X Key': 'a' } },
-    { url: 'https://a.example', headers: { 'X-Key': '' } }, { url: 'https://a.example', headers: { 'X-Key': 'a', 'x-key': 'b' } }, { url: 'https://user:pw@a.example/mcp' },
+    { url: 'https://a.example', headers: { 'X-Key': '' } }, { url: 'https://a.example', headers: { 'X-Key': 'a', 'x-key': 'b' } }, { url: 'https://user:pw@a.example/mcp' }, { url: '${DOCS_URL}/mcp' }, { url: 'https://a.example:${PORT}/mcp' },
     { command: 'npx', env: { 'A-B': 'x' } }, { command: 'npx', env: { A: '' } }
   ]
   const kept = [

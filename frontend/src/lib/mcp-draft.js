@@ -15,7 +15,9 @@ export function createDraft({ name = '', description = '', text = '', config = n
   const base = config || (text ? parse(text) : {})
   // The id is for the page: what it remembers about one draft must not reach the next one in the same place.
   const draft = { id: ++drafts, name, savedName: text ? name : undefined, description, initial: text, base: isObject(base) ? base : {}, view: 'form', form: emptyForm(), json: '', held: null, include: true, errors: {} }
-  if (base === undefined || formObstacle(base)) { draft.view = 'json'; draft.json = text || JSON.stringify(config, null, 2) }
+  // Also when the form would say it in another way, like {}: opening an entry must not change it.
+  const fits = () => !(text || config) || same(fromForm(toForm(base), base), base)
+  if (base === undefined || formObstacle(base) || !fits()) { draft.view = 'json'; draft.json = text || JSON.stringify(config, null, 2) }
   else draft.form = toForm(base)
   return draft
 }
@@ -27,10 +29,23 @@ export function configOf(draft) {
   return isObject(value) ? value : undefined
 }
 
+/**
+ * Whether a stored entry still says what was stored. Such an entry is not judged: it may be from before the form, or right
+ * for one agent only, and it must not hold up a change to something else.
+ */
+export function unchanged(draft) {
+  if (!draft.initial || draft.name !== draft.savedName) return false
+  if (draft.view === 'json' && draft.json === draft.initial) return true
+  const config = configOf(draft)
+  // A value without a name has no place in the entry, and is still something the person typed.
+  const loose = draft.view === 'form' && ['headers', 'env'].some(list => draft.form[list].some(row => !row.name.trim() && row.value))
+  return config !== undefined && !loose && same(config, parse(draft.initial))
+}
+
 /** What is stored: the text it came as when it still says the same. */
 export function textOf(draft) {
   const config = configOf(draft)
-  if (draft.initial && same(config, parse(draft.initial))) return draft.initial
+  if (draft.initial && config !== undefined && same(config, parse(draft.initial))) return draft.initial
   return draft.view === 'json' ? draft.json : JSON.stringify(config)
 }
 
@@ -89,9 +104,12 @@ export function validate(draft) {
   } else {
     const form = draft.form
     if (form.via === 'address') {
+      const address = form.url.trim()
       let url
-      try { url = new URL(form.url.trim()) } catch { /* Reported below. */ }
-      if (!form.url.trim()) errors.url = 'Address is required.'
+      // Claude Code completes ${…} itself, so only what stands around it can be wrong.
+      try { url = new URL(address.replace(/\$\{[^}]+\}/g, '1')) } catch { /* Reported below. */ }
+      if (!address) errors.url = 'Address is required.'
+      else if (/^\$\{[^}]+\}/.test(address)) { /* It may bring the https:// with it. */ }
       else if (!url || !/^https?:$/.test(url.protocol)) errors.url = 'Enter an address that starts with https:// or http://.'
     } else if (!form.command.trim()) errors.command = 'Command is required.'
     const list = form.via === 'address' ? 'headers' : 'env'

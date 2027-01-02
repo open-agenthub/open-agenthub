@@ -78,6 +78,7 @@ const adding = ref(false)
 const trigger = ref(null)
 // An MCP server is entered with the same form as in Settings. It goes to the library at once, and to the project
 // with the next save, like a server that was ticked.
+// The card's "pending" is not handled: the hub answers it only when an entry is changed or deleted, and here one is created.
 const addingServer = ref(false)
 const serverTrigger = ref(null)
 async function finishServer() {

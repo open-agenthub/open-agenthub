@@ -98,3 +98,30 @@ it('takes over a text from outside', async () => {
   await flushPromises()
   expect(wrapper.findAll('[data-mcp-found] li')).toHaveLength(2)
 })
+
+// Each of these could be saved before there was a form, and nobody touched it.
+const ODD = { address: { url: '${DOCS_URL}/mcp' }, host: { type: 'http', url: 'https://${HOST}/mcp' }, neither: { 'x-own': 1 }, empty: {}, ['n'.repeat(70)]: { command: 'x' }, headers: { url: 'https://a.example', headers: { '': 'v' } } }
+it.each(Object.keys(ODD))('does not hold up a save for a stored server nobody touched: %s', async name => {
+  const text = JSON.stringify({ mcpServers: { fine: { command: 'x' }, [name]: ODD[name] } })
+  await open(text)
+  expect(section.value.check()).toBe(true)
+  await click('[data-mcp-found-open]', 1)
+  expect(section.value.check()).toBe(true)
+  expect(json.value).toBe(text)
+  // Another server is new and wrong: that one is named, not the stored one.
+  await click('[data-mcp-add-own]')
+  await wrapper.get('[data-mcp-name]').setValue('new')
+  expect(section.value.check()).toBe(false)
+  await flushPromises()
+  at('[data-mcp-url]')
+  expect(wrapper.get('[data-mcp-name]').element.value).toBe('new')
+})
+
+it('names the changed one of two servers with one name, wherever it stands', async () => {
+  await open(stored)
+  await wrapper.get('[data-mcp-name]').setValue('issues')
+  await click('[data-mcp-found-open]', 1)
+  expect(section.value.check()).toBe(false)
+  await flushPromises()
+  expect(wrapper.get('[data-mcp-which]').text()).toBe('issues, 1 of 2')
+})

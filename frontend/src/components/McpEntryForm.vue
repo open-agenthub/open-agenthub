@@ -3,7 +3,7 @@
 // them, says what is still open and what would keep a session from starting.
 import { computed, nextTick, ref } from 'vue'
 import { configOf, secretName } from '../lib/mcp-draft.js'
-import { STRICT_AGENTS, asksForInput, leftOutBecause, otherFields, placeholders, referenceIn, toFillIn } from '../lib/mcp-entry.js'
+import { STRICT_AGENTS, asksForInput, hasVariable, leftOutBecause, otherFields, placeholders, referenceIn, toFillIn } from '../lib/mcp-entry.js'
 
 const props = defineProps({ draft: { type: Object, required: true }, stored: { type: String, default: '' } })
 const root = ref(null)
@@ -76,6 +76,7 @@ function undo() {
         <input :id="`mcp-url-${uid}`" v-model="form.url" class="mono" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://mcp.example.com/mcp"
           data-mcp-url :aria-invalid="!!error('url')" :aria-describedby="error('url') ? `mcp-url-error-${uid}` : null" />
         <p v-if="error('url')" :id="`mcp-url-error-${uid}`" class="wrong" data-mcp-error="url">{{ error('url') }}</p>
+        <p v-if="hasVariable(form.url)" class="help" data-mcp-url-variable>The address is passed on as written. Whether ${…} in it is replaced by a variable of the session depends on the agent.</p>
       </div>
       <template v-else>
         <div class="field">

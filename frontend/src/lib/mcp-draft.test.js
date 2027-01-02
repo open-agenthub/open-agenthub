@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { configOf, createDraft, secretName, showForm, showJson, textOf, untouched, validate } from './mcp-draft.js'
+import { configOf, createDraft, secretName, showForm, showJson, textOf, unchanged, untouched, validate } from './mcp-draft.js'
 
 const stored = '{ "url": "https://a.example/mcp",  "type": "http", "headers": {"X-Key": "1"}, "x-own": [1, {"a": null}] }'
 
@@ -69,5 +69,31 @@ describe('a draft of an MCP entry', () => {
   it('suggests a variable name for the secret', () => {
     expect(secretName('docs.example-1')).toBe('MCP_DOCS_EXAMPLE_1_TOKEN')
     expect(secretName('')).toBe('MCP_TOKEN')
+  })
+
+  it('accepts an address with a variable, and only that', () => {
+    const errors = url => { const draft = createDraft({ name: 'a' }); draft.form.url = url; validate(draft); return draft.errors.url }
+    for (const url of ['${DOCS_URL}', '${DOCS_URL}/mcp', 'https://${HOST}/mcp', 'https://a.example:${PORT}/mcp', 'https://a.example/${TEAM}']) expect(errors(url), url).toBeUndefined()
+    for (const url of ['ftp://${HOST}', 'docs/${TEAM}', 'https://', '${', '']) expect(errors(url), url).toBeDefined()
+  })
+
+  it('opens an entry the form would say in another way as JSON, and gives it back as it was', () => {
+    for (const text of ['{}', '{"x-own":1}', '{"url":"https://a.example","headers":{"":"v"}}', '{"command":"x","env":{" A ":"v"}}']) {
+      const draft = createDraft({ name: 'a', text })
+      expect([draft.view, textOf(draft), unchanged(draft)], text).toEqual(['json', text, true])
+    }
+  })
+
+  it('knows a stored entry that nobody changed', () => {
+    const draft = createDraft({ name: 'a', text: stored })
+    showJson(draft); showForm(draft)
+    expect(unchanged(draft)).toBe(true)
+    draft.form.headers.push({ name: '', value: 'typed' }); expect(unchanged(draft)).toBe(false)
+    draft.form.headers.pop(); expect(unchanged(draft)).toBe(true)
+    draft.name = 'b'; expect(unchanged(draft)).toBe(false)
+    const broken = createDraft({ name: 'a', text: 'not json' })
+    broken.json = 'not json either'
+    expect([unchanged(broken), textOf(broken)]).toEqual([false, 'not json either'])
+    expect(unchanged(createDraft({ name: 'a', config: { command: 'x' } }))).toBe(false)
   })
 })

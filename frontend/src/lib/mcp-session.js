@@ -1,5 +1,5 @@
 // A session's own MCP configuration (.mcp.json) as drafts for the form, and back (#1001).
-import { configOf, createDraft, untouched } from './mcp-draft.js'
+import { configOf, createDraft, unchanged, untouched } from './mcp-draft.js'
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
@@ -26,7 +26,7 @@ export function writeDocument(drafts, original) {
   const before = parse(original || '{}')
   const base = isObject(before) ? before : {}
   // A server whose JSON is being typed has no configuration yet; the form does not let it be saved.
-  const servers = Object.fromEntries(drafts.filter(one => !untouched(one)).map(one => [one.name.trim(), configOf(one) ?? {}]))
+  const servers = Object.fromEntries(drafts.filter(one => !untouched(one)).map(one => [unchanged(one) ? one.name : one.name.trim(), configOf(one) ?? {}]))
   const document = { ...base, mcpServers: servers }
   if (!Object.keys(servers).length && !Object.keys(document).some(key => key !== 'mcpServers')) return ''
   return same(base, document) ? original : JSON.stringify(document, null, 2)

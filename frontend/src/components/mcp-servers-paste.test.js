@@ -174,3 +174,14 @@ it('hides the values again when another server takes the place of the one shown'
   expect(wrapper.get('[data-mcp-value]').element.value).toBe('secret-of-b')
   expect(type()).toBe('password')
 })
+
+it('changes the description of a saved server the form would not accept as new', async () => {
+  const configJson = '{"x-own":1}'
+  api.mcpServers.mockResolvedValue([{ id: 'm', name: 'a', kind: 'raw', mine: true, configJson }])
+  wrapper = mount(McpServersPane, { attachTo: document.body })
+  await flushPromises()
+  await wrapper.get('[data-mcp-edit]').trigger('click')
+  await wrapper.get('[data-mcp-desc]').setValue('Old one')
+  await submit()
+  expect(api.updateMcpServer).toHaveBeenCalledWith('m', expect.objectContaining({ description: 'Old one', configJson }))
+})

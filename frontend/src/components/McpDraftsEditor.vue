@@ -5,7 +5,7 @@ import McpEntryForm from './McpEntryForm.vue'
 import { computed, nextTick, ref, useId } from 'vue'
 import { hasLiteralMcpValues, LITERAL_WARNING } from '../lib/mcp-literals.js'
 import { mcpNameProblem, sameNameInSession } from '../lib/mcp-names.js'
-import { configOf, createDraft, showForm, showJson, untouched, validate } from '../lib/mcp-draft.js'
+import { configOf, createDraft, showForm, showJson, unchanged, untouched, validate } from '../lib/mcp-draft.js'
 import { MAX_SNIPPET, readSnippet, toFillIn } from '../lib/mcp-entry.js'
 
 const props = defineProps({
@@ -93,16 +93,17 @@ async function toFirstError() {
   await nextTick()
   root.value?.querySelector('[aria-invalid="true"]')?.focus()
 }
-// A session keeps its servers under their names, so the second one would replace the first. It is the one to rename.
+// A session keeps its servers under their names, so the second one would replace the first. The one to rename
+// is never a stored one that nobody touched.
 function sameName(one) {
-  const before = drafts.value.slice(0, drafts.value.indexOf(one))
-  if (!before.some(other => !untouched(other) && other.name.trim() === one.name.trim())) return false
+  const own = drafts.value.indexOf(one)
+  if (!drafts.value.some((other, index) => other !== one && (index < own || unchanged(other)) && !untouched(other) && other.name.trim() === one.name.trim())) return false
   one.errors = { ...one.errors, name: 'Another server of this session has this name.' }
   return true
 }
 /** Whether these servers can be used as they are. If not, the first mistake is shown and has the focus. */
 function check(list) {
-  const wrong = list.find(one => !validate(one) || props.removable && sameName(one))
+  const wrong = list.find(one => unchanged(one) ? (one.errors = {}, false) : !validate(one) || props.removable && sameName(one))
   if (!wrong) return true
   at.value = drafts.value.indexOf(wrong)
   toFirstError()

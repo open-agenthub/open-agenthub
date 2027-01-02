@@ -107,6 +107,7 @@ export function formObstacle(config) {
   if ('args' in config && !strings(config.args)) return 'An argument is not text.'
   if ((config.args || []).some(arg => /[\r\n]/.test(arg))) return 'An argument has more than one line.'
   for (const key of ['headers', 'env']) if (key in config && !stringValues(config[key])) return `A value in "${key}" is not text.`
+  for (const key of ['headers', 'env']) if (Object.keys(config[key] || {}).some(name => !name || name !== name.trim())) return `A name in "${key}" is empty or has spaces around it.`
   return ''
 }
 
@@ -199,6 +200,8 @@ export function placeholders(config) {
 // ------------------------------------------------------------------ what an agent makes of it
 
 const KNOWN = new Set(['type', 'command', 'args', 'env', 'url', 'headers', 'envHeaders', 'bearerTokenEnvVar', 'enabled', 'enabledTools', 'disabledTools', 'disabled', 'autoApprove', 'alwaysAllow'])
+/** An address some agents complete from a variable of the session. */
+export const hasVariable = text => /\$\{[^}]+\}/.test(text || '')
 export const STRICT_AGENTS = 'Codex, Cursor and OpenClaw'
 const asksFor = value => typeof value === 'string' ? value.includes('${input:') : value !== null && typeof value === 'object' && Object.entries(value).flat().some(asksFor)
 
@@ -230,7 +233,7 @@ export function leftOutBecause(config) {
     else if (value === '') add('empty', `"${key}" is empty.`)
   }
   if (typeof config.url === 'string') {
-    try { const url = new URL(config.url); if (url.username || url.password) add('url', 'The address contains a user name or password.') } catch { /* The form asks for an address itself. */ }
+    try { const url = new URL(config.url); if (url.username || url.password) add('url', 'The address contains a user name or password.') } catch { if (hasVariable(config.url)) add('url', 'They cannot read an address with ${…} in this place.') }
   }
   return problems
 }
