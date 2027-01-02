@@ -56,6 +56,7 @@ public sealed class InternalController : AgentResponseController
     private readonly DecisionRequestService? _decisions;
     private readonly RunReports? _runs;
     private readonly RunBlocks? _blocks;
+    private readonly AccountNotices? _accountNotices;
 
     public InternalController(ISessionStore store, IEnumerable<INotifier> notifiers, ISessionService svc,
         PermissionStore permissions, IEnumerable<IPermissionNotifier> permNotifiers,
@@ -69,8 +70,9 @@ public sealed class InternalController : AgentResponseController
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
         DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
-        ChatDeliveries? deliveries = null, RunBlocks? blocks = null)
+        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null)
     {
+        _accountNotices = accountNotices;
         _deliveries = deliveries;
         _runs = runs;
         _blocks = blocks;
@@ -457,7 +459,7 @@ public sealed class InternalController : AgentResponseController
     public async Task<IActionResult> ReportRepositorySettings(string id, [FromBody] RepositorySettingsReport body, CancellationToken ct)
     {
         if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
-        if (new[] { body.LeftOut, body.Present, body.Own }.Any(files => files is not { Length: <= 50 } || files.Any(file =>
+        if (new[] { body.LeftOut, body.Present, body.Own, body.NotAllowed ?? [], body.SetAside ?? [] }.Any(files => files is not { Length: <= 50 } || files.Any(file =>
             string.IsNullOrEmpty(file) || file.EnumerateRunes().Count() > 200 || file.Any(Unprintable)))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)
         {
@@ -666,8 +668,10 @@ public sealed class InternalController : AgentResponseController
     {
         if (await AuthAsync(id, ct) is not { } rec) return Unauthorized();
         if (body.Fingerprint is not { Length: 64 }) return BadRequest();
-        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label)
-            await NotifyAllAsync(rec, "account-refused", $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct);
+        if (await _svc.MarkSetupTokenRefusedAsync(rec, body.Fingerprint, ct) is { } label && _accountNotices is not null)
+            await _accountNotices.TellRefusedAsync(KubernetesSessionService.ProviderSecretName(rec.Owner, AgentKind.Claude),
+                (rec.CredentialId ?? rec.ResolvedCredentialId)!,
+                $"Claude no longer accepts the setup token \"{label}\". Replace it in the settings, or switch the session to another account.", ct, rec);
         return NoContent();
     }
 
@@ -1013,6 +1017,16 @@ public sealed class InternalController : AgentResponseController
         if (rec is null) return Unauthorized();
         if (req.ScheduledBrowser || req.RoutineUploadSites is not null) return BadRequest(CreateSessionRequest.BrowserIsForTheOwner);
 
+        // As in a message to another agent, and before anything is created. The child gets secrets by selection, not by text.
+        // mcpConfigJson and the repositories' addresses stay: their credentials are meant for the child, which masks them itself.
+        string?[] written = [req.Title, req.Prompt, req.Description, req.SystemPrompt];
+        IReadOnlyList<string> named;
+        try { named = await NamedAsync(id, written.Select(t => t ?? "").ToList(), ct); }
+        catch (Exception) when (!ct.IsCancellationRequested) { return TryAgain("No session was created. Ask again in about half a minute."); }
+        var replaced = AgentMessaging.ReplacedNote(string.Join("\n", written.Select(t => t ?? "")), string.Join("\n", named), AgentMessaging.ChildLacks);
+        string? Named(int at) => written[at] is null ? null : named[at];
+        req = req with { Title = named[0], Prompt = Named(1), Description = Named(2), SystemPrompt = Named(3) };
+
         // A child joins its parent's project and MCP servers unless the request names its own. The
         // agent does not know its project id, so without this every spawned session landed outside
         // the fleet: absent from agents_list, unreachable for agent_send, and without the MCP tools
@@ -1063,7 +1077,8 @@ public sealed class InternalController : AgentResponseController
         try
         {
             forced = await _svc.LimitChildMcpAsync(rec, forced, ct);
-            return Ok(await _svc.CreateSessionAsync(rec.Owner, forced, ct));
+            var child = await _svc.CreateSessionAsync(rec.Owner, forced, ct);
+            return Ok(replaced is null ? child : new SpawnedSessionInfo(child) { Note = replaced });
         }
         catch (CredentialScopeException e) { return StatusCode(StatusCodes.Status403Forbidden, e.Code); }
         catch (ArgumentException e)
@@ -1437,7 +1452,9 @@ public sealed class InternalController : AgentResponseController
         var rec = await AuthAsync(id, ct);
         if (rec is null) return Unauthorized();
 
-        var scope = await OwnedFleetAsync(rec, ct);
+        IReadOnlyList<SessionInfo> scope;
+        try { scope = await OwnedFleetAsync(rec, ct); }
+        catch (Exception e) when (ClusterSilent(e, ct)) { return TryAgain("The list is not available right now. Ask again in about half a minute."); }
         var result = scope.Select(s => new ProjectAgentInfo(s.Id, s.Title, s.Description, s.Phase, s.Mode,
             s.Agent, s.QuestionPending, s.CreatedAt, Self: s.Id == rec.Id, Owner: rec.Owner, StartProblem: s.StartProblem)).ToList();
         if (_sharing is not null && _access is not null)
@@ -1467,6 +1484,20 @@ public sealed class InternalController : AgentResponseController
         var parentOf = ParentLookup(self, all);
         return all.Where(s => s.Id == self.Id || IsFleetPeer(self, s.Id, s.ProjectId, parentOf)).ToList();
     }
+
+    // As a plain 500 an agent does not learn that the same request helps later, and gives up or writes something else.
+    private const string NotSent = "The message was not sent. Send it again in about half a minute.";
+
+    /// <summary>The texts of an agent with the names of its session's secrets. The limit ends the lookup too, not only the wait for it.</summary>
+    private async Task<IReadOnlyList<string>> NamedAsync(string id, IReadOnlyList<string> texts, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(AgentMessaging.SecretsLimit);
+        return await _svc.MaskSessionTextsAsync(id, texts, limit.Token).WaitAsync(limit.Token);
+    }
+
+    private ObjectResult TryAgain(string message) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new { error = TextUnavailableException.Code, message });
 
     // Peers are the sessions of the same project plus the session's own line: its ancestors and
     // descendants. The line is what session_create builds, and a child started outside any
@@ -1576,13 +1607,27 @@ public sealed class InternalController : AgentResponseController
         IReadOnlyList<SessionInfo> all = [];
         if (!crossOwner)
         {
-            all = await OwnedFleetAsync(rec, ct);
+            try { all = await OwnedFleetAsync(rec, ct); }
+            catch (Exception e) when (ClusterSilent(e, ct)) { return TryAgain(NotSent); }
             if (!all.Any(s => s.Id == target.Id)) return NotFound();
         }
 
         var (priority, interrupt) = AgentMessaging.ResolveFlags(body.Priority, body.Interrupt);
         if (AgentMessaging.RequiresChatInbox(target.UiMode, priority))
             return Conflict(new { code = ChatInboxUnsupportedException.Code, message = ChatInboxUnsupportedException.Detail });
+        // Before it is stored, so that every way the message takes from here has the same text. Without an answer
+        // nothing is stored: the agent sends it again, and a message that is kept as it was could not be taken back.
+        string? replaced;
+        try
+        {
+            var named = (await NamedAsync(id, [text], ct))[0];
+            replaced = AgentMessaging.ReplacedNote(text, named);
+            text = named;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return TryAgain(NotSent);
+        }
         var message = new SessionMessageRecord
         {
             Id = Guid.NewGuid().ToString("n")[..12],
@@ -1603,7 +1648,7 @@ public sealed class InternalController : AgentResponseController
         await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced));
     }
 
     /// <summary>
@@ -1654,7 +1699,7 @@ public sealed class InternalController : AgentResponseController
             var receiver = target.Owner == from.Owner ? sender : await _svc.OwnerMaskAsync(target.Owner, ct);
             string Prepared(string? value) => receiver(sender(value ?? ""));
             return $"Agent \"{Prepared(message.FromTitle ?? from.Title)}\" sent a message to \"{Prepared(target.Title)}\": " +
-                Truncate(Prepared(await _svc.MaskSessionSecretsAsync(from.Id, text, ct)), 300);
+                Truncate(Prepared(text), 300);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {

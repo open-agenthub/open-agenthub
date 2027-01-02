@@ -25,7 +25,8 @@ public sealed class SlackController : ControllerBase
     private string Owner =>
         User.FindFirstValue("preferred_username") ?? User.FindFirstValue(ClaimTypes.NameIdentifier) ?? "dev";
 
-    public sealed record SlackMe(bool Configured, bool Enabled, string? ChannelOverride, string? Email, bool Connected);
+    public sealed record SlackMe(bool Configured, bool Enabled, string? ChannelOverride, string? Email, bool Connected,
+        string? EmailProblem = null);
     public sealed record SlackPrefs(bool Enabled, string? ChannelOverride);
 
     [HttpGet("me")]
@@ -35,7 +36,8 @@ public sealed class SlackController : ControllerBase
             return new SlackMe(false, false, null, null, false);
         var user = await _dir.GetAsync(Owner, ct);
         var target = await _resolver.ResolveAsync(Owner, ct);
-        return new SlackMe(true, user?.SlackEnabled ?? true, user?.SlackChannelOverride, user?.Email, target is not null);
+        return new SlackMe(true, user?.SlackEnabled ?? true, user?.SlackChannelOverride, user?.Email, target is not null,
+            user is null ? null : await _dir.GetEmailProblemAsync(user, ct));
     }
 
     [HttpPut("me")]

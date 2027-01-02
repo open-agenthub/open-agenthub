@@ -112,7 +112,8 @@ Before raising `CURSOR_AGENT_VERSION`, take the three lines from `agent-runtime/
 1. `tests/CursorUpdateProof`: it does not update itself.
 2. `tests/CursorToolsProof`: our built-in MCP servers are found and ready.
 3. `tests/CursorProjectMcpProof`: a project's MCP file is read as `cursor/project-mcp.js` expects.
-4. With an account, if somebody has one at hand: sign in, one answer, resume, and the list of models. Say in the pull request if that was not done.
+4. `tests/CursorPermissionsProof`: only the session's own list allows something ([cursor-permissions.md](cursor-permissions.md)).
+5. With an account, if somebody has one at hand: sign in, one answer, resume, and the list of models. Say in the pull request if that was not done.
 
 **OpenClaw, OpenCode and Cursor are held back:** the nightly job looks for newer versions of them but does not apply them. It keeps one open issue,
 "Newer agent CLI versions to check by hand", with what is newer, and closes it when everything is in use. *Rejected: only a line in the pull request

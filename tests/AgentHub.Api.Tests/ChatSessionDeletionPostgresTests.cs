@@ -325,6 +325,28 @@ public class ChatSessionDeletionPostgresTests
         Assert.Equal("s3", (await db.Bindings.GetActiveAsync("telegram", "chat-1"))?.SessionId);
     }
 
+    // #1120: in the conversation there is, never a new one, and nothing about a switch that worked.
+    [PostgreSqlFact]
+    public async Task Signal_TellsAboutAnAccount_OnlyInAnExistingConversation()
+    {
+        await using var db = await PostgresPurgeDatabase.CreateAsync();
+        var signal = await SignalRig.CreateAsync(db);
+        var session = new SessionRecord { Id = "aaaa1111", Owner = "alice", Title = "Nightly", CallbackToken = "cb-a" };
+        await db.Sessions.UpsertAsync(session);
+
+        Assert.False(await signal.Notifier.HasConversationAsync(session, default));
+        await signal.Notifier.NotifyAsync(session, "account-exhausted", "at its limit");
+        Assert.Empty(signal.Sent);
+
+        await db.Bindings.UpsertAsync(new("signal", "aaaa1111", "alice", SignalRig.Number, null, null, false));
+        Assert.True(await signal.Notifier.HasConversationAsync(session, default));
+        await signal.Notifier.NotifyAsync(session, "account-switched", "moved");
+        await signal.Notifier.NotifyAsync(session, "account-exhausted", "at its limit");
+        Assert.Equal("🤖 Nightly (#aaaa)\n⚠️ at its limit", Assert.Single(signal.Sent));
+        // Quoting it reaches the session, as with its other messages.
+        Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM chat_messages WHERE session_id = 'aaaa1111'"));
+    }
+
     internal sealed class SignalRig
     {
         public const string Number = "+15550100";

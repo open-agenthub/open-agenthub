@@ -227,8 +227,8 @@ result. The agent can now say so with `browser_blocked` and one of three words: 
   and answers it with `{"status":"Failed"}`; the pod then exits with 1, so that the Job fails too. All
   runtimes report their end in one place, so none needs a change of its own. A block that arrives while the
   end is being handled makes the pod repeat its report. So does an answer that breaks off; if no whole one follows
-  within the minute, the pod exits with 1, because the hub answers 200 only for a failed run. The Job starts no second
-  pod (`backoffLimit: 0`), so the task is not repeated.
+  within the minute, the pod exits with 1, because the hub answers 200 only for a failed run. The Job does not
+  retry this failed exit (`backoffLimit: 0`, `restartPolicy: Never`).
 
 A run with a complete result that calls the tool late counts as failed too. The tool's text therefore says that it is
 for a task that cannot be done, not for one source of several.
