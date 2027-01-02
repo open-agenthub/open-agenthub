@@ -65,6 +65,9 @@ check 'versions of the copy' "$(versions "$copy")" '10 27'
 check 'owner and rights of the copy are those of the account' "$(sudo stat -c '%u %a' "$copy/100001")" "$(sudo stat -c '%u %a' "$volume/data/100001")"
 check 'opens the account' "$(says "$loaded")" yes; check '/run belongs to' "$(k exec $name -c signal-cli -- stat -c %u /run)" 1000
 check 'rights in effect' "$(k exec $name -c signal-cli -- awk '/^CapEff/{print $2}' /proc/1/status)" 0000000000000000
+check 'rights it could get' "$(k exec $name -c signal-cli -- awk '/^CapBnd/{print $2}' /proc/1/status)" 0000000000000000
+check 'the root filesystem is read-only' "$(k exec $name -c signal-cli -- sh -c 'touch /x 2>/dev/null && echo no || echo yes')" yes
+check 'no service account token' "$(k exec $name -c signal-cli -- sh -c '[ -e /var/run/secrets/kubernetes.io ] && echo no || echo yes')" yes
 check 'versions after the update' "$(versions "$volume/data")" '11 32'
 
 before=$(sudo stat -c %Y.%i "$copy"); k rollout restart $name >/dev/null; check 'second start: service answers' "$(ready)" yes
@@ -74,4 +77,9 @@ down; k apply -f "$work/old.yaml" >/dev/null; k scale $name --replicas=1 >/dev/n
 check 'rollback without the copy: refused' "$(says "$refused")" yes
 down; sudo mv "$volume/data" "$volume/data-after"; sudo mv "$copy" "$volume/data"; k scale $name --replicas=1 >/dev/null
 check 'rollback with the copy: service answers' "$(ready)" yes; check 'opens the account' "$(says "$loaded")" yes
+
+# ---- an image that starts as root, set by hand with the new chart
+down; yq "(select(.kind==\"Deployment\") | .spec.template.spec[\"containers\",\"initContainers\"][0].image) = \"$old\"" "$work/new.yaml" | k apply -f - >/dev/null; k scale $name --replicas=1 >/dev/null
+check 'old image, new chart: stopped with the reason' "$(for _ in $(seq 30); do k logs $name -c keep-account 2>/dev/null | grep -F 'Set chat.signal.image to 0.102 or later' >/dev/null && { echo yes; break; }; sleep 2; done)" yes
+check 'versions are as before' "$(versions "$volume/data")" '10 27'
 finish

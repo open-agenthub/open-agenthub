@@ -8,11 +8,17 @@ opt="${2:-/opt}"
 data="$root/data"
 copy="$root/data-before-0.14.8"
 part="$copy.part"
+entrypoint="${3:-/entrypoint.sh}"
 
 fail() {
   echo "The Signal account could not be copied before the update ($1). The service does not start, and the account is unchanged." >&2
   exit 1
 }
+
+# An image up to 0.100 starts with this file, as root. It would end in the middle of it with a message that does not name
+# the reason. First of all, so that nothing is changed for an image that does not run.
+[ ! -e "$entrypoint" ] || {
+  echo 'This Signal image starts as root, which the chart no longer allows. Set chat.signal.image to 0.102 or later. The account is unchanged.' >&2; exit 1; }
 
 # An image up to 0.100 writes this file as root at every start. A newer one runs as its own user, cannot overwrite it and
 # never gets ready. It holds only the port between the two programs of the image, and both write it anew.

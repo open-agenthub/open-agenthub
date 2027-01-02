@@ -253,8 +253,8 @@ The way back:
 2. On the volume, first check that `data-before-0.14.8` holds `accounts.json` and an account file. Then rename `data` to a
    name that is still free, such as `data-after-1`, and `data-before-0.14.8` to `data`. With a name that exists, `mv`
    would put the folder inside it.
-3. Roll back the chart, or set `chat.signal.image` to the image before. The second only works until the release after this
-   one.
+3. Roll back the chart to the release that had the image before. Setting only `chat.signal.image` to an image up to 0.100
+   does not work any more, see [below](#the-rights-of-the-signal-service-1201).
 
 The copy is a way back only for accounts that were in the older format when it was made. An account that an image of one's
 own had raised before is in it as it was, raised.
@@ -268,6 +268,23 @@ over itself, but the chart does not let it gain rights. `keep-account` therefore
 It also removes `jsonrpc2.yml` if an image up to 0.100 left it behind: that image wrote it as root, and the newer one
 could not replace it and never got ready. Found only with a volume that the old image had used
 (`tests/SignalImageProof`); a new installation starts without it.
+
+### The rights of the Signal service (#1201)
+
+The service runs as user 1000, without capabilities, with a read-only root filesystem and without a service account
+token, which it does not use. It writes only to its volume, `/run` and `/tmp`. signal-cli unpacks a library into `/tmp`
+and loads it from there, so both folders are in an `emptyDir` that `keep-account` prepares.
+
+An image up to 0.100 starts as root and needs eight capabilities for that. The chart gave them until the release that
+brought image 0.102, for installations with an image of their own. Such an image no longer starts: `keep-account` sees its
+start program (`/entrypoint.sh`), stops before it changes anything and names the version to set.
+
+- *Rejected: a setting that gives the rights back.* It would keep images with an old Java in use.
+- *Rejected: refusing by the version in `helm`.* In a mirror the tag can have another name or be missing.
+- *Rejected: only the release note.* Most people would read it after Signal is silent.
+
+`JAVA_OPTS` stays. Image 0.101 starts without root and so still works, but its Java is from before the fix for
+CVE-2026-114938.
 
 ### Messages while no backend listens
 

@@ -16,6 +16,9 @@ K3S_VERSION=<version> tests/SignalImageProof/k3s.sh helm/open-agenthub <folder o
 tests/SignalImageProof/steps.sh <image>
 ```
 
+The old image must be one up to 0.100, which starts as root. Both scripts also show that the chart stops it with a message
+and leaves the account unchanged (#1201).
+
 `copy.sh` tests only the script that copies the account, with files in every state. It needs no image and runs in CI.
 
 There is no workflow for the others. Run them again when the image moves: add a workflow with a push trigger for the branch, with
