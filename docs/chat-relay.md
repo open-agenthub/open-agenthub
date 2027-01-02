@@ -577,3 +577,29 @@ We rejected a single check in the hub because another dialog can appear during
 delivery. Matching labels by substring or picking the first match also fails for
 overlapping or repeated labels. The raw terminal remains available to the person
 operating the session.
+
+## Signal delivery notices (#1193)
+
+A timestamp identifies a send. From 0.101 the service can also report recipient errors alongside it.
+With the chart’s 0.102 service all five failure kinds supplied by the local proof returned HTTP 201
+and a timestamp. Check errors first. Older timestamp-only replies stay usable, with no way to detect
+an unreported failure. Follow a question for plain replies only after its first part has a receipt.
+
+Each notification goes to one person. Retry once only for an explicit network failure naming that
+private number, after checking the target again. A timeout may follow acceptance, so repeating it
+could deliver twice. Rate limits need time, and an identity or registration problem may need a person.
+A failed message does not disable a connection. Sending the warning through the same chat could loop.
+
+The session shows the latest Signal outcome to its recipient only, including a Collaborator receiving
+copies. A question warning belongs to the exact pending question. Remember its ID when clearing the
+pending flag so another request cannot bring back the warning. Clearing the chat question itself
+would take away the ability to answer it from chat when someone opens the session. A fallback after a missing part is
+not another delivery. Use the send start time to order outcomes, assuming clocks on the hub replicas
+are in sync. Reading the database clock before each send would add a round trip to every part.
+
+A later successful notification replaces
+the warning and the page stops showing it after one hour in any case. A decision warning ends with
+that decision. If the optional lookup takes over 400 ms, return the session list without hints.
+Keep one row per recipient and
+session so that a different hub can serve the page. Store neither the address nor message content.
+Deleting the account or session removes the row. Other channels and other recipients keep their receipts.

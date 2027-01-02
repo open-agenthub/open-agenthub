@@ -61,6 +61,21 @@ describe('fleet messages panel in the session view', () => {
   })
   afterEach(() => vi.useRealTimers())
 
+  it('keeps Signal delivery personal and distinguishes an unknown outcome', async () => {
+    const current = session({ signalNotice: 'failed-question', accessRole: 'Collaborator', canWrite: true })
+    const wrapper = mountTerminal({ session: current })
+    const notice = wrapper.get('[data-signal-notice]')
+    expect(notice.text()).toContain('Signal couldn’t deliver this question to you')
+    await wrapper.setProps({ session: { ...current, signalNotice: 'unknown' } })
+    expect(notice.text()).toContain('unconfirmed')
+    await wrapper.setProps({ session: { ...current, accessRole: 'Viewer', canWrite: false } })
+    expect(notice.text()).toBe('')
+    await wrapper.setProps({ session: current, sharedToken: 'link' })
+    expect(notice.text()).toBe('')
+    await wrapper.setProps({ session: session(), sharedToken: null })
+    expect(notice.text()).toBe('')
+  })
+
   it('shows undelivered messages with sender and body', async () => {
     mocks.api.listSessionMessages.mockResolvedValue([message()])
     const wrapper = mountTerminal()

@@ -860,6 +860,9 @@ public sealed record SpawnedSessionInfo : SessionInfo
 public record SessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignalNotice { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StartProblem? StartProblem
     {
         get => Interruption is { State: "gaveUp" } stopped && Phase == Services.SessionStatus.Paused
