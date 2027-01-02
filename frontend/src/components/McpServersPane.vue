@@ -7,7 +7,7 @@ import { api } from '../api.js'
 import { hasLiteralMcpValues } from '../lib/mcp-literals.js'
 import { mcpNameProblem, sameNameInSession } from '../lib/mcp-names.js'
 import { configOf, createDraft, showForm, showJson, textOf, untouched, validate } from '../lib/mcp-draft.js'
-import { MAX_SNIPPET, placeholders, readSnippet } from '../lib/mcp-entry.js'
+import { MAX_SNIPPET, placeholders, readSnippet, referenceIn } from '../lib/mcp-entry.js'
 import LibraryShareControls from './LibraryShareControls.vue'
 
 // Personal MCP library (mode=personal) or admin org catalog (mode=org).
@@ -109,7 +109,8 @@ function summary(one) {
   const config = configOf(one)
   return config?.command || config?.url || ''
 }
-const openItems = one => placeholders(configOf(one)).length
+// A reference in a header is filled from a secret, which the form explains; only the rest is the person's to type.
+const openItems = one => placeholders(configOf(one)).filter(item => !(configOf(one)?.url && referenceIn(item.text))).length
 
 function parseApiConfig(configJson) {
   try {
@@ -300,7 +301,7 @@ const note = computed(() => isOrg.value
         </template>
         <McpEntryForm v-else :key="at" :draft="draft" :stored="stored" />
 
-        <p v-if="!isApi && hasLiteralMcpValues(draft.view === 'json' ? draft.json : JSON.stringify(configOf(draft)))" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
+        <p v-if="!isApi && draft.view === 'json' && hasLiteralMcpValues(draft.json)" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
         <p v-if="formError" class="err" role="alert" data-mcp-form-error>{{ formError }}</p>
         <div class="row">
           <button type="button" @click="formOpen = false">Cancel</button>
