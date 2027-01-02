@@ -30,7 +30,7 @@ const { createSecretMask } = require('./secret-mask');
 const reminderTurn = require('./reminder-turn');
 const { normalizeApproval, maskApproval } = require('./agent-approvals');
 const { isPassingStatus } = require('./hub-wait');
-const { createRequestWatch } = require('./request-watch');
+const { createRequestWatch, startOf } = require('./request-watch');
 const { normalizeQuestions, wholeQuestions, maskQuestions } = require('./agent-questions');
 const { createSignInPrivacy } = require('./sign-in-privacy');
 const gitIdentity = require('./git-identity');
@@ -1404,7 +1404,9 @@ function createCommonServer(options = {}) {
     (function wait() {
       let alive = true;
       try { processLike.kill(pid, 0); } catch { alive = false; }
-      if (!alive || now() >= deadline) return done();
+      // A watcher inherited across exec can remain a zombie until the server exits.
+      // Signal zero still succeeds even though the last upload is over.
+      if (!alive || startOf(pid, fs) === null || now() >= deadline) return done();
       setTimeoutImpl(wait, WATCHER_POLL_MS);
     })();
   }

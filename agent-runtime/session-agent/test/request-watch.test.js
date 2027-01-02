@@ -69,12 +69,15 @@ test('a hub that is away is asked again, for as long as the hub keeps a request 
 test('the start of a real process, its end, and one of another user', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'request-watch-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  // A name that looks like the fields behind it.
+  // A name that looks like the fields behind it. A script, because a copy of /bin/sleep does not run everywhere: where all
+  // tools are one program, it goes by its name, does not know this one and ends at once (Ubuntu 26.04, #1169).
   const program = path.join(dir, 'a) Z 1 (b');
-  fs.copyFileSync('/bin/sleep', program);
-  fs.chmodSync(program, 0o755);
-  const child = spawn(program, ['30']);
-  await new Promise(done => child.once('spawn', done));
+  fs.writeFileSync(program, '#!/bin/sh\necho runs\nread -r end\n', { mode: 0o755 });
+  const child = spawn(program);
+  // Also when a check fails: it waits for good, and the test run would wait with it.
+  t.after(() => child.kill('SIGKILL'));
+  await new Promise((done, fail) => { child.stdout.once('data', done); child.once('exit', () => fail(new Error('the program ended'))); });
+  assert.match(fs.readFileSync(`/proc/${child.pid}/stat`, 'utf8'), /^\d+ \(a\) Z 1 \(b\) /);
   const start = startOf(child.pid);
   assert.match(start, /^\d+$/);
   assert.equal(startOf(child.pid), start);

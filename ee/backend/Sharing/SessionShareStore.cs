@@ -82,6 +82,8 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
             ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS question_id uuid
                 REFERENCES shared_questions(id) ON DELETE CASCADE;
             CREATE INDEX IF NOT EXISTS shared_question_copies ON shared_chat_receipts(question_id);
+            -- The default is for a hub of the version before, which writes only Telegram copies.
+            ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT 'telegram';
 
             CREATE TABLE IF NOT EXISTS session_share_links (
                 id            TEXT PRIMARY KEY,

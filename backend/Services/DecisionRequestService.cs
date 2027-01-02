@@ -377,7 +377,7 @@ public sealed class DecisionRequestService(
         await ClearQuestionIfAnsweredAsync(closed.SessionId, closed.Owner, ct);
         await PublishAsync(closed.SessionId, ct);
         var shown = await ShownAsync(closed, ct);
-        foreach (var observer in observers.OrderBy(o => o is SharedTelegramRelay))
+        foreach (var observer in observers.OrderBy(o => o is SharedChatRelay))
         {
             try { await observer.ResolvedAsync(shown, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -403,7 +403,7 @@ public sealed class DecisionRequestService(
 
     private async Task NotifyOpenedAsync(SessionRecord session, DecisionRequest request, CancellationToken ct)
     {
-        foreach (var observer in observers.Where(o => o is not SharedTelegramRelay))
+        foreach (var observer in observers.Where(o => o is not SharedChatRelay))
         {
             try { await observer.OpenedAsync(session, request, ct); }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -418,7 +418,7 @@ public sealed class DecisionRequestService(
             : $" Options: {string.Join(" | ", request.Options)}{(request.AllowText ? ", or your own words" : "")}.";
         await Task.WhenAll(notifiers.Select(n => n.NotifyAsync(session, EventType,
             $"The agent asks for a decision: {request.Question}{options} Answer in {link}", ct)));
-        foreach (var relay in observers.OfType<SharedTelegramRelay>())
+        foreach (var relay in observers.OfType<SharedChatRelay>())
             await relay.OpenedAsync(session, request, ct);
     }
 

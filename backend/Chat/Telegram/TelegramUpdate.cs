@@ -100,7 +100,7 @@ public sealed record TelegramUpdate(
         {
             // Even after receipt cleanup a late reply must not fall through to a pinned session.
             SharedReply = replyTo is not null && reply.TryGetProperty("text", out var original) &&
-                original.GetString()?.StartsWith(Ee.Sharing.SharedTelegramRelay.Prefix, StringComparison.Ordinal) == true
+                original.GetString()?.StartsWith(Ee.Sharing.SharedChatRelay.Prefix, StringComparison.Ordinal) == true
         };
     }
 

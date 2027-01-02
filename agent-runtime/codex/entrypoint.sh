@@ -87,6 +87,7 @@ process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.
     AGENTHUB_CODEX_AUTH_EXPECT_CREATE="$AUTH_EXPECT_CREATE" \
       AGENTHUB_CODEX_AUTH_BASELINE_SHA256="$AUTH_BASELINE_SHA256" \
       node "$RUNTIME/codex/auth-watcher.js" &
+    echo "$!" > /tmp/agenthub-auth-watcher.pid
   fi
   if [ ! -f "$CODEX_HOME/auth.json" ] && [ "${AGENTHUB_MODE:-interactive}" = "interactive" ]; then
     export AGENTHUB_CODEX_DEVICE_AUTH=1
