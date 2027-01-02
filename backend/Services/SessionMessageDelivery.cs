@@ -32,6 +32,16 @@ public static class AgentMessageDispatch
         => delivery is null || target is null
             ? Task.FromResult(MessageDelivery.Inbox)
             : delivery.TryInjectAsync(target, message, fromTitle, ct);
+
+    public const string NothingStopped = "Nothing was stopped. This run cannot take a message while it works. "
+        + "It sees the message only if it checks its messages.";
+
+    /// <summary>The answer to a person. "inbox" alone reads as if the work had been interrupted and the message were
+    /// next. Decided by the pod's answer and not by the agent: an unattended Claude run takes such a message through
+    /// its mod, and refuses like the others when the mod is not alive.</summary>
+    public static AgentMessageSendResult AnswerToPerson(SessionMessageRecord message, MessageDelivery delivery) =>
+        new(message.Id, message.ToSessionId, delivery.Via, delivery.Reason,
+            delivery.Reason == "non_interactive" && (message.Priority || message.Interrupt) ? NothingStopped : null);
 }
 
 public sealed class SessionMessageDelivery : ISessionMessageDelivery

@@ -17,9 +17,9 @@ vi.mock('../../lib/mermaid.js', () => ({ renderMermaidBlocks: vi.fn() }))
 const session = { id: 's1', agent: 'Claude', title: 'Build', phase: 'Running', mode: 'Interactive', accessRole: 'Owner' }
 const page = entries => ({ source: 'native', entries, text: '', offset: 0, nextOffset: entries.length, length: entries.length })
 const wrappers = []
-function view() {
+function view(extra = {}) {
   const wrapper = mount(TerminalView, {
-    props: { session, initialUi: 'workspace' },
+    props: { session: { ...session, ...extra }, initialUi: 'workspace' },
     global: { stubs: {
       SessionWorkspace: SessionWorkspaceStub, ShareSessionDialog: true,
       TerminalPane: defineComponent({
@@ -150,6 +150,22 @@ describe('pending queue below the conversation', () => {
     expect(received.text()).toContain('Look at MR 42')
     expect(received.get('[data-message-time]').attributes('datetime')).toBe('2026-10-18T10:00:06.000Z')
   }, 10000)
+
+  // #1179: an unattended run refuses both, except Claude's.
+  it.each([['Codex', 'Autonomous', false], ['OpenCode', 'Scheduled', false], ['Claude', 'Autonomous', true], ['Codex', 'Interactive', true]])(
+    'a waiting message of a %s session (%s) can be pushed: %s', async (agent, mode, offered) => {
+      mocks.api.listSessionMessages.mockResolvedValue([{ id: 'm1', from: 'abc123', fromTitle: 'Code Reviewer', body: 'Look at MR 42', createdAt: '2026-10-18T10:00:00Z', deliveredAt: null }])
+      mocks.api.pushSessionMessage.mockResolvedValue({ id: 'm1', to: 's1', deliveredVia: 'inbox', reason: 'non_interactive', note: 'Nothing was stopped.' })
+      const wrapper = view({ agent, mode })
+      await flushPromises()
+      const row = wrapper.get('[data-pending-message]')
+      expect(row.find('[data-pending-send-now]').exists()).toBe(offered)
+      expect(row.find('[data-pending-interrupt]').exists()).toBe(offered)
+      if (!offered) return
+      await row.get('[data-pending-interrupt]').trigger('click')
+      await flushPromises()
+      expect(wrapper.get('[data-pending-message]').text()).toContain('Nothing was stopped.')
+    })
 
   // #261: "Send now" for a waiting message.
   it('pushes a waiting fleet message as priority, interrupting only when asked', async () => {

@@ -469,6 +469,15 @@ same way by the push, and to `inbox` by `agent_inbox` when it takes the row; whi
 happens first keeps the row (`MarkDeliveredAsync` only touches an undelivered row), so a
 push racing a poll never reports a delivery that did not happen.
 
+**An unattended run (#1179).** Only Claude takes a priority message or an interrupt there, through its mod. Measured with
+2.1.358: an interrupt cut off the running command, the model read the message at once, and the run went on and ended as
+`Succeeded`. The other agents refuse with `non_interactive` and work on (measured with OpenCode 1.19.6). So the web app offers
+priority, interrupt and **Send now** for a running unattended session only with Claude, and says for the others that the run sees a
+message only if it checks its messages. When a person's message is refused anyway, the answer's `note` says that
+nothing was stopped: "inbox" alone reads as if the work had been interrupted. *Rejected: hiding both for every unattended run.*
+It would take away what works with Claude. *Rejected: deciding the note by the agent.* The mod of a Claude run can
+be missing, and only the pod knows.
+
 The web app shows a priority message in the accent colour with that label, and keeps it on
 screen for five minutes after delivery: the person would otherwise never see what
 interrupted their agent, because a pushed message is delivered — and therefore hidden by the
