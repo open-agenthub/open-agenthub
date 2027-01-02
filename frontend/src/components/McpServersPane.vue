@@ -202,7 +202,7 @@ async function savedButPending(e) {
 }
 
 function remove(item) {
-  actionDialog.value.open({ title: `Delete MCP server “${item.name}”?`, message: MCP_CUT_OFF, action: 'Delete server', cancel: 'Keep', danger: true,
+  actionDialog.value.open({ title: `Delete MCP server “${item.name}”?`, message: MCP_CUT_OFF, action: 'Delete server', focusAfter: '[data-mcp-add], [data-mcp-name]', cancel: 'Keep', danger: true,
     run: async () => {
       error.value = ''
       try {

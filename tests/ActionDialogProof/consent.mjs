@@ -13,6 +13,7 @@ try {
     const shot = name => page.screenshot({ path: process.env.OUT + '/' + [name, width, theme].join('-') + '.png' })
     const origin = process.env.ORIGIN || 'http://127.0.0.1:5173'
     let requests = 0
+    const deleted = new Set()
     await page.addInitScript(() => {
       window.starts = 0
       navigator.mediaDevices.getUserMedia = () => { window.starts++; return new Promise(() => {}) }
@@ -20,10 +21,19 @@ try {
     await page.routeWebSocket('**/ws/**', () => {})
     await page.route('**/api/**', route => {
       const path = new URL(route.request().url()).pathname
+      if (route.request().method() === 'DELETE') {
+        deleted.add(path)
+        return route.fulfill({ status: 204 })
+      }
       if (path === '/api/git/connect/work') requests++
       return route.fulfill({ json: {
         '/api/config': { authority: '', gitEnabled: true, dictationMode: 'hub' },
-        '/api/git/providers': [{ id: 'work', displayName: 'Work', type: 'forgejo' }],
+        '/api/git/providers': [{ id: 'work', displayName: 'Work', type: 'forgejo' },
+          { id: 'other', displayName: 'Other', type: 'forgejo', connected: !deleted.has('/api/git/connections/other') }],
+        '/api/skills': deleted.has('/api/skills/doc') ? [] : [{ id: 'doc', name: 'review', mine: true, version: 1 }],
+        '/api/mcp-servers': deleted.has('/api/mcp-servers/doc') ? [] : [{ id: 'doc', name: 'reports', kind: 'raw', mine: true }],
+        '/api/admin/access': { isAdmin: true },
+        '/api/admin/overview': { users: [], seats: {}, license: { valid: true, present: !deleted.has('/api/admin/license') } },
         '/api/git/connect/work': { url: origin + '/done' },
         '/api/sessions': [{ id: 'proof', title: 'Reports', phase: 'Running', mode: 'Interactive',
           agent: 'Codex', accessRole: 'Owner', uiMode: 'terminal' }],
@@ -74,6 +84,20 @@ try {
       await submit.press('Enter')
       await dialog.waitFor({ state: 'hidden' })
       assert.equal(await page.evaluate(() => window.starts), 1)
+    }
+    if (!before) {
+      for (const [tab, button, target] of [
+        ['skills', '[data-skill-delete]', '[data-skill-add]'],
+        ['mcp', '[data-mcp-delete]', '[data-mcp-add]'],
+        ['account', '.prov button.danger', '[data-git-provider=other] button.primary'],
+        ['license', '.admin-page button.danger', '.admin-page textarea']
+      ]) {
+        await page.goto(origin + '/settings/' + tab)
+        await page.locator(button).click()
+        await submit.click()
+        await dialog.waitFor({ state: 'hidden' })
+        assert.ok(await page.evaluate(selector => document.activeElement.matches(selector), target), tab)
+      }
     }
     await page.close()
   }

@@ -16,3 +16,4 @@ first (ORIGIN can point at a different local Vite port). Chromium opens
 Settings and a session. The fixture returns a same-tab local redirect and
 counts microphone requests without opening any device. Escape must leave
 both counters at zero and return focus. Confirming must start exactly once.
+The script also checks focus after skill and server removal, Git disconnect and license removal with local fixture responses.

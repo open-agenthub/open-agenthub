@@ -270,7 +270,7 @@ async function save() {
 }
 
 function remove(item) {
-  actionDialog.value.open({ title: `Delete skill “${item.name}”?`, action: 'Delete skill', cancel: 'Keep', danger: true,
+  actionDialog.value.open({ title: `Delete skill “${item.name}”?`, action: 'Delete skill', focusAfter: '[data-skill-add], [data-skill-name]', cancel: 'Keep', danger: true,
     run: async () => {
       error.value = ''
       await api.deleteSkill(item.id); await load()

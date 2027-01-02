@@ -81,7 +81,7 @@ async function activate() {
 }
 
 function deactivate() {
-  actionDialog.value.open({ title: 'Remove the activated license?', message: 'Enterprise features will stop working.', action: 'Remove license', cancel: 'Keep', danger: true,
+  actionDialog.value.open({ title: 'Remove the activated license?', message: 'Enterprise features will stop working.', action: 'Remove license', focusAfter: '[data-license-token]', cancel: 'Keep', danger: true,
     run: async () => {
       error.value = ''
       await api.deactivateLicense(); activateMsg.value = ''; await load()
@@ -262,7 +262,7 @@ function fmtDateTime(d) {
 
             <div class="field">
               <label>License token</label>
-              <textarea v-model="token" placeholder="eyJ… (paste the license token)"></textarea>
+              <textarea data-license-token aria-label="License token" v-model="token" placeholder="eyJ… (paste the license token)"></textarea>
             </div>
             <div class="row">
               <button v-if="lic.present" class="danger" @click="deactivate">Remove license</button>

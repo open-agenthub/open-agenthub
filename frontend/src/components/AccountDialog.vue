@@ -24,7 +24,7 @@ async function connect(p) {
 }
 
 function disconnect(p) {
-  actionDialog.value.open({ title: `Disconnect ${p.displayName}?`, action: 'Disconnect', cancel: 'Keep', danger: true,
+  actionDialog.value.open({ title: `Disconnect ${p.displayName}?`, action: 'Disconnect', focusAfter: `[data-git-provider="${CSS.escape(p.id)}"] button.primary`, cancel: 'Keep', danger: true,
     run: async () => {
       error.value = ''
       await api.gitDisconnect(p.id); await load()
@@ -52,7 +52,7 @@ onMounted(() => {
       <p v-if="loading" class="muted">Loading…</p>
       <p v-else-if="!providers.length" class="muted">No Git providers are configured on this instance.</p>
 
-      <div v-for="p in providers" :key="p.id" class="prov">
+      <div v-for="p in providers" :key="p.id" class="prov" :data-git-provider="p.id">
         <div class="info">
           <div class="name">{{ p.displayName }} <span class="type">{{ p.type }}</span></div>
           <div v-if="p.needsSignIn" class="status expired" :data-git-needs-sign-in="p.id">
