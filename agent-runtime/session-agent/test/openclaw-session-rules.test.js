@@ -202,12 +202,13 @@ test('on, off and on again, also more than once: every plugin is there and nothi
 });
 
 test('OpenClaw gets its PATH without a login shell, and every other program runs as before', () => {
+  // The last folders are for the run with auto-approve: that is a real login shell, and not every /etc/profile sets a PATH.
   const plugin = path.join(__dirname, '../../openclaw/session-context/index.mjs'), home = fs.mkdtempSync(path.join(os.tmpdir(), 'openclaw-shell-'));
   const script = `import { execFileSync } from 'node:child_process'; import register from ${JSON.stringify(plugin)}; register({ on() {} });
-    const env = execFileSync('/bin/sh', ['-l', '-c', 'env -0'], { env: { PATH: '/x:/y', A: 'b' } }); let other = ''; try { execFileSync('/bin/sh', ['-l', '-c', 'true']); } catch (error) { other = error.message; }
+    const env = execFileSync('/bin/sh', ['-l', '-c', 'env -0'], { env: { PATH: '/x:/usr/bin:/bin', A: 'b' } }); let other = ''; try { execFileSync('/bin/sh', ['-l', '-c', 'true']); } catch (error) { other = error.message; }
     console.log(JSON.stringify([env.toString(), execFileSync('/bin/echo', ['fine'], { encoding: 'utf8' }), other]));`;
   const run = rules => JSON.parse(require('node:child_process').execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { PATH: process.env.PATH, HOME: home, ...rules }, encoding: 'utf8' }));
-  assert.deepEqual(run({ AGENTHUB_OPENCLAW_RULES: '{"approvals":{},"servers":[]}' }), ['PATH=/x:/y\0A=b\0', 'fine\n', 'AgentHub: no login shell in this session']);
+  assert.deepEqual(run({ AGENTHUB_OPENCLAW_RULES: '{"approvals":{},"servers":[]}' }), ['PATH=/x:/usr/bin:/bin\0A=b\0', 'fine\n', 'AgentHub: no login shell in this session']);
   assert.equal(run({})[2], '', 'with auto-approve nothing changes');
   fs.rmSync(home, { recursive: true });
 });
@@ -364,7 +365,7 @@ test('the .env of a project cannot set what OpenClaw loads modules with', () => 
   const set = execFileSync('sh', ['-c', '. "$0"; env', path.join(__dirname, '../../openclaw/no-foreign-code.sh')], { env: { PATH: process.env.PATH }, encoding: 'utf8' });
   for (const line of ['JITI_ALIAS={}', 'JITI_NATIVE_MODULES=[]', 'JITI_TRANSFORM_MODULES=[]', 'JITI_TSCONFIG_PATHS=false', 'JITI_FS_CACHE=false', 'NODE_DISABLE_COMPILE_CACHE=1', 'TMPDIR=/tmp']) assert.ok(set.split('\n').includes(line), line);
   for (const name of ['start.sh', 'login.sh', 'entrypoint.sh']) {
-    const text = fs.readFileSync(path.join(__dirname, '../../openclaw', name), 'utf8'), at = text.indexOf('no-foreign-code.sh"'), calls = [...text.matchAll(/^\s*(?:exec |\| )?openclaw |node .*session-rules\.js/gm)].map(match => match.index);
+    const text = fs.readFileSync(path.join(__dirname, '../../openclaw', name), 'utf8'), at = text.indexOf('no-foreign-code.sh"'), calls = [...text.matchAll(/^(?:\s*(?:exec |\| )?openclaw |.*node .*session-rules\.js)/gm)].map(match => match.index);
     assert.ok(at > 0 && calls.length && calls.every(index => index > at), name);
   }
 });

@@ -23,12 +23,15 @@ function place(t) {
 
 test('Git LFS and git-crypt as they set themselves up stay on, so their files do not look changed', t => {
   const { top, dir, git, put } = place(t), bin = path.join(top, 'bin'); fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'git-lfs'), '#!/bin/sh\n[ "$1" = clean ] && { cat > /dev/null; echo pointer; }\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'git-crypt'), '#!/bin/sh\n[ "$1" = clean ] && { cat > /dev/null; echo pointer; }\n', { mode: 0o755 });
   process.env.PATH = `${bin}:${process.env.PATH}`;
-  fs.writeFileSync(path.join(top, '.gitconfig'), '[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n[filter "own"]\n\tclean = tr a-z A-Z\n');
-  put('.gitattributes', 'big filter=lfs\nown filter=own\n'); put('big', 'pointer\n'); put('own', 'TEXT\n'); git(dir, 'add', '.gitattributes'); git(dir, 'update-index', '--add', '--cacheinfo', `100644,${git(dir, 'hash-object', '-w', '--no-filters', 'big').trim()},big`); git(dir, 'update-index', '--add', '--cacheinfo', `100644,${git(dir, 'hash-object', '-w', '--no-filters', 'own').trim()},own`); git(dir, 'commit', '-qm', 'big');
+  // Not run with Git LFS: a machine that has it names its process in /etc/gitconfig, and a stand-in would have to speak its protocol.
+  fs.writeFileSync(path.join(top, '.gitconfig'), '[filter "git-crypt"]\n\tclean = \\"git-crypt\\" clean\n\tsmudge = \\"git-crypt\\" smudge\n\trequired = true\n[filter "own"]\n\tclean = tr a-z A-Z\n'
+    + '[filter "lfs"]\n\tprocess = git-lfs filter-process\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n\trequired = true\n');
+  put('.gitattributes', 'big filter=git-crypt\nown filter=own\n'); put('big', 'pointer\n'); put('own', 'TEXT\n'); git(dir, 'add', '.gitattributes'); git(dir, 'update-index', '--add', '--cacheinfo', `100644,${git(dir, 'hash-object', '-w', '--no-filters', 'big').trim()},big`); git(dir, 'update-index', '--add', '--cacheinfo', `100644,${git(dir, 'hash-object', '-w', '--no-filters', 'own').trim()},own`); git(dir, 'commit', '-qm', 'big');
   put('big', 'the large content itself\n'); put('own', 'text\n');
   const call = prepare(dir, ['diff', '--name-only']);
+  assert.deepEqual(Object.values(call.options.env).filter(value => /^filter\./.test(value)).sort(), ['clean', 'process', 'required', 'smudge'].map(key => 'filter.own.' + key));
   // Another filter is off: the view shows such a file as it lies there, and that differs from what is stored.
   assert.deepEqual(execFileSync('git', call.args, { ...call.options, encoding: 'utf8' }).split('\n').filter(Boolean), ['own']);
 });
