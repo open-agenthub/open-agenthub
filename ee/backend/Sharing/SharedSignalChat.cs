@@ -4,6 +4,7 @@
 // open-core. Source-available under the Open AgentHub Enterprise License
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
+using AgentHub.Api.Chat;
 using AgentHub.Api.Chat.Signal;
 using AgentHub.Api.Persistence;
 using AgentHub.Api.Services;
@@ -15,7 +16,7 @@ namespace AgentHub.Api.Ee.Sharing;
 /// done by quoting the copy, and no edits, so what became of a question follows as one short line.
 /// SECURITY: phone numbers are PII and must not reach a log.
 /// </summary>
-public sealed class SharedSignalChat(SignalOptions options, SignalClient signal, UserDirectory users) : ISharedChat
+public sealed class SharedSignalChat(SignalOptions options, SignalClient signal, UserDirectory users, SignalNotices? notices = null) : ISharedChat
 {
     /// <summary>Not "off": that can be the answer to a question, which would then be lost (docs/chat-relay.md).</summary>
     public const string OffCommand = "!off";
@@ -34,8 +35,15 @@ public sealed class SharedSignalChat(SignalOptions options, SignalClient signal,
     public Task<string?> OpenAsync(SharedTarget target, CancellationToken ct) => Task.FromResult<string?>(target.Chat);
     public Task<bool> ReachesAsync(SharedTarget target, string? sender, CancellationToken ct) => Task.FromResult(true);
 
-    public async Task<string?> SendAsync(SharedTarget target, string text, int? options, string? first, Func<Task<bool>> current, CancellationToken ct) =>
-        await current() ? await signal.SendAsync(target.Chat, text, ct) : null;
+    public async Task<string?> SendAsync(SharedTarget target, string text, int? options, string? first, Func<Task<bool>> current, CancellationToken ct)
+    {
+        if (!await current()) return null;
+        var started = DateTime.UtcNow;
+        var result = await signal.DeliverAsync(target.Chat, text, ct, current);
+        if (notices is not null && text != ChatFormatting.PartMissing)
+            await notices.RecordAsync(target.Session, target.Owner, target.Recipient, target.Chat, started, result, target.Question);
+        return result.Timestamp;
+    }
 
     public async Task<string?> ProblemAsync(string person, CancellationToken ct) => await users.GetAsync(person, ct) switch
     {

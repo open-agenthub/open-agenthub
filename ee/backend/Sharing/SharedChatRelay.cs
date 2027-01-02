@@ -162,7 +162,7 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         DecisionRequest? question, Guid? ordinary, CancellationToken ct)
     {
         if (await chat.OpenAsync(candidate, ct) is not { } conversation) return;
-        var target = candidate with { Chat = conversation };
+        var target = candidate with { Chat = conversation, Question = ordinary is not null };
         string? first = null;
         var closed = false;
         async Task<bool> AllowedAsync(CancellationToken token) => !closed && await CurrentAsync(target, token) &&

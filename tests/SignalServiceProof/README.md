@@ -32,3 +32,14 @@ With the copies: build the hub with `tests/EnterpriseGroupsProof/build-test-back
 the backend and after one of signal-cli. It needs no hub, and a program from 0.102.
 
 Not covered: Signal itself, and the delivery of an answer into a terminal, which needs a pod.
+
+## Session notice
+
+The last checks use the owner's session API, the receipt table and the number of attempts on the socket.
+Use an empty database. The JSON-RPC stand-in simulates one rejected send and a network failure followed by success.
+
+For the layout, start the frontend dev server and run `node tests/SignalServiceProof/browser.mjs`
+from the repository root with OUT pointing at an existing screenshot directory and PLAYWRIGHT_FROM
+at the absolute package.json of a local playwright-core installation with Chromium. ORIGIN defaults to
+http://127.0.0.1:5173. Run with `--before` against the previous UI for comparison. The API and terminal are
+fixtures here. Check both themes at 390 and 1440 pixels.

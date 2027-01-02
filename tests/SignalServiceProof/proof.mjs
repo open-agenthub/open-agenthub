@@ -193,6 +193,20 @@ if (licenceKey) {
   mark = requests.length; quote(PETE, '!off', last2.id); await quiet(); same('"!off" in a project: this session only', [to(mark, PETE).map(m => m.text), sql("SELECT enabled FROM project_message_choices WHERE recipient_owner='pete'")], [['Messages turned off.'], 't'])
   await decide('Quiet now?'); same('and quiet', each(), [0, 0, 1])
 }
+const notice = async () => {
+  const response = await fetch(api + '/api/sessions/aaaa1111', { headers: { authorization: `Bearer ${key}` } })
+  if (!response.ok) throw new Error('Session query returned ' + response.status)
+  return (await response.json()).signalNotice ?? null
+}
+outcomes.push('UNREGISTERED_FAILURE')
+mark = requests.length
+await agent('POST', 'notify', { event: 'question', message: 'A new question?' }); await quiet()
+same('one attempt and an owner notice', [requests.length - mark, await notice()], [1, 'failed-question'])
+same('no receipt for the failed send', sql(`SELECT count(*) FROM chat_messages WHERE message_ref='${requests[mark].timestamp}'`), '0')
+outcomes.push('NETWORK_FAILURE', 'SUCCESS')
+mark = requests.length
+await agent('POST', 'notify', { event: 'question', message: 'Which day?' }); await quiet()
+same('one retry succeeds and clears the notice', [requests.length - mark, await notice()], [2, null])
 const hubLog = fs.readFileSync(file('hub.log'), 'utf8')
 same('no phone number in the log of the hub', [BOT, ALICE, BOB, CAROL, VERA, GINA, PETE, PAULA].filter(n => hubLog.includes(n.slice(1))), [])
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)

@@ -210,6 +210,16 @@ const activityRepeated = computed(() => waitsForOthers.value || pendingPermissio
 // Only the hub can distinguish an owner approval from other waits without exposing the tool.
 // A finished turn also sets questionPending, so that flag alone cannot tell a Viewer to wait.
 const watching = computed(() => !capabilities.value.canWrite)
+const signalNotice = computed(() => {
+  if (props.sharedToken || watching.value) return ''
+  switch (props.session.signalNotice) {
+    case 'failed-question': return 'Signal couldn’t deliver this question to you. Answer here.'
+    case 'unknown-question': return 'Signal delivery of this question is unconfirmed. You can answer here.'
+    case 'failed': return 'Signal couldn’t deliver a message to you. Check the conversation here.'
+    case 'unknown': return 'Signal delivery is unconfirmed. Check the conversation here.'
+    default: return ''
+  }
+})
 const viewerApproval = computed(() => watching.value && props.session.phase === 'Running' && props.session.approvalPending === true)
 const waitsForOthers = computed(() => watching.value && isLive.value
   && (workspaceActivity.value.state === 'waiting' || (workspaceActivity.value.state === 'working' && Boolean(props.session.questionPending || props.session.questionOpen))))
@@ -1047,6 +1057,7 @@ function interruptWorkspaceAgent() {
       <template v-else><SessionMark :session="session" /><span class="title">{{ session.title }}</span></template>
       <span v-if="!capabilities.canWrite" class="head-role" data-head-role>{{ session.accessRole || 'Read-only' }}</span>
     </header>
+    <div role="status" data-signal-notice :class="{ perm: signalNotice }">{{ signalNotice }}</div>
     <div v-if="runtimeUpdating || session.maintenanceInProgress" class="perm" role="status">Updating…</div>
     <p v-if="runtimeUpdateError && !runtimeUpdateConfirmation" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">

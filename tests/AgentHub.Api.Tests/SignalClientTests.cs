@@ -71,6 +71,18 @@ public class SignalClientTests
         Assert.Single(requests);
     }
 
+    [Fact]
+    public async Task TimeoutAfterPostingDoesNotClaimSuccessOrFailure()
+    {
+        var requests = new List<string>();
+        var service = new Service(HttpStatusCode.Created, null, requests);
+        var client = new SignalClient(service, new SignalOptions { ApiUrl = "http://signal.example.com" }, NullLogger<SignalClient>.Instance);
+        var delivery = await client.DeliverAsync("+15550100", "hello", default, () => Task.FromResult(true));
+        Assert.Null(delivery.Timestamp);
+        Assert.Null(delivery.Failure);
+        Assert.Single(requests);
+    }
+
     // 0.94 has no route for it. The message stays then, and nothing else is sent instead.
     [Theory]
     [InlineData(HttpStatusCode.Created, true)]
@@ -133,13 +145,14 @@ public class SignalClientTests
         public void Dispose() { }
     }
 
-    private sealed class Service(HttpStatusCode status, string answer, List<string> requests) : HttpMessageHandler, IHttpClientFactory
+    private sealed class Service(HttpStatusCode status, string? answer, List<string> requests) : HttpMessageHandler, IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             requests.Add($"{request.Method} {request.RequestUri!.AbsolutePath} {await request.Content!.ReadAsStringAsync(ct)}");
+            if (answer is null) throw new TaskCanceledException();
             return new(status) { Content = new StringContent(answer) };
         }
     }
