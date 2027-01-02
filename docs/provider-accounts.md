@@ -360,3 +360,16 @@ values the pinned CLI uses and exist for a CLI bump that moves them.
   stored — narrowed to what the calling token is allowed to use — and `session_create` takes
   `credentialId` on every MCP surface. The dropdown in the session dialogs also shows from the
   first account now, rather than from the second, so a person sees which login a session runs on.
+
+## The last sign-in check at shutdown
+
+On a graceful stop the session server signals the watcher registered by this start.
+Claude Code, Codex, OpenCode and Cursor queue one last read behind the active poll.
+Waiting only for the active upload could miss a renewal after its read. Both share
+five seconds, inside the server's six-second limit. A watcher that has exited can
+still have a process entry until the server exits, so signal zero alone cannot
+tell the server when to stop waiting. Starts without a watcher skip this step.
+
+A hard stop cannot run this check. Restoring an archived login based on its file
+date could replace a different account. Recovery would need evidence that the
+renewal descends from the exact sign-in in the configured secret.

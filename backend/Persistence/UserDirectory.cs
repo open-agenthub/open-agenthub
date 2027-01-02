@@ -71,6 +71,31 @@ public sealed class UserDirectory : AgentHub.Api.Usage.IPersonalUsageLimitSource
     /// </summary>
     private const string VerifiedSql = "(CASE WHEN email_verified_for = lower(email) THEN email_verified END)";
 
+    private static string VerifiedOf(string row) =>
+        $"(CASE WHEN {row}.email_verified_for = lower({row}.email) THEN {row}.email_verified END)";
+
+    /// <summary>
+    /// Whether the address in the app_users row <paramref name="row"/> is confirmed and this account's alone. Stricter
+    /// than <see cref="GetUniqueByEmailAsync"/>, for messages about somebody else's session: "unknown" is not enough,
+    /// unless the operator states that the organisation manages the addresses (Oidc:EmailsManaged).
+    /// </summary>
+    internal static string OwnAddressSql(string row, bool managed) => $"""
+        (COALESCE({row}.email, '') <> '' AND {VerifiedOf(row)} {(managed ? "IS NOT FALSE" : "IS TRUE")} AND NOT EXISTS (
+            SELECT FROM app_users other WHERE other.owner <> {row}.owner AND lower(other.email) = lower({row}.email)
+              AND ({VerifiedOf("other")} IS TRUE OR ({VerifiedOf(row)} IS NOT TRUE AND {VerifiedOf("other")} IS NOT FALSE))))
+        """;
+
+    /// <summary>Why <see cref="OwnAddressSql"/> is false: <c>no-address</c>, <c>unconfirmed</c> or <c>shared</c>. Null
+    /// when it is true.</summary>
+    public async Task<string?> GetOwnAddressProblemAsync(AppUser user, bool managed, CancellationToken ct = default)
+    {
+        if (string.IsNullOrEmpty(user.Email)) return "no-address";
+        if (user.EmailVerified is false or null && !(managed && user.EmailVerified is null)) return "unconfirmed";
+        await using var cmd = _db.CreateCommand($"SELECT {OwnAddressSql("u", managed)} FROM app_users u WHERE owner = @o");
+        cmd.Parameters.AddWithValue("o", user.Owner);
+        return await cmd.ExecuteScalarAsync(ct) is true ? null : "shared";
+    }
+
     public async Task<IReadOnlyList<AppUser>> FindShareRecipientsAsync(string caller, string query,
         bool suggestions, CancellationToken ct = default)
     {

@@ -195,6 +195,44 @@ public class UsageStoresPostgresTests
     // ---------------------------------------------------------------- usage store
 
     [PostgreSqlFact]
+    public async Task AnUnknownReportKeepsTheLastKnownBillingLabel()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("s", "alice", AgentAuthMode.Auto);
+        await db.Usage.AddReportedUsageAsync("s", "alice", "codex", UsageBilling.Subscription, new(1, 0, 0, 0, 0, 1, null));
+        await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = "s", InputTokens = 1 });
+        Assert.Equal("subscription", Assert.Single(await db.Usage.ListByOwnerAsync("alice")).Billing);
+        await db.Usage.AddReportedUsageAsync("s", "alice", "codex", UsageBilling.Unknown, new(2, 0, 0, 0, 0, 2, null));
+        Assert.Equal("subscription", Assert.Single(await db.Usage.ListByOwnerAsync("alice")).Billing);
+    }
+
+    [PostgreSqlFact]
+    public async Task LateDeltasKeepTheBillingOfDeletedSessions()
+    {
+        await using var db = await PostgresUsageDatabase.CreateAsync();
+        await db.AddSessionAsync("api", "alice", AgentAuthMode.ApiKey);
+        await db.AddSessionAsync("sub", "alice", AgentAuthMode.Subscription);
+        await db.AddSessionAsync("auto", "alice", AgentAuthMode.Auto);
+        await db.Sessions.SetUsageBillingAsync("auto", UsageBilling.Api);
+        foreach (var id in new[] { "api", "sub", "auto" })
+        {
+            await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = id, CostUsd = 2 });
+            await db.Sessions.DeleteAsync(id);
+            await db.Usage.AddDeltaAsync(new SessionUsageDelta { SessionId = id, UserId = "bob", CostUsd = 1 });
+        }
+
+        var rows = (await db.Usage.ListByOwnerAsync("alice")).ToDictionary(row => row.SessionId);
+        Assert.Equal("api", rows["api"].Billing);
+        Assert.Equal(3, rows["api"].ApiCostUsd);
+        Assert.Equal("subscription", rows["sub"].Billing);
+        Assert.Equal(0, rows["sub"].ApiCostUsd);
+        Assert.Equal("api", rows["auto"].Billing);
+        Assert.Equal(3, rows["auto"].ApiCostUsd);
+        Assert.Equal(6, await db.Usage.MonthToDateApiCostAsync("alice"));
+        Assert.Equal(0, await db.Usage.MonthToDateApiCostAsync("bob"));
+    }
+
+    [PostgreSqlFact]
     public async Task AddDelta_TracksReportedAndEstimatedCost_WithAuthModeSnapshot()
     {
         await using var db = await PostgresUsageDatabase.CreateAsync();

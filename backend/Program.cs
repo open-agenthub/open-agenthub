@@ -136,9 +136,14 @@ builder.Services.AddSingleton<SharedChatStore>();
 // The relay observes decisions, so resolve the service only when a delivery finishes late.
 builder.Services.AddSingleton<Func<AgentHub.Api.Services.DecisionRequestService>>(sp =>
     () => sp.GetRequiredService<AgentHub.Api.Services.DecisionRequestService>());
-builder.Services.AddSingleton<SharedTelegramRelay>();
-builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedTelegramRelay>());
-builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedTelegramRelay>());
+builder.Services.AddKeyedSingleton<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries);
+// Not AddHostedService: it keeps one registration for each type, and the owner's queue is of the same.
+builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredKeyedService<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries));
+builder.Services.AddSingleton<ISharedChat, SharedTelegramChat>();
+builder.Services.AddSingleton<ISharedChat, SharedSlackChat>();
+builder.Services.AddSingleton<SharedChatRelay>();
+builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
+builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedChatRelay>());
 builder.Services.AddSingleton<ISharedSessionHistory, SharedSessionHistory>();
 builder.Services.AddSingleton<ExternalShareLinkService>();
 // Every sharing surface (web, token API, MCP) goes through this one service, which holds the

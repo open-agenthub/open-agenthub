@@ -114,6 +114,7 @@ public interface IDecisionRequestStore
 public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecisionRequestStore
 {
     private readonly NpgsqlDataSource _db = PostgresDataSources.Shared(cfg);
+    private readonly bool _emailsManaged = Ee.Sharing.SharedChatStore.EmailsManaged(cfg);
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
@@ -214,7 +215,7 @@ public sealed class PostgresDecisionRequestStore(IConfiguration cfg) : IDecision
                 answered_by = @by, answered_via = @via, resolved_at = now()
             WHERE id = @id AND status = 'pending'
               AND (resume_binding IS NULL OR @status <> 'answered' OR owner = @by)
-            {(x.Receipt is null ? "" : Ee.Sharing.SharedChatStore.AnswerCondition)}
+            {(x.Receipt is null ? "" : Ee.Sharing.SharedChatStore.AnswerCondition(_emailsManaged))}
             RETURNING {Columns}
             """);
         cmd.Parameters.AddWithValue("id", id);

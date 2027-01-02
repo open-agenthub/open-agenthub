@@ -1,8 +1,8 @@
 # Email addresses from the sign-in provider
 
-AgentHub takes a person's email address from the access token and uses it in three places: the share
+AgentHub takes a person's email address from the access token and uses it in four places: the share
 dialogs find a person by their exact address, a Slack user is matched to an account by it, and Slack
-direct messages go to it. Nobody can enter an address in AgentHub.
+direct messages go to it, those about sessions of others included. Nobody can enter an address in AgentHub.
 
 ## Three states, stored with the address
 
@@ -48,3 +48,32 @@ was changed. Two confirmed accounts, or several unknown ones, leave it open whos
   used then: the messages went to one person so far and would appear in front of everybody. A channel the
   person chose themselves still works. An address that two accounts have is not a reason: the messages are
   about the person's own sessions, and where the provider never sends the claim they would stop without a word.
+- **Copies of shared sessions in Slack.** Stricter, see below.
+
+## Copies of shared sessions
+
+A Collaborator's copy in Slack is about somebody else's session, so "unknown" is not enough. It is sent only when
+
+- the provider confirms the address for this account, and no other account has it confirmed. Accounts where the
+  provider says nothing do not count beside it, as above;
+- Slack finds an active person with exactly this address: not a bot, not deactivated, and not an address that
+  Slack itself reports as not confirmed;
+- Slack states that this person belongs to the bot's own workspace: `team_id` is that of the bot (`auth.test`), or
+  `enterprise_user.teams` contains it. A missing field counts as "no". Rejected: `is_stranger` alone. Slack leaves it
+  out, or sends `false`, for somebody of another workspace who shares a channel. This follows Slack's documentation
+  and was not tried with a real Enterprise Grid. An installation for a whole organisation whose token names no single
+  workspace gets no copies.
+
+Otherwise nothing is sent, and Home names the reason. Rejected: send and leave a note. Nobody reads a note about a
+message that arrived.
+
+Some providers never send the claim because the organisation assigns the addresses. `oidc.emailsManaged: true`
+states that. "Unknown" then counts as confirmed for the copies, while `false` in a token still means no. It is off by
+default because only the operator can know. It changes nothing for the places above.
+
+The address, the share, the switch and the access are read from the database before every part, every edit and every
+answer, and once more in the statement that accepts the answer. Only the lookup of the person in Slack is remembered,
+for 30 seconds while sending, because Slack allows about 50 a minute. When Slack refuses a lookup for that reason,
+the copy waits as long as Slack says, up to the two minutes a delivery has, and the share is read again after it. So a removed share ends the messages with the
+next part, and somebody who leaves Slack can be written to for up to 30 seconds more, in a conversation they can no
+longer open. An answer always asks Slack again.

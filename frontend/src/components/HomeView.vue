@@ -6,6 +6,7 @@ import NeedsYouInbox from './NeedsYouInbox.vue'
 import SessionSearch from './SessionSearch.vue'
 import SessionMark from './SessionMark.vue'
 import { blockingItems, inboxHeadline, inboxSections } from '../lib/inbox.js'
+import { sharedChatLines } from '../lib/shared-chats.js'
 import { age } from '../lib/needs-you.js'
 import { sessionStatus, statusWithAgent } from '../lib/status.js'
 import { sessionCapabilities } from '../lib/access.js'
@@ -30,17 +31,14 @@ function where(s) {
   return [projectName.value[s.projectId], s.description].filter(Boolean).join(' · ')
 }
 const hasSubscription = computed(() => sections.value.shared.some(s => typeof s.sendMessages === 'boolean'))
-const telegramHint = ref('')
+const messageLines = ref([])
 watch(hasSubscription, async active => {
-  telegramHint.value = ''
+  messageLines.value = []
   if (!active) return
   try {
-    const { telegram } = await api.chatMe()
-    if (!telegram.configured) telegramHint.value = 'Telegram is off on this hub.'
-    else if (!telegram.linked || telegram.forum) telegramHint.value = 'Link a private Telegram chat first in Settings → Notifications.'
-    else if (!telegram.enabled) telegramHint.value = 'Enable Telegram in Settings → Notifications to receive messages.'
+    messageLines.value = sharedChatLines(await api.sharedChats())
   } catch {
-    telegramHint.value = 'Could not check Telegram settings.'
+    messageLines.value = ['Could not check in which chats you get messages.']
   }
 }, { immediate: true })
 
@@ -151,16 +149,16 @@ function removeOld() {
         </section>
         <section v-if="sections.shared.length" data-home-shared>
           <h3>Shared with you</h3>
-          <p v-if="telegramHint" class="sub wrap">{{ telegramHint }}</p>
+          <p v-for="line in messageLines" :key="line" class="sub wrap" data-shared-chats>{{ line }}</p>
           <div v-for="s in sections.shared" :key="s.id" class="shared">
             <button type="button" class="line pick" :data-home-session="s.id" @click="$emit('select', s.id)">
               <SessionMark :session="s" />
               <span class="text"><span class="name">{{ s.title }}</span><span class="sub" :title="sharedLine(s)">{{ sharedLine(s) }}</span></span>
             </button>
             <button v-if="typeof s.sendMessages === 'boolean'" type="button" class="soft" role="switch"
-              :aria-label="`Send me messages for ${s.title} on Telegram`" :aria-checked="s.sendMessages"
+              :aria-label="`Send me messages for ${s.title}`" :aria-checked="s.sendMessages"
               :aria-disabled="!!savingMessages" @click="toggleMessages(s)">
-              Send me messages on Telegram · {{ s.sendMessages ? 'On' : 'Off' }}
+              Send me messages · {{ s.sendMessages ? 'On' : 'Off' }}
             </button>
             <span v-if="messageError?.id === s.id" role="alert" class="sub failed wrap">{{ messageError.text }}</span>
           </div>

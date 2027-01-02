@@ -369,20 +369,31 @@ messages, with the owner's secret store.
 
 ## Copies for direct Collaborators
 
-On Enterprise, an enabled private Telegram chat can receive results, failures
+On Enterprise, a private Telegram chat or the bot's direct message in Slack can receive results, failures
 and decisions from a session shared directly with its account as Collaborator.
 A command approval notice names the owner and offers no approval action.
-See [session sharing](session-sharing.md) for eligibility and removal.
+See [session sharing](session-sharing.md#private-chat-copies-for-direct-collaborators-949) for eligibility and removal.
+
+`SharedChatRelay` decides who gets a copy, what it says and whose answer counts. A chat (`ISharedChat`) only
+finds the person's conversation, sends, edits and says whether a sender is that person. Rejected: a relay for each
+chat. The checks before each send and answer are the part that must not differ, and a second copy of them would.
+Each receipt stores its chat. A hub of the version before reads a Slack receipt as a Telegram one, finds no such
+link and leaves it alone.
 
 Send the owner's notifications before scheduling copies. An interactive hook
-can give up after three seconds, less than the time Telegram needs for a long
+can give up after three seconds, less than the time a chat needs for a long
 answer. Sharing the request deadline would lose copies or the owner's message.
-The hub limits background work to 128 outstanding events. Each recipient has
-45 seconds and runs independently. Access and the current chat are checked
-again for each chunk, retry and edit. Decision replies use a delivery receipt
-and the same conditional update as a web answer.
+The copies use `ChatDeliveries` like the owner's messages, but an instance of their own. In a common one a session
+shared with many people could use up the room and the owner's message would be dropped. One queue for each
+session keeps its events in order. It hands over to one for each person and chat, so nobody waits for a slow chat of
+somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
+delivery receipt and the same conditional update as a web answer.
 
-The queue is in memory. A restart or a full queue can drop a copy. We chose
+In Slack the parts of a long message follow in the thread of the first one. Only the first has buttons and a receipt:
+a reply in the thread names no part. Parts beside each other would leave open which one a reply belongs to.
+Slack copies need the app token. Without it the button that turns them off would do nothing.
+
+The queue is in memory. A clean shutdown finishes what is running; a crash or a full queue can drop a copy. We chose
 this over replay across restarts because the bot may already have accepted a
 message when the hub stops. Replaying could send it twice.
 
