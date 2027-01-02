@@ -788,6 +788,19 @@ function createCommonServer(options = {}) {
   function noDialog(typed) { return mayType(typed); }
   // The last text each connection wrote through the guard, for the Enter that follows it.
   const guardedText = new WeakMap();
+  // The same for what it means for the prompt, and a chat reply that waits for its Enter.
+  const pageTexts = new WeakMap();
+  const chatReplies = new WeakMap();
+  const CHAT_REPLY_ENTER_MS = 5_000;
+  // What a whole text leaves in the prompt once its Enter is out (#1210). A recorded command empties it and brings no
+  // prompt report. An unknown one can stay there, and so can a text whose last word opens a list of files or skills: the
+  // Enter then takes an entry of the list. Those count as left there until the CLI reports the prompt.
+  function textLeaves(data) {
+    const text = data.replace(/\x1b\[20[01]~/g, '').trim();
+    const name = /^\/(\S+)(?: [^\n]*)?$/.exec(text)?.[1];
+    if (driver.slashCommands?.builtins.some(command => command.name === name && !command.fillsPrompt)) return 'nothing';
+    return text.startsWith('/') || /(?:^|\s)[@$]\S*$/.test(text) ? 'text' : 'report';
+  }
   // `guard: true` in an input message is text for the prompt, a number the answer to that question. Only who
   // sends it gets an answer: an older page would draw the frame into its terminal.
   async function guardedInput(socket, message) {
@@ -798,17 +811,53 @@ function createCommonServer(options = {}) {
       if (waited >= 10_000) accepted = false;
       else await new Promise(resolve => setTimeoutImpl(resolve, 100));
     }
-    accepted = accepted && await mayType(guardedText.get(socket) || '', question)
-      && (message.launch == null || message.launch === env.AGENTHUB_MODEL_LAUNCH)
+    const mayWrite = () => (message.launch == null || message.launch === env.AGENTHUB_MODEL_LAUNCH)
       && term === target && !exited && !runtimeDraining && restartReason === null && !nextTurn?.isTyping();
-    if (accepted) {
-      // Only the hub names the launch: a reply from a chat, which is a text and not a person's keys.
-      const data = message.launch === undefined || message.data === '\r' ? message.data
+    accepted = accepted && await mayType(guardedText.get(socket) || '', question) && mayWrite();
+    let reason;
+    // Only the hub names the launch: a reply from a chat, which is a text and not a person's keys.
+    const chat = message.launch !== undefined;
+    if (accepted && chat && question === null && nextTurn) {
+      ({ accepted, reason } = await chatReplyInput(socket, message.data, target));
+    } else if (accepted && chat && question !== null && terminalScreen && driver.questionWaitsForPrompt?.(terminalRows())) {
+      // The keys of the answer would go into the draft (#1210).
+      accepted = false;
+      reason = 'person_typed';
+    } else if (accepted) {
+      const data = !chat || message.data === '\r' ? message.data
         : typedReply(message.data, question === null && driver.pastesReplies === true);
       guardedText.set(socket, data === '\r' ? '' : data);
-      personInput(data);
+      const text = data === '\r' ? pageTexts.get(socket) : null, before = nextTurn?.promptInput();
+      pageTexts.delete(socket);
+      // Nobody pressed a key since the text, and there was nothing before it: the Enter took it out of the prompt.
+      const whole = Boolean(text) && text.count === before.count;
+      personInput(data, { keepsPrompt: whole });
+      if (whole) nextTurn.wholeTextSent({ reports: text.leaves === 'report' });
+      else if (nextTurn && data !== '\r' && question === null && !before.held && textLeaves(data) !== 'text')
+        pageTexts.set(socket, { leaves: textLeaves(data), count: nextTurn.promptInput().count });
     }
-    safeSend(socket, agenthubEvent('input', { accepted }));
+    safeSend(socket, agenthubEvent('input', { accepted, ...(reason ? { reason } : {}) }));
+  }
+  // A reply from a chat comes as two messages, the text and its Enter. The text waits here for the Enter: written at
+  // once, it would stay in the prompt next to what a person types in between. Without an Enter nothing is written.
+  async function chatReplyInput(socket, data, target) {
+    if (data !== '\r') {
+      chatReplies.delete(socket);
+      if (nextTurn.promptInput().held) return { accepted: false, reason: 'person_typed' };
+      chatReplies.set(socket, { data, at: now() });
+      return { accepted: true };
+    }
+    const reply = chatReplies.get(socket);
+    chatReplies.delete(socket);
+    if (!reply || now() - reply.at > CHAT_REPLY_ENTER_MS) return { accepted: false };
+    const keys = typedReply(reply.data, driver.pastesReplies === true);
+    signInPrivacy.personInput(keys);
+    signInPrivacy.personInput(data);
+    try {
+      const sent = await nextTurn.typeMessage(target, reply.data, () => scrollback, lastSize || { cols: 120, rows: 32 },
+        { unlessTyped: true, keys, leaves: textLeaves(reply.data) });
+      return sent === null ? { accepted: false, reason: 'person_typed' } : { accepted: sent };
+    } finally { releaseHeldKeys(target); }
   }
   function stallBusy() {
     if (exited || !term || chatMode || restartReason !== null || runtimeDraining) return false;
@@ -1993,8 +2042,11 @@ function createCommonServer(options = {}) {
       .finally(() => { pendingChatDeliveries -= 1; });
   }
   let guardedInputs = Promise.resolve();
-  function personInput(data) {
+  function personInput(data, { keepsPrompt = false } = {}) {
     signInPrivacy.personInput(data);
+    // What leaves nothing in the prompt, so that a chat reply may still be typed there (#1210): an answer to a dialog,
+    // read before the key closes it below, and what the page does itself.
+    const leavesPrompt = keepsPrompt || Boolean(activityWaitingFor);
     // The driver's interruption key cancels the whole turn inside a permission or question
     // dialog too, as it does while the turn works, and no hook follows (verified with the
     // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
@@ -2016,7 +2068,7 @@ function createCommonServer(options = {}) {
     }
     trackPromptDraft(data);
     if (nextTurn) {
-      nextTurn.personInput(data);
+      nextTurn.personInput(data, { leavesPrompt, idle: activityIdleOverride });
       if (nextTurn.isTyping()) {
         inputHeldForTyping.push(data);
         return;
@@ -2129,7 +2181,7 @@ function createCommonServer(options = {}) {
       }
       if (message.type === 'input' && typeof message.data === 'string') {
         if (message.guard !== undefined) guardedInputs = guardedInputs.then(() => guardedInput(socket, message)).catch(() => {});
-        else personInput(message.data);
+        else personInput(message.data, { keepsPrompt: message.menu === true });
       } else if (message.type === 'interrupt') {
         // Stop can race a completed turn or a second tap. At an idle prompt Ctrl+C can
         // discard a draft or quit. Without hooks a quiet CLI may still be working (#686).
@@ -2484,10 +2536,13 @@ function createCommonServer(options = {}) {
             await nextTurn.waitForInputReady(target, () => attemptOutput, size, driver.startupIdleScreen);
           } catch { return unavailable('agent_starting'); }
         }
-        if (term !== target || exited || runtimeDraining || promptDraft || activityWaitingFor) return unavailable('not_submitted');
+        if (term !== target || exited || runtimeDraining || activityWaitingFor) return unavailable('not_submitted');
         try {
-          if (!await nextTurn.typeMessage(target, message.body, () => scrollback, size))
-            return unavailable('not_submitted');
+          // `promptDraft` is not enough here: it misses a draft with a line break and one from the history, and the
+          // reply was sent together with them (#1210).
+          const submitted = await nextTurn.typeMessage(target, message.body, () => scrollback, size, { unlessTyped: true });
+          if (submitted === null) return unavailable('person_typed');
+          if (!submitted) return unavailable('not_submitted');
         } finally { releaseHeldKeys(target); }
       } else {
         if (!await injectTerminalInput(target, message.body, { interrupt: false, guard: noDialog,
@@ -2691,7 +2746,7 @@ function createCommonServer(options = {}) {
     if (event === 'question') { questionNumber += 1; openHubQuestion(asked); }
     else if (event !== 'prompt') closeHubQuestion();
     const text = event === 'idle' || (runtimeDraining && !providerTargetRequest && !providerSourceRequest) || restartReason !== null ? null : await nextTurn.turnEvent(event);
-    if (event === 'stop' && body.continuing && !text) await nextTurn.turnEvent('prompt');
+    if (event === 'stop' && body.continuing && !text) await nextTurn.turnEvent('prompt', { continued: true });
     publishActivity();
     sendJson(response, 200, text ? { text } : {});
     if (event === 'stop' && !body.continuing && !text && nextTurn.state === 'idle') completedHookTurn = true;

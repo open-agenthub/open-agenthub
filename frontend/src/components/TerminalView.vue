@@ -1042,7 +1042,7 @@ const TERMINAL_KEYS = [
 const keyTarget = computed(() => !terminalShown.value ? null : terminalTab.value === 'shell' ? shellTerminal.value : agentTerminal.value)
 const terminalKeys = computed(() => isLive.value && !props.sharedToken && (
   terminalShown.value && (terminalTab.value === 'shell' ? capabilities.value.canShell : !isChat.value && capabilities.value.canWrite)))
-function sendTerminalKey(key) { void keyTarget.value?.sendKeys([key.bytes]).catch(error => notify({ text: error?.message || 'The terminal is not connected.', key: 'terminal-key' })) }
+function sendTerminalKey(key) { void keyTarget.value?.sendKeys([key.bytes], { menu: false }).catch(error => notify({ text: error?.message || 'The terminal is not connected.', key: 'terminal-key' })) }
 const terminalAttach = computed(() => terminalTab.value === 'agent' && !isChat.value && !props.sharedToken && capabilities.value.canWrite && isLive.value)
 function attachToTerminal(fileList) {
   const files = [...(fileList || [])]

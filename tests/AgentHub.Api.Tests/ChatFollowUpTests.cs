@@ -189,6 +189,7 @@ public class ChatFollowUpTests
         public readonly System.Collections.Concurrent.ConcurrentQueue<(string Session, string Text)> Delivered = new(), Said = new();
         public readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> Ready = new();
         public Func<Task> Agent { get; set; } = () => Task.CompletedTask;
+        public string? Refuses { get; set; }
         public readonly ChatFollowUps FollowUps;
         private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _locks = new();
 
@@ -224,7 +225,7 @@ public class ChatFollowUpTests
             var body = (await request.Content!.ReadFromJsonAsync<System.Text.Json.Nodes.JsonObject>(ct))!["body"]!.GetValue<string>();
             await Agent().WaitAsync(ct);
             Delivered.Enqueue((id, body));
-            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { delivered = "pty" }) };
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(Refuses is { } reason ? new { delivered = "unavailable", reason } : (object)new { delivered = "pty" }) };
         }
 
         /// <summary>So many notices have to be under way at the same time before the first of them arrives.</summary>
@@ -264,6 +265,20 @@ public class ChatFollowUpTests
         var completions = new ChatCompletions(db.Configuration);
         await completions.InitializeAsync();
         return (db, new Chats(completions));
+    }
+
+    [PostgreSqlFact]
+    public async Task AReplyThatMeetsADraftInTheTerminal_IsTriedOnceAndSaysWhy()
+    {
+        var (db, chats) = await ChatsAsync("bob-s");
+        await using var _ = db;
+        await using var __ = chats;
+        chats.Ready["bob-s"] = true;
+        chats.Refuses = "person_typed";
+        await chats.SendAsync("bob-s", "one");
+        await UntilAsync(() => !chats.Said.IsEmpty, "nobody was told");
+        Assert.Equal([("bob-s", ChatFollowUps.PersonTyped)], chats.Said);
+        Assert.Single(chats.Delivered);
     }
 
     [PostgreSqlFact]

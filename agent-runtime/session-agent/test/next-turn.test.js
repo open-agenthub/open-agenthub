@@ -370,6 +370,8 @@ test('keys typed after the typed message was submitted are a draft only until th
   assert.equal(await w.deliver(), false, 'the draft blocks typing');
 
   // The person submits the draft; its turn ends; the box is empty, so the next message is typed.
+  w.delivery.personInput('\r');
+  w.advance(10);
   await w.delivery.turnEvent('prompt');
   w.advance(100);
   assert.ok((await w.delivery.turnEvent('stop')).includes('later'));

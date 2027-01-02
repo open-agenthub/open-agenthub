@@ -320,8 +320,9 @@ public static class ChatFormatting
         return true;
     }
 
-    /// <summary>Answers a reply that was not typed because of a dialog (docs/chat-relay.md).</summary>
-    public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) => "Your reply was not sent — " + takes switch
+    /// <summary>Answers a reply that was not typed because of a dialog or a draft (docs/chat-relay.md).</summary>
+    public static string DialogAnswer(AgentDialogOpenException.Reply takes, string? link) =>
+        takes == AgentDialogOpenException.Reply.Draft ? ChatFollowUps.PersonTyped + (link is null ? "" : " " + link) : "Your reply was not sent — " + takes switch
     {
         AgentDialogOpenException.Reply.Number => "reply with the number or exact text of one option, or open the session",
         AgentDialogOpenException.Reply.Unknown => "open the session to check what the agent is waiting for",

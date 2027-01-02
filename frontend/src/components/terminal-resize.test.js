@@ -299,6 +299,15 @@ describe('terminal fit/resize stability', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('marks the keys for a menu, and not those a person presses (#1210)', async () => {
+    const wrapper = await mountRunningPane()
+    await wrapper.vm.sendKeys(['\r'])
+    expect(mocks.sockets[0].sent.at(-1)).toEqual({ type: 'input', data: '\r', menu: true })
+    await wrapper.vm.sendKeys(['\x1b[A'], { menu: false })
+    expect(mocks.sockets[0].sent.at(-1)).toEqual({ type: 'input', data: '\x1b[A' })
+    wrapper.unmount()
+  })
+
   it('goes on when the terminal itself reports focus or answers a query', async () => {
     vi.useFakeTimers()
     try {

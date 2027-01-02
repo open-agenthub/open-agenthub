@@ -90,7 +90,9 @@ public static class AgentTerminal
                 }
                 var answer = pod.NextAnswer();
                 await SendAsync(ws, new { type = "input", data, guard, launch = before.Launch }, ct);
-                if (!await answer.WaitAsync(PodWrite, ct)) throw Refused(pod.Report?.Open, !wrote);
+                var result = await answer.WaitAsync(PodWrite, ct);
+                if (result.Draft) throw new AgentDialogOpenException(AgentDialogOpenException.Reply.Draft, firstWriteRefused: true);
+                if (!result.Accepted) throw Refused(pod.Report?.Open, !wrote);
                 wrote = true;
             }
         }
@@ -115,12 +117,12 @@ public static class AgentTerminal
         private const int MaxFrame = 1024 * 1024;
         private readonly TaskCompletionSource _known = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private volatile AgentDialog.Report? _report;
-        private volatile TaskCompletionSource<bool>? _answer;
+        private volatile TaskCompletionSource<AgentDialog.Answer>? _answer;
         public AgentDialog.Report? Report => _report;
         public Task Known => _known.Task;
 
-        public Task<bool> NextAnswer() =>
-            (_answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        public Task<AgentDialog.Answer> NextAnswer() =>
+            (_answer = new TaskCompletionSource<AgentDialog.Answer>(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
         public async Task ReadAsync(ClientWebSocket ws, CancellationToken ct)
         {

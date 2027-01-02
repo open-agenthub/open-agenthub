@@ -28,7 +28,7 @@ public partial class SharedTelegramTests
     }
 
     private static async Task<WebApplication> Terminal(ConcurrentQueue<string> input, bool refuseFirst = false, bool otherDialog = false,
-        string launch = "launch-a", int number = 1, bool idle = false)
+        string launch = "launch-a", int number = 1, bool idle = false, bool draft = false)
     {
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
@@ -68,6 +68,11 @@ public partial class SharedTelegramTests
                     if (idle ? guard.ValueKind != JsonValueKind.True :
                         guard.GetInt32() != number || frame.RootElement.GetProperty("launch").GetString() != launch)
                         throw new InvalidOperationException("The terminal write did not identify its destination.");
+                    if (draft)
+                    {
+                        await socket.SendAsync("""{"type":"agenthub","subtype":"input","accepted":false,"reason":"person_typed"}"""u8.ToArray(), WebSocketMessageType.Text, true, Ct);
+                        continue;
+                    }
                     if (refuseFirst)
                     {
                         refuseFirst = false;

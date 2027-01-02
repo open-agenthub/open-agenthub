@@ -402,6 +402,53 @@ resume command deliberately omits the original prompt, so passing a new initial
 prompt on resume would lose the reply. Use the runtime's prompt readiness checks. The same message tried again counts as
 one prompt in the completion store.
 
+### A draft in the terminal (#1210)
+
+A reply is typed only into a prompt where no person can have left something. Otherwise both would be sent together. The
+pod checks this in one step with the write, for both ways a text from a chat takes: `POST /agenthub/messages` with
+`chatReply` (a finished or resumed session, files), and the terminal connection (`AgentTerminal.SendInputAsync`: a
+running session, and replies through the shared questions). On the connection the hub is told from the page by the
+`launch` in its frames, which only the hub sends. The text waits in the pod for its Enter, and both are written together;
+without an Enter within five seconds nothing is written. Written at once, the text would stay next to what a person
+types in between. A refusal says `person_typed`, and the chat tells the person what to do.
+
+Rejected: following what is in the prompt from the keys. That missed a draft with a line break and one brought back with
+the Up key. Reading the screen instead would mean knowing every CLI's prompt, its hints and its placeholders.
+
+What frees the prompt (`agent-runtime/common/prompt-tracker.js`):
+
+- **Typed by hand: the CLI's prompt report for the last Enter, when no key came after that Enter.** Reports come late,
+  after a slow hook or at the end of a turn for a queued message. Going by time, as the first version did, gave a second
+  draft to the message before it. So Enters are counted, and each report closes one. A backslash or Alt before the Enter
+  and breaks inside a paste are text. When fewer reports come than Enters, because one took an entry of a list or several
+  messages were reported as one, the prompt stays held until a message is sent after the CLI sat quiet at its prompt.
+- **A whole text that we write on a free prompt** (a chat reply, the page's composer, a message of another session)
+  leaves it free at its Enter, without a report. All three CLIs send or queue it and take the next text as a message of
+  its own, also during a turn. Waiting for the report would refuse the second of two messages written in one turn.
+  Exceptions count as left there until the report: an unknown command, and a text whose last word starts with `@` or
+  `$`, because the Enter can take an entry of the list it opens.
+- **What leaves nothing there does not count**: keys that answer a dialog, the page's buttons for a menu (`menu: true`),
+  a recorded command from the page's composer, and the wheel and moves of the pointer, which Claude Code and OpenCode
+  have reported. A click counts, because it can take an entry of a list. Otherwise somebody who chose a model in the web app and went away
+  would be refused hours later. Commands that do leave text are marked `fillsPrompt` in
+  `agent-runtime/<agent>/slash-commands.js`; measure them again when a list is recorded anew.
+
+The price: text typed and erased, and a command typed by hand, hold replies until a message is sent in the session. So
+does the page's Stop: Claude Code puts the stopped message and what was queued back into its prompt.
+
+An answer to an open question is typed although there is a draft; Codex and OpenCode take it in the dialog. Claude Code
+leaves the keys to the prompt until the draft is sent or cleared, and says so on the screen. The pod refuses the answer
+then, and the question stays open for it.
+
+Limits:
+
+- Cursor and OpenClaw have no prompt hook, so nothing is checked there.
+- A message from the web app joins a draft in the prompt, so the chat says to send or clear the draft first.
+- The pod believes `menu: true`. When somebody answers a menu in the terminal at the same moment, a digit from the
+  page's card can land in the prompt without being counted.
+- New hub, pod from before this: replies are typed as before. Old hub, new pod: nothing is typed either, but the old hub
+  says "answer this dialog in the session" or "Could not confirm submission", because it does not know the reason.
+
 A schedule has no single conversation to resume. Start an interactive copy with
 automatic approval off and reuse it for three minutes to group quick replies.
 Converting the schedule would remove future runs.

@@ -477,6 +477,7 @@ public partial class SharedTelegramTests
     public class Sessions : DispatchProxy
     {
         public bool Offline { get; set; }
+        public AgentKind Agent { get; set; } = AgentKind.Claude;
         public bool StoreOffline { get; set; }
         public System.Collections.Concurrent.ConcurrentBag<string> MaskedFor { get; } = [];
         private Func<string, string> OwnerMask(string owner)
@@ -495,7 +496,7 @@ public partial class SharedTelegramTests
                 ((IReadOnlyList<string>)args![1]!).Select(t => t.Replace("private-value", "***")).ToArray()),
             nameof(ISessionService.MaskSessionSecretsAsync) => Task.FromResult(((string)args![1]!).Replace("private-value", "***")),
             nameof(ISessionService.TouchActivityAsync) or nameof(ISessionService.ClearQuestionAsync) => Task.CompletedTask,
-            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", Agent = AgentKind.Claude, PodIp = "127.0.0.1", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
+            nameof(ISessionService.GetSessionAsync) => Task.FromResult(new SessionInfo { Id = "s", Agent = Agent, PodIp = "127.0.0.1", Owner = "owner", Title = "Session", Phase = "Running", Mode = SessionMode.Interactive }),
             _ => throw new InvalidOperationException(method?.Name)
         };
     }

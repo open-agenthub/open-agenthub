@@ -327,14 +327,16 @@ function reportMenu(menu) {
 // Keys for the CLI as a person would press them, one message each with a short gap: a TUI that
 // handles one key per read would otherwise see only the first of several sent together.
 const KEY_GAP_MS = 40
-function sendKeys(keys) {
+// `menu` tells the runtime that they go to the menu on the screen and leave nothing in the prompt: a reply from a chat
+// is not typed after keys that may have left a draft there (#1210). Not so for the row of keys a person presses.
+function sendKeys(keys, { menu = true } = {}) {
   const socket = ws
   if (!canSend.value || socket?.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Agent is disconnected'))
   fileSubmission?.typed?.()
   return keys.reduce((previous, key, index) => previous.then(() => new Promise((resolve, reject) => {
     const write = () => {
       if (socket !== ws || socket.readyState !== WebSocket.OPEN) return reject(new Error('Agent is disconnected'))
-      socket.send(JSON.stringify({ type: 'input', data: key }))
+      socket.send(JSON.stringify({ type: 'input', data: key, ...(menu && { menu: true }) }))
       resolve()
     }
     if (index === 0) write()
