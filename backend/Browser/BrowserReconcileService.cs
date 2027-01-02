@@ -72,7 +72,7 @@ public sealed class BrowserReconcileService(
 
             await using var distributedLock = await sessionLock.AcquireAsync(lease.SessionId, ct);
             var currentLease = await leases.GetBySessionAsync(lease.SessionId, ct);
-            if (currentLease?.LeaseId != lease.LeaseId) continue;
+            if (currentLease?.LeaseId != lease.LeaseId || currentLease.Phase != lease.Phase) continue;
 
             var pod = await cluster.GetAsync(_namespace, lease.SessionId, ct);
             if (pod is not null && !string.Equals(pod.LeaseId, lease.LeaseId, StringComparison.Ordinal))
@@ -98,6 +98,13 @@ public sealed class BrowserReconcileService(
             else if (lease.Phase == BrowserPhase.Pending && pod is { Ready: true, PodIp: not null })
             {
                 await leases.SetRunningAsync(lease.LeaseId, pod.PodIp, ct);
+            }
+            // A waiter may have adopted this generation since we listed it. Only a start
+            // refreshes a Pending lease, so ordinary status reads cannot postpone cleanup.
+            else if (currentLease.Phase == BrowserPhase.Pending &&
+                DateTime.UtcNow - currentLease.UpdatedAt > TimeSpan.FromSeconds(_options.StartupTimeoutSeconds) + TimeSpan.FromMinutes(5))
+            {
+                await FailAsync(currentLease, "startup_timeout", ct);
             }
         }
 

@@ -300,18 +300,42 @@ sender matching the owner's link or an authorised Slack writer can do this.
 A group link alone cannot identify who requested the restart. Check access again
 before sending to the pod because startup can take time.
 
-Partition the bounded queue by session so a slow start leaves other receivers
-available. Hold the session expiry lock through delivery and re-read persisted
-state under the lock. A second request can then use the same running session.
+Each session has a queue of its own (#937). Rejected: a few lanes that sessions share by their hash. One agent that
+did not get ready then held up the replies to other sessions for three minutes each, and nobody was told. Four
+sessions per replica start for chats at the same time. That bound covers the start alone: an agent that is waited for
+costs the cluster nothing, and four that never get ready would otherwise hold every place. The owner's limit of
+running sessions applies as well. At most 32 replies wait per replica and 8 per owner, so that one person's sessions
+cannot take everybody's places; over the bounds the answer says so. Whoever waits longer than five seconds is
+told once.
+
+Two locks per session, always in this order: the **chat delivery**, held until the message is in, and the
+**lifecycle lock**, held only while the session is converted and started (#903). The first lets one reply at a time into
+the session, across replicas, and lets a burst restart it once. Replies keep their order within a replica. Between
+replicas they do not: each has a queue of its own, and whoever gets the lock first goes first. Pause and the settings need only the second, so they work
+while a message waits; a pause ends the wait, and the chat says that the message was not delivered. The expiry
+sweep tries both in the same order and leaves the session for its next pass when one is taken. Nobody who holds the
+lifecycle lock asks for the delivery, so the two cannot wait for each other. Rejected: one lock through the delivery,
+which refused every action on the session for up to three minutes. Re-read persisted state under the lifecycle lock.
+
+An owner handover does not look at the delivery. It refuses a session with a live pod, and one that lost its pod it
+moves as paused and with a new callback token. The session is read once more right before the message is sent; a
+message that leaves even later carries the old token, which a pod of the new owner refuses. A message is noted for an
+answer only while the session belongs to its owner, in one statement that holds the session's row. Otherwise a late
+message of the old owner would take the row of the new owner's chat, and an answer waiting there would be lost.
+
 Do not retry ambiguous submissions or inject into an unready prompt. The CLI
 resume command deliberately omits the original prompt, so passing a new initial
-prompt on resume would lose the reply. Use the runtime's prompt readiness checks.
+prompt on resume would lose the reply. Use the runtime's prompt readiness checks. The same message tried again counts as
+one prompt in the completion store.
 
 A schedule has no single conversation to resume. Start an interactive copy with
 automatic approval off and reuse it for three minutes to group quick replies.
-Converting the schedule would remove future runs. The queue is in memory, so a
-backend restart during startup can interrupt delivery. Check the conversation
-before retrying a message whose delivery is uncertain.
+Converting the schedule would remove future runs.
+
+The queue is in memory. When the hub shuts down, whoever still waits is told that the message was not delivered,
+all at the same time and once per person and chat for several messages. One that
+is just being handed over gets ten seconds to finish, because "not delivered" would be a guess. A crash loses the
+queue without a word. Check the conversation before retrying a message whose delivery is uncertain.
 
 ## Files in follow-ups (#660)
 
