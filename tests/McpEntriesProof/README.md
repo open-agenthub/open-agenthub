@@ -1,7 +1,7 @@
 # Mixed MCP entries at startup
 
 Run from the repository root in an isolated Linux session with the image's
-`/opt/session-agent/node_modules`, Node, Codex on PATH, the Cursor installer
+`/opt/session-agent/node_modules`, Node, Codex in `/usr/local/bin` or named by CODEX_CLI, the Cursor installer
 in a disposable home and a scratch directory outside the checkout. Install
 proot at `$S/bin/proot` and the image's OpenClaw version with
 `npm install --ignore-scripts -g --prefix "$S/oc" openclaw@2026.7.1-2`.

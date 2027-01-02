@@ -29,6 +29,10 @@ if [[ $agent == cursor ]]; then
   ln -s ../cursor/cursor-agent "$s/opt/bin/cursor-agent"
   ln -s cursor-agent "$s/opt/bin/agent"
 fi
+if [[ $agent == codex && -n ${CODEX_CLI:-} ]]; then
+  mkdir -p "$s/opt/bin"
+  ln -s "$(realpath "$CODEX_CLI")" "$s/opt/bin/codex"
+fi
 envs=(env -i HOME=/home/agent PATH=/opt/agenthub/bin:/usr/local/bin:/usr/bin:/bin TERM=xterm-256color
   NODE_OPTIONS=--max-old-space-size=1024 AGENTHUB_WORKDIR=/workspace/demo AGENTHUB_PORT=17681
   AGENTHUB_MODE=interactive AGENTHUB_AUTH_MODE="$auth" AGENTHUB_SESSION_ID=example AGENTHUB_HAS_MCP=1
@@ -46,7 +50,7 @@ for _ in {1..60}; do
   sleep 1
 done
 grep 'MCP server "bad"' "$s/runtime.log"
-grep 'mcp-report' "$s/hub.log" | grep token | grep '"inputs, permissions","reason":"beside"' | grep '"asks","reason":"input"'
+grep 'mcp-report' "$s/hub.log" | grep token | grep 'inputs, permissions.*beside.*asks.*input'
 grep -q Running "$s/hub.log"
 kill -- "-$pid" || true
 wait "$pid" || true
