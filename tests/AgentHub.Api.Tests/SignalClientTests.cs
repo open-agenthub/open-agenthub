@@ -67,8 +67,8 @@ public class SignalClientTests
         var log = new Lines();
         var services = new ServiceCollection();
         services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(log));
+        AgentHub.Api.Services.OutgoingRequestLog.Register(services);
         SignalClient.AddHttpClient(services);
-        services.AddHttpClient("other");
         await using var provider = services.BuildServiceProvider();
         var http = provider.GetRequiredService<IHttpClientFactory>();
         var client = new SignalClient(http, new SignalOptions { Enabled = true, ApiUrl = app.Urls.Single(), Number = "+15550000" },
@@ -76,9 +76,13 @@ public class SignalClientTests
         await client.SendAsync("+15550100", "hello", default);
         await client.TryDeleteAsync("+15550100", "1752900000001", default);
         Assert.DoesNotContain(log.Written, line => line.Contains("1555"));
+        // What the hub writes for every client, so that a failed request to the service leaves a trace.
+        foreach (var method in new[] { "POST", "DELETE" })
+            Assert.Equal(status >= 400 ? 1 : 0, log.Written.Count(line => line == $"{method} request to 127.0.0.1 was answered with {status}"));
 
-        // The control: another client of the factory does write the address.
-        using var _ = await http.CreateClient("other").GetAsync(app.Urls.Single() + "/v1/remote-delete/%2B15550000");
+        // The control: a client without the hub's log does write the address.
+        await using var plain = new ServiceCollection().AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(log)).AddHttpClient().BuildServiceProvider();
+        using var _ = await plain.GetRequiredService<IHttpClientFactory>().CreateClient().GetAsync(app.Urls.Single() + "/v1/remote-delete/%2B15550000");
         Assert.Contains(log.Written, line => line.Contains("15550000"));
     }
 
