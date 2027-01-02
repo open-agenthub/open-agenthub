@@ -32,7 +32,7 @@ start() { docker rm -f service >/dev/null 2>&1 || true; run -d --name service "$
 start_old() { docker rm -f service >/dev/null 2>&1 || true; run -d --name service "${rights[@]}" -e MODE=json-rpc -v "$work/account:$home" "$old" >/dev/null; }
 answers() { until_ok docker exec service curl -sf http://127.0.0.1:8080/v1/about && echo yes || echo no; }
 says() { # <text>: the newest lines of signal-cli, wherever the image writes them
-  for _ in $(seq 20); do { docker logs service 2>&1; docker exec service sh -c 'cat /var/log/signal-cli-json-rpc-1/*.log 2>/dev/null'; } | grep -qF "$1" && { echo yes; return; }; sleep 2; done; echo no; }
+  for _ in $(seq 20); do { docker logs service 2>&1; docker exec service sh -c 'cat /var/log/signal-cli-json-rpc-1/*.log 2>/dev/null' || true; } | grep -F "$1" >/dev/null && { echo yes; return; }; sleep 2; done; echo no; }
 loaded='Error while checking account' refused='Config file was created by a more recent version'
 
 # ---- why /run is prepared

@@ -52,7 +52,7 @@ node "$here/account.mjs" "$work/account"; sudo cp -r "$work/account/data" "$volu
 
 name=deployment/agenthub-signal-cli copy=$volume/data-before-0.14.8
 ready() { k rollout status $name --timeout=240s >/dev/null 2>&1 && until_ok k exec $name -c signal-cli -- curl -sf http://127.0.0.1:8080/v1/about && echo yes || echo no; }
-says() { for _ in $(seq 20); do { k logs $name -c signal-cli 2>/dev/null; k exec $name -c signal-cli -- sh -c 'cat /var/log/signal-cli-json-rpc-1/*.log 2>/dev/null' 2>/dev/null; } | grep -qF "$1" && { echo yes; return; }; sleep 2; done; echo no; }
+says() { for _ in $(seq 20); do { k logs $name -c signal-cli 2>/dev/null; k exec $name -c signal-cli -- sh -c 'cat /var/log/signal-cli-json-rpc-1/*.log 2>/dev/null' 2>/dev/null || true; } | grep -F "$1" >/dev/null && { echo yes; return; }; sleep 2; done; echo no; }
 down() { k scale $name --replicas=0 >/dev/null; k wait --for=delete pod -l app=agenthub-signal-cli --timeout=120s >/dev/null 2>&1 || true; }
 loaded='Error while checking account' refused='Config file was created by a more recent version'
 
