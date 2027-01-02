@@ -79,7 +79,7 @@ async function keepEntered() {
 async function remove(index) {
   const left = drafts.value.filter((_, other) => other !== index)
   drafts.value = left.length ? left : [createDraft()]
-  at.value = Math.min(at.value > index ? at.value - 1 : at.value, drafts.value.length - 1)
+  at.value = Math.max(0, Math.min(at.value > index ? at.value - 1 : at.value, left.length - 1))
   await nextTick()
   root.value?.querySelector('[data-mcp-paste]')?.focus()
 }
@@ -93,9 +93,15 @@ async function toFirstError() {
   await nextTick()
   root.value?.querySelector('[aria-invalid="true"]')?.focus()
 }
+// A session keeps its servers under their names, so the second one would replace the first.
+function sameName(one) {
+  if (!drafts.value.some(other => other !== one && !untouched(other) && other.name.trim() === one.name.trim())) return false
+  one.errors = { ...one.errors, name: 'Another server of this session has this name.' }
+  return true
+}
 /** Whether these servers can be used as they are. If not, the first mistake is shown and has the focus. */
 function check(list) {
-  const wrong = list.find(one => !validate(one))
+  const wrong = list.find(one => !validate(one) || props.removable && sameName(one))
   if (!wrong) return true
   at.value = drafts.value.indexOf(wrong)
   toFirstError()

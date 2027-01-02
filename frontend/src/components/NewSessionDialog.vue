@@ -79,6 +79,7 @@ const agentChoices = ref(filterAgentOptions([]))
 // Saved MCP servers from the personal library (own + org + shared with me).
 const savedMcpServers = ref([])
 const selectedMcpIds = ref([])
+const mcp = ref(null)
 const ephemeralUrl = ref('')
 const ephemeralName = ref('')
 const ephemeralSaveToLibrary = ref(false)
@@ -442,6 +443,8 @@ async function submit() {
     void jump('[data-system-prompt]')
     return
   }
+  // The section puts the focus on the mistake.
+  if (mcp.value && !mcp.value.check()) { error.value = 'Check the MCP servers of this session.'; return }
   if (form.value.mcpConfigJson.trim()) {
     try { JSON.parse(form.value.mcpConfigJson) }
     catch { error.value = 'MCP config is not valid JSON.'; void jump('[data-mcp-config]'); return }
@@ -651,7 +654,7 @@ async function submit() {
           </fieldset>
         </div>
       </div>
-      <McpSection :project="selectedProject" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+      <McpSection ref="mcp" :project="selectedProject" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
         v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="form.mcpConfigJson" />
       <DeveloperSettings ref="developer" class="development" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: needsPrompt })">
         <div class="card sect" data-new-secrets>

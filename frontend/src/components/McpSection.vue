@@ -1,6 +1,9 @@
 <script setup>
 // The MCP servers of one session, the same block when a session is created and when it is edited (#857).
-import { computed } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import McpDraftsEditor from './McpDraftsEditor.vue'
+import { createDraft, untouched } from '../lib/mcp-draft.js'
+import { besideServers, readDocument, writeDocument } from '../lib/mcp-session.js'
 import { mcpBadgeLabel } from '../lib/agent.js'
 import { mcpProblemLabel } from '../lib/project-mcp.js'
 
@@ -17,6 +20,57 @@ const name = defineModel('name', { type: String, default: '' })
 const saveToLibrary = defineModel('saveToLibrary', { type: Boolean, default: false })
 const json = defineModel('json', { type: String, default: '' })
 
+// Saved with the session as one text. It is the form's as long as the form can hold it, else it stays a text.
+const STORED = 'Stored as written with this session. Its agent can read the values, and so can the agents of sessions it starts. People you share the session with do not see them here, but can get them from the agent.'
+const drafts = ref([])
+const at = ref(0)
+const asText = ref(false)
+const editor = ref(null)
+const section = ref(null)
+let original = ''
+let written = null
+function load(text) {
+  const read = readDocument(text)
+  original = text
+  asText.value = read === null
+  drafts.value = read || []
+  at.value = 0
+}
+watch(json, text => { if (text !== written) load(text) }, { immediate: true })
+watch(drafts, () => { if (!asText.value) json.value = written = writeDocument(drafts.value, original) }, { deep: true })
+const beside = computed(() => besideServers(json.value))
+const filled = () => drafts.value.filter(one => !untouched(one))
+
+const focusOn = async selector => { await nextTick(); section.value?.querySelector(selector)?.focus() }
+function add() {
+  // Another empty one would only be in the way of the first.
+  const empty = drafts.value.findIndex(untouched)
+  if (empty >= 0) { at.value = empty; return focusOn('[data-mcp-name]') }
+  const first = !drafts.value.length
+  drafts.value = [...drafts.value, createDraft()]
+  at.value = drafts.value.length - 1
+  focusOn(first ? '[data-mcp-paste]' : '[data-mcp-name]')
+}
+function toText() {
+  if (!check()) return
+  written = json.value
+  asText.value = true
+  focusOn('[data-mcp-config]')
+}
+const textProblem = ref('')
+function toForm() {
+  textProblem.value = ''
+  load(json.value)
+  if (asText.value) { textProblem.value = 'The form cannot show this. It needs valid JSON with an "mcpServers" object.'; return focusOn('[data-mcp-config]') }
+  focusOn('[data-mcp-name], [data-mcp-add-own]')
+}
+/** Whether the form can be saved; if not, the first mistake has the focus. */
+function check() {
+  if (props.projectOnly || asText.value || !drafts.value.length) return true
+  return editor.value.check(filled())
+}
+defineExpose({ check })
+
 const ownNames = computed(() => {
   const names = props.servers.filter(s => selected.value.includes(s.id)).map(s => s.name)
   if (url.value.trim() && name.value.trim()) names.push(name.value.trim())
@@ -25,7 +79,7 @@ const ownNames = computed(() => {
 })
 </script>
 <template>
-  <section class="mcp" aria-labelledby="mcp-section" data-mcp-section>
+  <section ref="section" class="mcp" aria-labelledby="mcp-section" data-mcp-section>
     <h2 id="mcp-section">MCP servers</h2>
     <p class="lead">Tools and data the agent can use besides its own.</p>
     <div v-if="project?.mcpServers?.length" class="field" data-project-mcp-servers>
@@ -52,9 +106,22 @@ const ownNames = computed(() => {
         <label class="check"><input type="checkbox" v-model="saveToLibrary" data-ephemeral-save /><span>Save to my library</span></label>
       </div>
     </div>
-    <div class="field">
-      <label for="mcp-json">Extra tools <span class="dim">— MCP servers the agent can use (.mcp.json), empty = none</span></label>
-      <textarea id="mcp-json" data-mcp-config v-model="json" class="mono" placeholder='{ "mcpServers": { "docs": { "url": "https://mcp.example.com/sse" } } }'></textarea>
+    <div class="field own" data-mcp-own>
+      <p class="from">For this session only</p>
+      <template v-if="asText">
+        <label for="mcp-json">Configuration <span class="dim">— a whole .mcp.json, empty = none</span></label>
+        <textarea id="mcp-json" data-mcp-config v-model="json" class="mono" rows="9" spellcheck="false" :aria-invalid="!!textProblem" placeholder='{ "mcpServers": { "docs": { "url": "https://mcp.example.com/mcp" } } }'></textarea>
+        <p v-if="textProblem" class="problem" role="alert" data-mcp-text-problem>{{ textProblem }}</p>
+        <button type="button" data-mcp-as-form @click="toForm">Show as a form</button>
+      </template>
+      <template v-else>
+        <McpDraftsEditor v-if="drafts.length" ref="editor" v-model:drafts="drafts" v-model:at="at" :others="servers.filter(s => selected.includes(s.id))" :stored="STORED" removable />
+        <p v-if="beside.length" class="hint" data-mcp-beside>Stored, but not used by the session: {{ beside.join(', ') }}. Only the servers are.</p>
+        <div class="own-actions">
+          <button type="button" data-mcp-add-own @click="add">{{ drafts.length ? 'Add another server' : 'Add an MCP server' }}</button>
+          <button type="button" class="ghost" data-mcp-as-text @click="toText">Edit all as JSON</button>
+        </div>
+      </template>
     </div>
     </template>
   </section>
@@ -67,6 +134,9 @@ const ownNames = computed(() => {
 .from { margin: 0 0 6px; color: var(--strong); font-size: 13px; font-weight: 600; }
 .mcp ul { margin: 0; padding-left: 20px; color: var(--text); font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .problem { display: block; font-size: 12px; }
+.own { padding-top: 6px; }
+.own-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hint { margin: 0 0 12px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .dim { color: var(--faint); font-weight: 400; }
 .mono { font-family: var(--mono); font-size: 13px; }
 .check { display: flex; align-items: center; gap: 10px; min-height: 24px; margin: 0 0 6px; font-size: 13px; color: var(--text); cursor: pointer; }
@@ -75,5 +145,5 @@ const ownNames = computed(() => {
 .ephemeral-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 8px; }
 .ephemeral-row .check { margin: 0; }
 .ephemeral-row input[data-ephemeral-name] { width: 180px; max-width: 100%; }
-@media (pointer: coarse), (max-width: 760px) { .check, input:not([type="checkbox"]) { min-height: 44px; } }
+@media (pointer: coarse), (max-width: 760px) { .check, .own button, input:not([type="checkbox"]) { min-height: 44px; } }
 </style>

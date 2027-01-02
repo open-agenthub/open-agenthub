@@ -104,6 +104,7 @@ const agentChoices = computed(() => filterAgentOptions(allowedAgents.value, { in
 // Saved MCP servers from the personal library (own + org + shared with me).
 const savedMcpServers = ref([])
 const selectedMcpIds = ref([])
+const mcp = ref(null)
 const ephemeralUrl = ref('')
 const ephemeralName = ref('')
 const ephemeralSaveToLibrary = ref(false)
@@ -245,6 +246,7 @@ const showSecrets = () => showField(formBox.value.querySelector('[data-edit-secr
 async function save() {
   error.value = scheduled.value ? '' : systemPromptError(f.value.systemPrompt)
   if (error.value) { void showError(); return }
+  if (mcp.value && !mcp.value.check()) { error.value = 'Check the MCP servers of this session.'; return }
   busy.value = true
   if (f.value.mcpConfigJson.trim()) {
     try { JSON.parse(f.value.mcpConfigJson) }
@@ -442,7 +444,7 @@ async function save() {
         </div>
       </template>
 
-      <McpSection v-if="!scheduled || selectedProject?.mcpServers?.length" :project="selectedProject" :project-only="scheduled" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
+      <McpSection ref="mcp" v-if="!scheduled || selectedProject?.mcpServers?.length" :project="selectedProject" :project-only="scheduled" :servers="savedMcpServers" v-model:selected="selectedMcpIds" v-model:url="ephemeralUrl"
         v-model:name="ephemeralName" v-model:save-to-library="ephemeralSaveToLibrary" v-model:json="f.mcpConfigJson" />
       <DeveloperSettings ref="developer" :connected="connected" :note="developerNote({ repos, secrets: chosen, unattended: automated, scheduled })">
         <div class="card sect" data-edit-secrets>
