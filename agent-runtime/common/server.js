@@ -1833,6 +1833,23 @@ function createCommonServer(options = {}) {
 
   let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
   let effortDropped = env.AGENTHUB_EFFORT_DROPPED === '1';
+  async function startRoutine() {
+    let offered = false;
+    try {
+      const catalog = await modelCatalog.get();
+      offered = catalog.state === 'ok' && catalog.models.some(row =>
+        row.id === env.AGENTHUB_MODEL_NAME && row.capabilities?.reasoningEfforts?.includes(env.AGENTHUB_MODEL_EFFORT));
+    } catch { /* An unavailable catalog must not cost the person a scheduled run. */ }
+    if (shuttingDown || runtimeDraining || term) return;
+    if (!offered) {
+      delete env.AGENTHUB_MODEL_EFFORT;
+      delete agentEnv.AGENTHUB_MODEL_EFFORT;
+      effortDropped = true;
+    }
+    try { startAgent(true); }
+    catch { handleAgentExit(1); }
+  }
+
   function startAgent(allowResume) {
     if (waitingForFiles) return;
     if (effortDropped) {
@@ -3561,6 +3578,12 @@ function createCommonServer(options = {}) {
   // the copy the hub kept before starting the agent, so the history is there for the
   // first client and stays part of what we persist from here on.
   restoreScrollback(() => catchUpTranscript(() => {
+    // A schedule can outlive the account's model list. Probe only on its initial
+    // launch, so interactive starts and account restarts remain synchronous.
+    if (env.AGENTHUB_RUN_UID && env.AGENTHUB_MODEL_EFFORT) {
+      void startRoutine();
+      return;
+    }
     if (!waitingForFiles) return startAgent(true);
     void require('./start-files').waitForStartFiles({
       url: callback + '/start-files', headers: { ...hubHeaders, 'X-Agent-Launch': env.AGENTHUB_MODEL_LAUNCH },

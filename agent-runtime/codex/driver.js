@@ -107,6 +107,7 @@ function buildCommand(env, allowResume) {
   }
 
   const args = ['exec', ...EXEC_FLAGS];
+  if (env.AGENTHUB_MODEL_EFFORT) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(env.AGENTHUB_MODEL_EFFORT));
   if (restoredResume) args.push('resume', resumeTarget(env), ...resumeModelArgs(env));
   // `exec` reads a lone "-" as "take the task from stdin", also behind the separator, and would
   // wait for ever on a terminal nobody types into.
@@ -127,7 +128,7 @@ function isResumeCommand(command) {
   }
   if (command.cmd !== 'codex') return false;
   if (args[0] !== 'exec') return isTuiResume(args);
-  const at = EXEC_FLAGS.length + 1;
+  const at = resumeOffset(args, EXEC_FLAGS.length + 1);
   const withModel = args[at + 2] === '--model' && typeof args[at + 3] === 'string' && args[at + 3].length > 0;
   return args.length === at + (withModel ? 4 : 2) && EXEC_FLAGS.every((flag, index) => args[index + 1] === flag) &&
     args[at] === 'resume' && isResumeArgument(args[at + 1]);

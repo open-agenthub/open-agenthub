@@ -127,3 +127,25 @@ test('the idle activity timer publishes a terminal-only change without a new tur
     assert.ok(socket.sent.some(frame => frame.includes('"effort":"' + level + '"')));
   }
 });
+
+for (const agent of ['Claude', 'Codex']) {
+  for (const result of ['available', 'removed', 'offline']) {
+    test(agent + ' checks the saved effort for this run: ' + result, async () => {
+      const driver = require('../../' + agent.toLowerCase() + '/driver');
+      const harness = createHarness({
+        AGENTHUB_MODE: 'autonomous', AGENTHUB_RUN_UID: 'run', AGENTHUB_MODEL_NAME: 'current',
+        AGENTHUB_MODEL_EFFORT: 'high', AGENTHUB_PROMPT: 'Hello'
+      }, { name: agent, buildCommand: driver.buildCommand }, {
+        modelCatalog: { async get() {
+          if (result === 'offline') throw new Error('offline');
+          const reasoningEfforts = result === 'available' ? ['high'] : ['medium'];
+          return { state: 'ok', models: [{ id: 'current', capabilities: { reasoningEfforts } }] };
+        } }
+      });
+      await until(() => harness.spawns.length === 1, 'scheduled start');
+      assert.equal(harness.spawns[0].args.includes(agent === 'Claude' ? 'high' : 'model_reasoning_effort="high"'),
+        result === 'available');
+      harness.signals.SIGTERM();
+    });
+  }
+}

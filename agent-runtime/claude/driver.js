@@ -124,7 +124,7 @@ function buildCommand(env, allowResume) {
     } catch {}
   }
   const args = [...providerAddress.args(env, setupToken.inUse())];
-  if (mode === 'interactive' && env.AGENTHUB_MODEL_EFFORT) args.push('--effort', env.AGENTHUB_MODEL_EFFORT);
+  if (env.AGENTHUB_MODEL_EFFORT) args.push('--effort', env.AGENTHUB_MODEL_EFFORT);
 
   if (env.AGENTHUB_MCP_CONFIG) args.push('--mcp-config', env.AGENTHUB_MCP_CONFIG);
   else if (env.AGENTHUB_HAS_MCP === '1') args.push('--mcp-config', '/secrets/mcp/mcp.json');
