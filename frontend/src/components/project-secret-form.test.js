@@ -104,7 +104,7 @@ it('only checks again until the library answers, then keeps the unsaved value', 
   await submit(w)
   expect(w.get('form .primary').text()).toBe('Check again')
   await submit(w)
-  expect(w.text()).toContain('It was not saved')
+  expect(w.text()).toContain('It is not in your library')
   expect(w.get('input[type=password]').element.value).toBe('sample text')
   expect(api.upsertSecret).toHaveBeenCalledTimes(1)
   w.unmount()

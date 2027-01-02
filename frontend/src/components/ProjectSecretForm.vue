@@ -52,7 +52,7 @@ async function checkCreation() {
     emit('library', library)
     uncertain.value = false
     if (!found.length) {
-      error.value = 'It was not saved. You can try saving again.'
+      error.value = 'It is not in your library. You can save again.'
       return
     }
     value.value = ''
