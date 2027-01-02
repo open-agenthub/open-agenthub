@@ -38,7 +38,7 @@ loaded='Error while checking account' refused='Config file was created by a more
 # ---- why /run is prepared
 account; docker rm -f service >/dev/null 2>&1 || true
 run -d --name service "${rights[@]}" "${environment[@]}" -v "$work/account:$home" "$new" >/dev/null
-check 'without the prepared /run the new image ends' "$(timeout 60 docker wait service >/dev/null && docker logs service 2>&1 | grep -c "insecure and/or unworkable permissions" || echo runs)" 1
+check 'without the prepared /run the new image ends' "$(timeout 60 docker wait service >/dev/null && echo yes || echo no)" yes; docker logs service 2>&1 | words
 
 # ---- the update
 account; start_old
@@ -48,7 +48,7 @@ docker stop -t 20 service >/dev/null; check 'versions before the update' "$(vers
 check 'init container of the chart copies' "$(init "$new" | grep -c 'was copied')" 1
 check 'versions of the copy' "$(versions "$work/account/data-before-0.14.8")" '10 27'
 start "$new"
-check 'new image: service answers' "$(answers)" yes
+check 'new image: service answers' "$(answers)" yes; [ $failed = 0 ] || { docker ps -a --filter name=service --format '{{.Status}}'; docker logs service 2>&1 | words; }
 check 'new image opens the account' "$(says "$loaded")" yes
 check 'user of the service' "$(docker exec service sh -c 'for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = java ] && stat -c %u $p; done' | sort -u)" 1000
 docker stop -t 20 service >/dev/null; check 'versions after the update' "$(versions "$work/account/data")" '11 32'

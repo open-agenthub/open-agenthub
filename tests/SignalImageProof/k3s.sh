@@ -59,7 +59,7 @@ loaded='Error while checking account' refused='Config file was created by a more
 k apply -f "$work/old.yaml" >/dev/null; check 'old chart: service answers' "$(ready)" yes; check 'opens the account' "$(says "$loaded")" yes
 check 'versions before the update' "$(versions "$volume/data")" '10 27'
 
-k apply -f "$work/new.yaml" >/dev/null; check 'update: service answers' "$(ready)" yes
+k apply -f "$work/new.yaml" >/dev/null; check 'update: service answers' "$(ready)" yes; [ $failed = 0 ] || { k get pods; k logs $name -c signal-cli | words; }
 check 'the account was copied' "$(k logs $name -c keep-account | grep -c 'was copied')" 1
 check 'versions of the copy' "$(versions "$copy")" '10 27'
 check 'owner and rights of the copy are those of the account' "$(sudo stat -c '%u %a' "$copy/100001")" "$(sudo stat -c '%u %a' "$volume/data/100001")"

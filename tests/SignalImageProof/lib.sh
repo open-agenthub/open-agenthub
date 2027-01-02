@@ -2,6 +2,8 @@
 failed=0
 check() { if [ "$2" = "$3" ]; then echo "PASS $1: $2"; else echo "FAIL $1: $2 instead of $3"; failed=1; fi; }
 until_ok() { for _ in $(seq "${TRIES:-60}"); do "$@" >/dev/null 2>&1 && return 0; sleep 2; done; return 1; }
+# What the start program says when a service does not come up. Numbers of accounts are taken out.
+words() { sed -E 's/\+[0-9]+/+.../g; s/^/    | /' | head -n 30; }
 finish() { if [ $failed = 0 ]; then echo 'ALL PASS'; else exit 1; fi; }
 # <folder>: "<version of the account file> <version of the database>". A copy is opened, because opening can write.
 versions() {
