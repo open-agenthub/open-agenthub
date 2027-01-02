@@ -253,7 +253,8 @@ The way back:
 2. On the volume, first check that `data-before-0.14.8` holds `accounts.json` and an account file. Then rename `data` to a
    name that is still free, such as `data-after-1`, and `data-before-0.14.8` to `data`. With a name that exists, `mv`
    would put the folder inside it.
-3. Roll back the chart, or set `chat.signal.image` to the image before.
+3. Roll back the chart, or set `chat.signal.image` to the image before. The second only works until the release after this
+   one.
 
 The copy is a way back only for accounts that were in the older format when it was made. An account that an image of one's
 own had raised before is in it as it was, raised.
