@@ -9,6 +9,7 @@ const test = require('node:test');
 const driver = require('../../opencode/driver');
 const { validateDriver } = require('../../common/driver-contract');
 const { assertTaskIsText } = require('../../common/prompt-argument');
+const RUN = path.join(__dirname, '..', '..', 'opencode', 'run-task.sh');
 
 function environment(overrides = {}) {
   return {
@@ -68,7 +69,7 @@ test('subscription login runs in the PTY before the TUI', () => {
 test('unattended modes use opencode run without bypassing the policy plugin', () => {
   for (const mode of ['autonomous', 'scheduled']) {
     const command = driver.buildCommand(environment({ AGENTHUB_MODE: mode, AGENTHUB_PROMPT: 'task' }), true);
-    assert.deepEqual(command, { cmd: 'opencode', args: ['run', '--', 'task'] });
+    assert.deepEqual(command, { cmd: 'bash', args: [RUN], taskOnStdin: true });
     // --auto (and its aliases) would approve whatever the plugin let through *and* anything it
     // never saw; approval belongs to the plugin alone.
     assert.ok(!command.args.some(arg => /auto|yolo|skip-permissions/.test(arg)));
@@ -76,7 +77,7 @@ test('unattended modes use opencode run without bypassing the policy plugin', ()
   const resumed = driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'task', AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1'
   }), true);
-  assert.deepEqual(resumed.args, ['run', '--continue', '--', 'task']);
+  assert.deepEqual(resumed.args, [RUN, '--continue']);
   assert.equal(driver.isResumeCommand(resumed), true);
 });
 
@@ -117,7 +118,29 @@ test('installCredential writes the hub file and the next start refreshes the con
 
   driver.installCredential({ ...env, AGENTHUB_MODE: 'autonomous' }, body, target, fs);
   const unattended = { ...env, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'task', AGENTHUB_OPENCODE_REFRESH_CONFIG: '1' };
-  assert.deepEqual(driver.buildCommand(unattended, true).args, [refresh, 'run', '--continue', '--', 'task']);
+  assert.deepEqual(driver.buildCommand(unattended, true).args, [refresh, RUN, '--continue']);
+});
+
+test('an unattended run gets its task on standard input as it is, and nowhere else', t => {
+  const os = require('node:os'), { spawnSync } = require('node:child_process');
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'opencode-task-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(bin, 'opencode'), '#!/bin/sh\nprintf "%s\\n" "$@" > "$SEEN.args"\ncat > "$SEEN.task"\n', { mode: 0o755 });
+  const seen = path.join(bin, 'seen');
+  for (const task of ['42', 'fix 3 bugs', 'say "hi" to {"a": "b c"}', '  two  spaces ', 'one\ntwo\n', '--help', 'it\'s $HOME `id` \\ %s', '']) {
+    for (const [refresh, resumed] of [['', '0'], ['', '1'], ['1', '0'], ['1', '1']]) {
+      const env = environment({ PATH: bin + ':' + process.env.PATH, HOME: bin, SEEN: seen, AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: task,
+        AGENTHUB_RESUME: resumed, AGENTHUB_STATE_RESTORED: resumed, AGENTHUB_OPENCODE_REFRESH_CONFIG: refresh, AGENTHUB_OPENCODE_CONFIG: path.join(bin, 'config.json') });
+      const command = driver.buildCommand(env, true);
+      // A shell that prints each command must not print the task.
+      const run = spawnSync(command.cmd, command.args, { env: { ...env, SHELLOPTS: 'xtrace' }, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(fs.readFileSync(seen + '.task', 'utf8'), task);
+      assert.equal(fs.readFileSync(seen + '.args', 'utf8'), resumed === '1' ? 'run\n--continue\n' : 'run\n');
+      // A very short one can stand in the name of the folder by chance.
+      if (task.length > 4) assert.ok(!(command.args.join(' ') + run.stdout + run.stderr).includes(task), run.stderr);
+    }
+  }
 });
 
 test('another version than the image has does not start, before a sign-in or a resume either', t => {

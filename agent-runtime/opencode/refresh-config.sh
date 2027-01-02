@@ -8,4 +8,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # keeps the old config rather than the session from starting.
 node "$SCRIPT_DIR/user-config.js" "${AGENTHUB_OPENCODE_CONFIG:-$HOME/.config/opencode/opencode.json}" \
   || echo "[opencode] could not refresh the session config after the account switch." >&2
+# An unattended run has one way to start, with or without a switched account.
+if [ "${1:-}" = "$SCRIPT_DIR/run-task.sh" ]; then exec bash "$@"; fi
 exec opencode "$@"
