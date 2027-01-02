@@ -17,10 +17,6 @@ public sealed class N8nNotifier : INotifier
 
     private readonly AgentHub.Api.Chat.ChatTitles _titles;
 
-    /// <summary>Whoever knows the webhook's address can call it. The client factory writes the path of every request into
-    /// the log, so its loggers are left out.</summary>
-    public static void Register(IServiceCollection services) => services.AddHttpClient<INotifier, N8nNotifier>().RemoveAllLoggers();
-
     public N8nNotifier(HttpClient http, IConfiguration cfg, ILogger<N8nNotifier> log, AgentHub.Api.Chat.ChatTitles titles)
     {
         _titles = titles;
@@ -53,7 +49,7 @@ public sealed class N8nNotifier : INotifier
         try
         {
             using var response = await _http.PostAsJsonAsync(_webhookUrl, payload, ct);
-            // Without the factory's log nothing else would show that the webhook is switched off or has moved.
+            // Nobody waits for an answer here, so a webhook that is switched off or has moved shows only in the log.
             if (!response.IsSuccessStatusCode) _log.LogWarning("The n8n webhook answered {Status}", (int)response.StatusCode);
         }
         catch (Exception e) { _log.LogWarning(e, "n8n notification failed"); }

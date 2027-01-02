@@ -3,6 +3,7 @@ using AgentHub.Api.Chat;
 using AgentHub.Api.Models;
 using AgentHub.Api.Notifications;
 using AgentHub.Api.Persistence;
+using AgentHub.Api.Services;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -44,8 +45,8 @@ public class N8nNotifierTests
         services.AddSingleton<IConfiguration>(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["N8n:WebhookUrl"] = address }).Build());
         services.AddSingleton(new ChatTitles(() => new SecretRequestFlowTests.Sessions()));
-        N8nNotifier.Register(services);
-        services.AddHttpClient("other");
+        OutgoingRequestLog.Register(services);
+        services.AddHttpClient<INotifier, N8nNotifier>();
         await using var provider = services.BuildServiceProvider();
 
         await provider.GetRequiredService<INotifier>().NotifyAsync(
@@ -56,13 +57,14 @@ public class N8nNotifierTests
         if (expected is not null) Assert.Contains(log.Written, line => line.Contains(expected));
         else Assert.Empty(log.Written);
 
-        // The control: another client of the factory does write it.
-        try { using var _ = await provider.GetRequiredService<IHttpClientFactory>().CreateClient("other").GetAsync(address); }
+        // The control: a factory as it comes does write it.
+        await using var plain = new ServiceCollection().AddLogging(logging => logging.AddProvider(log)).AddHttpClient().BuildServiceProvider();
+        try { using var _ = await plain.GetRequiredService<IHttpClientFactory>().CreateClient().GetAsync(address); }
         catch (HttpRequestException) { }
         Assert.Contains(log.Written, line => line.Contains("the-address"));
     }
 
-    private sealed class Lines : ILoggerProvider, ILogger
+    internal sealed class Lines : ILoggerProvider, ILogger
     {
         public ConcurrentQueue<string> Written { get; } = new();
         public ILogger CreateLogger(string category) => this;
