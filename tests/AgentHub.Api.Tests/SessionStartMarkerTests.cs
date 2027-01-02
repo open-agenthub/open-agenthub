@@ -537,22 +537,23 @@ public class SessionStartMarkerTests
     public async Task ASessionWithSecrets_WaitingForAHandover_HoldsNoSecret()
     {
         await using var scene = await Scene.StartAsync();
+        var secret = Guid.NewGuid().ToString("N");
         var requests = new PostgresSecretRequestStore(scene.Database.Configuration);
         await requests.InitializeAsync();
         Task? create = null;
         var handover = new OwnerHandoverStore(scene.Database.Configuration, async (step, _) =>
         {
             if (create is not null || step != "sessions") return;
-            create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), ["secret"]);
+            create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), [secret]);
             await Task.Delay(500);
             Assert.False(create.IsCompleted);
             // Somebody else's use of the same secret goes on during the switch.
-            await requests.RemoveSecretAsync("secret", "none", () => Task.FromResult(false)).WaitAsync(TimeSpan.FromSeconds(3));
+            await requests.RemoveSecretAsync(secret, "none", () => Task.FromResult(false)).WaitAsync(TimeSpan.FromSeconds(3));
         });
 
         await handover.ApplyAsync("root", "owner", "next", false, (await handover.InventoryAsync("owner", "next")).Moves).WaitAsync(Soon);
 
-        await create!.WaitAsync(TimeSpan.FromSeconds(3));
+        await create!.WaitAsync(Soon);
         Assert.Equal("new", Assert.Single(await scene.Database.Sessions.ListAsync("owner")).Id);
         Assert.Equal("sid", Assert.Single(await scene.Database.Sessions.ListAsync("next")).Id);
     }
@@ -561,13 +562,14 @@ public class SessionStartMarkerTests
     public async Task AHandover_WaitsForASessionThatWaitsForItsSecret_AndBothEnd()
     {
         await using var scene = await Scene.StartAsync();
+        var secret = Guid.NewGuid().ToString("N");
         var requests = new PostgresSecretRequestStore(scene.Database.Configuration);
         await requests.InitializeAsync();
         var moves = (await scene.Handover.InventoryAsync("owner", "next")).Moves;
         TaskCompletionSource holds = new(TaskCreationOptions.RunContinuationsAsynchronously), release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        var removal = requests.RemoveSecretAsync("secret", "none", async () => { holds.SetResult(); await release.Task; return false; });
+        var removal = requests.RemoveSecretAsync(secret, "none", async () => { holds.SetResult(); await release.Task; return false; });
         await holds.Task.WaitAsync(Soon);
-        var create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), ["secret"]);
+        var create = scene.Database.Sessions.UpsertSelectingAsync(New("owner"), [secret]);
         await Task.Delay(300);
         var handover = scene.Handover.ApplyAsync("root", "owner", "next", false, moves);
         await Task.Delay(300);
@@ -575,9 +577,9 @@ public class SessionStartMarkerTests
         release.SetResult();
         Assert.Equal((false, false), waiting);
 
-        await Task.WhenAll(removal, create).WaitAsync(TimeSpan.FromSeconds(3));
+        await Task.WhenAll(removal, create).WaitAsync(Soon);
         // The session it waited for is new since the count, so nothing moves.
-        await Assert.ThrowsAsync<HandoverStaleException>(() => handover.WaitAsync(TimeSpan.FromSeconds(3)));
+        await Assert.ThrowsAsync<HandoverStaleException>(() => handover.WaitAsync(Soon));
         Assert.Equal(2, (await scene.Database.Sessions.ListAsync("owner")).Count);
     }
 

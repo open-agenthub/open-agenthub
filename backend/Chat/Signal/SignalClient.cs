@@ -18,6 +18,12 @@ public sealed partial class SignalClient
     /// <summary>Signal handles long messages fine; this just guards against absurd payloads.</summary>
     private const int MaxMessageLength = 60000;
 
+    private const string HttpClientName = "signal";
+
+    /// <summary>The client's own HTTP client. The sender's number is part of a request path, and the default loggers of
+    /// the factory write the whole address.</summary>
+    public static void AddHttpClient(IServiceCollection services) => services.AddHttpClient(HttpClientName).RemoveAllLoggers();
+
     private readonly IHttpClientFactory _http;
     private readonly SignalOptions _opts;
     private readonly ILogger<SignalClient> _log;
@@ -45,7 +51,7 @@ public sealed partial class SignalClient
 
         try
         {
-            var c = _http.CreateClient();
+            var c = _http.CreateClient(HttpClientName);
             using var resp = await c.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}/v2/send", body, ct);
             var content = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
@@ -94,7 +100,7 @@ public sealed partial class SignalClient
             {
                 Content = JsonContent.Create(new { recipient, timestamp = ts })
             };
-            using var resp = await _http.CreateClient().SendAsync(request, ct);
+            using var resp = await _http.CreateClient(HttpClientName).SendAsync(request, ct);
             if (!resp.IsSuccessStatusCode)
                 _log.LogDebug("Signal did not delete a message ({Status}); the service needs 0.95 or newer for it", (int)resp.StatusCode);
             return resp.IsSuccessStatusCode;

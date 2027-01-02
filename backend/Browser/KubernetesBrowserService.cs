@@ -18,6 +18,7 @@ public sealed class KubernetesBrowserService : IBrowserService
     private readonly ILogger<KubernetesBrowserService> _log;
     private readonly IBrowserSessionLock _sessionLock;
     private readonly IAgentPodIdentityResolver? _pods;
+    private readonly RunBlocks? _blocks;
     private readonly BrowserOptions _options;
     private readonly string _namespace;
     private readonly string _controlNamespace;
@@ -27,7 +28,7 @@ public sealed class KubernetesBrowserService : IBrowserService
     public KubernetesBrowserService(IConfiguration configuration, IBrowserLeaseStore leases,
         ISessionStore sessions, IArtifactStore artifacts, IBrowserClusterClient cluster,
         IBrowserRuntimeClient runtime, IBrowserSessionLock sessionLock, ILogger<KubernetesBrowserService> log,
-        IAgentPodIdentityResolver? pods = null)
+        IAgentPodIdentityResolver? pods = null, RunBlocks? blocks = null)
     {
         _leases = leases;
         _sessions = sessions;
@@ -37,6 +38,7 @@ public sealed class KubernetesBrowserService : IBrowserService
         _log = log;
         _sessionLock = sessionLock;
         _pods = pods;
+        _blocks = blocks;
         _options = configuration.GetSection("Browser").Get<BrowserOptions>() ?? new BrowserOptions();
         _namespace = configuration["AgentHub:Namespace"] ?? "agenthub-sessions";
         _controlNamespace = configuration["AgentHub:ControlNamespace"] ?? "agenthub";
@@ -65,6 +67,8 @@ public sealed class KubernetesBrowserService : IBrowserService
             var run = !scheduled ? null : await _pods!.FindRunAsync(session.Id, agentPodIp, session.CallbackToken, ct);
             if (scheduled && run?.Is(caller.Run) != true)
                 throw new BrowserStartException(BrowserStartException.NotCurrentRun, "This is not the routine's current run.");
+            if (run is not null && await IsRunBlockedAsync(session.Id, run.JobUid, ct))
+                throw new BrowserStartException(BrowserStartException.RunBlocked, "This run is blocked. It gets no browser any more.");
             var existing = await _leases.GetBySessionAsync(session.Id, ct);
             // The caller is the current run, so whatever another run or an earlier pod left behind goes.
             if (run is not null && existing is not null && !run.Owns(existing))
@@ -124,18 +128,18 @@ public sealed class KubernetesBrowserService : IBrowserService
                     }
                     catch (OperationCanceledException)
                     {
-                        await CleanupCancelledAsync(lease);
+                        if (await CanCleanCreateAsync(lease)) await CleanupCancelledAsync(lease);
                         throw;
                     }
                     catch
                     {
-                        await FailAndCleanAsync(lease, "startup_timeout", CancellationToken.None);
+                        if (await CanCleanCreateAsync(lease)) await FailAndCleanAsync(lease, "startup_timeout", CancellationToken.None);
                         throw;
                     }
                 }
                 else
                 {
-                    lease = await _leases.GetBySessionAsync(session.Id, ct)
+                    lease = existing = await _leases.GetBySessionAsync(session.Id, ct)
                         ?? throw new InvalidOperationException("Browser lease creation raced without a winner.");
                 }
             }
@@ -143,6 +147,10 @@ public sealed class KubernetesBrowserService : IBrowserService
             {
                 lease = existing;
             }
+            // Adoption starts another full readiness wait. Refresh under the same lock as
+            // the sweep, without replacing a pod that may already be serving the session.
+            if (existing?.Phase == BrowserPhase.Pending)
+                await _leases.RefreshPendingAsync(lease.LeaseId, ct);
         }
         finally
         {
@@ -288,8 +296,8 @@ public sealed class KubernetesBrowserService : IBrowserService
     // hub is stopping the previous browser. Without this the agent got an unexplained error instead of that.
     private async Task<IAsyncDisposable> LockForStartAsync(string sessionId, CancellationToken ct)
     {
-        try { return await _sessionLock.AcquireAsync(sessionId, ct); }
-        catch (Npgsql.NpgsqlException error) when (error.InnerException is TimeoutException)
+        try { return await _sessionLock.AcquireForStartAsync(sessionId, ct); }
+        catch (DatabaseBusyException error) when (error.InnerException is OperationCanceledException)
         {
             throw new BrowserStartException(BrowserStartException.PreviousStopping, "The previous browser is still stopping. Try again in a minute.");
         }
@@ -300,6 +308,36 @@ public sealed class KubernetesBrowserService : IBrowserService
     public async Task<BrowserLease?> RunLeaseAsync(string sessionId, ScheduledRun run, CancellationToken ct = default) =>
         await _leases.GetBySessionAsync(sessionId, ct) is { } lease && run.Owns(lease) ? lease : null;
 
+    public async Task<bool> IsRunBlockedAsync(string sessionId, string run, CancellationToken ct = default) =>
+        _blocks is not null && await _blocks.GetAsync(sessionId, run, ct) is not null;
+
+    public async Task BlockRunAsync(BrowserCaller caller, IPAddress agentPodIp, string reason, CancellationToken ct = default)
+    {
+        var id = caller.Session.Id;
+        var gate = _sessionLocks.GetOrAdd(id, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct);
+        try
+        {
+            // The lock of a start: one that is under way either sees the block or has its lease stopped below. The run is
+            // read again for the same reason as there, or a late call would block the next run.
+            await using var distributedLock = await LockForStartAsync(id, ct);
+            var run = await _pods!.FindRunAsync(id, agentPodIp, caller.Session.CallbackToken, ct);
+            if (run?.Is(caller.Run) != true || !await _blocks!.SetAsync(id, run.JobUid, reason, ct))
+                throw new BrowserStartException(BrowserStartException.NotCurrentRun, "This is not the routine's current run.");
+        }
+        finally { gate.Release(); }
+        try
+        {
+            // Stored is what counts. An agent that stops waiting must not keep the browser open.
+            if (await RunLeaseAsync(id, caller.Run!, CancellationToken.None) is { } lease)
+                await StopLeaseAsync(id, lease.LeaseId, CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            _log.LogWarning(error, "The browser of a blocked run of session {SessionId} was not stopped; the reconciler does it", id);
+        }
+    }
+
     public Task StopLeaseAsync(string sessionId, string leaseId, CancellationToken ct = default) => StopAsync(sessionId, leaseId, ct);
 
     private async Task StopAsync(string sessionId, string? only, CancellationToken ct)
@@ -308,7 +346,7 @@ public sealed class KubernetesBrowserService : IBrowserService
         await gate.WaitAsync(ct);
         try
         {
-            await using var distributedLock = await _sessionLock.AcquireAsync(sessionId, ct);
+            await using var distributedLock = await _sessionLock.AcquireForStopAsync(sessionId, ct);
             var lease = await _leases.GetBySessionAsync(sessionId, ct);
             if (only is not null && lease?.LeaseId != only) return;
             if (lease is not null) await _leases.SetStoppingAsync(lease.LeaseId, ct);
@@ -351,6 +389,25 @@ public sealed class KubernetesBrowserService : IBrowserService
     public Task DeleteStateAsync(SessionRecord session, CancellationToken ct = default) =>
         _artifacts.DeleteAsync(IArtifactStore.BrowserCookiesKey(
             SanitizeOwner(session.Owner), session.Id), ct);
+
+    // A CREATE may outlive its lock connection. Cleanup deletes by session name, so a late
+    // failure must not remove a browser another replica adopted or replaced.
+    private async Task<bool> CanCleanCreateAsync(BrowserLease lease)
+    {
+        try
+        {
+            if (!await _sessionLock.ConfirmAsync(lease.SessionId)) return false;
+            var current = await _leases.GetBySessionAsync(lease.SessionId, CancellationToken.None);
+            return current is { Phase: BrowserPhase.Pending } && current.LeaseId == lease.LeaseId;
+        }
+        catch (Exception error) when (error is DatabaseBusyException or Npgsql.NpgsqlException or TimeoutException
+            or OperationCanceledException or IOException or InvalidOperationException)
+        {
+            // Preserve the original create error. The reconciler can retry with a fresh view.
+            _log.LogWarning("Browser cleanup deferred after {Failure}", error.GetType().Name);
+            return false;
+        }
+    }
 
     private async Task CleanupCancelledAsync(BrowserLease lease)
     {

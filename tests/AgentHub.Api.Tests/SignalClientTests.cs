@@ -1,5 +1,10 @@
 using System.Net;
 using AgentHub.Api.Chat.Signal;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
@@ -39,6 +44,53 @@ public class SignalClientTests
         var (client, requests) = Create(status, """{"timestamp":"1752900000002"}""");
         Assert.Equal(deleted, await client.TryDeleteAsync("+15550100", "1752900000001", default));
         Assert.Equal("""DELETE /v1/remote-delete/%2B15550000 {"recipient":"\u002B15550100","timestamp":1752900000001}""", Assert.Single(requests));
+    }
+
+    // With the registration of Program.cs and a real request, because the factory writes these lines and not the client.
+    [Theory]
+    [InlineData(201)]
+    [InlineData(400)]
+    [InlineData(404)]
+    public async Task NoPhoneNumberReachesTheLog(int status)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        await using var app = builder.Build();
+        app.Run(async context =>
+        {
+            context.Response.StatusCode = status;
+            await context.Response.WriteAsync("""{"timestamp":"1","error":"+15550100 is not registered"}""");
+        });
+        await app.StartAsync();
+
+        var log = new Lines();
+        var services = new ServiceCollection();
+        services.AddLogging(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(log));
+        SignalClient.AddHttpClient(services);
+        services.AddHttpClient("other");
+        await using var provider = services.BuildServiceProvider();
+        var http = provider.GetRequiredService<IHttpClientFactory>();
+        var client = new SignalClient(http, new SignalOptions { Enabled = true, ApiUrl = app.Urls.Single(), Number = "+15550000" },
+            provider.GetRequiredService<ILogger<SignalClient>>());
+        await client.SendAsync("+15550100", "hello", default);
+        await client.TryDeleteAsync("+15550100", "1752900000001", default);
+        Assert.DoesNotContain(log.Written, line => line.Contains("1555"));
+
+        // The control: another client of the factory does write the address.
+        using var _ = await http.CreateClient("other").GetAsync(app.Urls.Single() + "/v1/remote-delete/%2B15550000");
+        Assert.Contains(log.Written, line => line.Contains("15550000"));
+    }
+
+    private sealed class Lines : ILoggerProvider, ILogger
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Written { get; } = new();
+        public ILogger CreateLogger(string category) => this;
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull { Written.Enqueue(state.ToString()!); return null; }
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> text) =>
+            Written.Enqueue(text(state, error) + error);
+        public void Dispose() { }
     }
 
     private sealed class Service(HttpStatusCode status, string answer, List<string> requests) : HttpMessageHandler, IHttpClientFactory

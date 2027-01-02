@@ -233,7 +233,7 @@ public sealed class SlackSocketModeService : BackgroundService
                 {
                     if (sender is not null && await CurrentAsync(token))
                         await _slack.PostEphemeralAsync(thread.Channel, sender, message, threadTs, token);
-                }, ct, attachments);
+                }, ct, attachments, sender);
             return;
         }
         if (ids.Length > 0 || info.PodIp is not { Length: > 0 } podIp || info.Phase != "Running")

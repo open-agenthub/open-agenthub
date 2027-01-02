@@ -25,6 +25,7 @@ export const START_ERRORS = Object.freeze({
   browser_disabled: 'The browser is switched off for this session. Do the task without it or say that it needs one.',
   browser_run_not_current: 'This is not the current run of this routine, so it gets no browser.',
   browser_runtime_outdated: 'The runtime of this routine is too old for the browser. Say that its owner has to update it.',
+  browser_run_blocked: 'This run was reported as blocked, so its browser stays closed. Finish with what you have done so far.',
   browser_limit_reached: 'Too many browsers are running. Try again later.',
   browser_previous_stopping: 'The previous browser is still stopping. Try again in a minute.',
   browser_status_unknown: 'The cluster did not answer. Try again.',
@@ -56,6 +57,8 @@ export class BrowserBackendClient {
   status() { return this.#request('GET'); }
   async stop() { await this.#request('DELETE'); return { phase: 'Stopped' }; }
 
+  blocked(kind, clientId) { return this.#request('POST', { kind, clientId }, '/blocked'); }
+
   dialog(body = {}) { return this.#request('POST', body, '/dialog'); }
   typeSecret(name) { return this.#request('POST', { name }, '/secret-v3'); }
 
@@ -78,7 +81,8 @@ export class BrowserBackendClient {
   async #request(method, payload, path = '', signal) {
     const binary = Buffer.isBuffer(payload);
     const timeout = AbortSignal.timeout(binary ? 125000 : path.startsWith('/uploads/') ? 8000 :
-      ['/page', '/secret-v3', '/downloads', '/uploads'].includes(path) ? 55000 : payload ? 8000 : 300_000);
+      // The hub first asks the browser for its page and afterwards waits until it is closed.
+      path === '/blocked' ? 90_000 : ['/page', '/secret-v3', '/downloads', '/uploads'].includes(path) ? 55000 : payload ? 8000 : 300_000);
     const response = await this.fetchImpl(this.url + path, {
       method,
       headers: { 'X-Agent-Token': this.token, Accept: 'application/json', ...this.run,

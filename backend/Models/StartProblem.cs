@@ -35,6 +35,9 @@ public sealed record StartProblem(string Code, string Message, DateTime? Since, 
             return new("timeout", "The start took too long and no pod was found.", since, true, "Resume later.");
         if (Starts("This runtime image is too old"))
             return new("runtime", "The runtime needs an update.", since, false, "Ask the administrator to update the runtime.");
+        if (Starts(Browser.RunBlocks.Prefix))
+            return new("sign_in", "The run stopped at a sign-in, a code or a captcha.", since, false,
+                "Ask the owner to give the routine a browser secret, or to do the task in a session.");
         if (failed)
             return new("failed", "The session failed.", since, null, "Ask the owner to check the session before retrying.");
         return string.IsNullOrEmpty(reason) ? null :

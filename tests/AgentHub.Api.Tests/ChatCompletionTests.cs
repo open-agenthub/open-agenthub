@@ -510,4 +510,48 @@ public class ChatCompletionTests
             }
         }
     }
+
+    [PostgreSqlFact]
+    public async Task AMessageTheAgentTakesAtTheThirdAttempt_IsOnePrompt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: true);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        Task<long> Open() => db.ScalarAsync<long>("SELECT cardinality(open)::bigint FROM chat_completions");
+        await store.BeginAsync("s1", "alice", "telegram", default, "/files/a.png");
+        foreach (var _ in new[] { 2, 3 }) await store.BeginAsync("s1", "alice", "telegram", default, "/files/a.png", again: true);
+        Assert.Equal(1L, await Open());
+        // Written twice is two prompts, and only the last one is the same attempt.
+        await store.BeginAsync("s1", "alice", "telegram", default, "/files/a.png");
+        await store.BeginAsync("s1", "alice", "telegram", default, "ok", again: true);
+        Assert.Equal(3L, await Open());
+        for (var i = 0; i < 20; i++) await store.BeginAsync("s1", "alice", "telegram", default, "message " + i);
+        Assert.Equal(10L, await Open());
+    }
+
+    [PostgreSqlFact]
+    public async Task AMessageIsNotedOnlyForTheSessionsOwner_AlsoDuringAHandover()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: true);
+        await db.AddSessionAsync("alice", "s1");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        Assert.False(await store.BeginAsync("s1", "bob", "telegram", default, "ok"));
+        Assert.False(await store.BeginAsync("gone", "alice", "telegram", default, "ok"));
+        Assert.Equal(0L, await db.ScalarAsync<long>("SELECT count(*) FROM chat_completions"));
+
+        // The switch has changed the owner and is not committed yet.
+        await using var connection = new Npgsql.NpgsqlConnection(db.Configuration["ConnectionStrings:Postgres"]);
+        await connection.OpenAsync();
+        await using var tx = await connection.BeginTransactionAsync();
+        await using (var move = new Npgsql.NpgsqlCommand("UPDATE sessions SET owner = 'bob' WHERE id = 's1'", connection, tx)) await move.ExecuteNonQueryAsync();
+        var late = store.BeginAsync("s1", "alice", "telegram", default, "ok");
+        await Task.Delay(300);
+        Assert.False(late.IsCompleted);
+        await tx.CommitAsync();
+        Assert.False(await late.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.True(await store.BeginAsync("s1", "bob", "telegram", default, "ok"));
+        Assert.Equal(1L, await db.ScalarAsync<long>("SELECT count(*) FROM chat_completions WHERE owner = 'bob'"));
+    }
 }

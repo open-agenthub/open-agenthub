@@ -123,6 +123,14 @@ if (resume)
         app.Configuration["AgentHub:MaxRunningSessionsPerOwner"] = max.ToString();
         return Results.Ok();
     });
+    // What Pause needs of the real service: the lifecycle lock, and a refusal without it.
+    app.MapPost("/__pause/{id}", async (string id, ISessionExpiryLock locks, ISessionStore store) =>
+    {
+        await using var held = await locks.TryAcquireAsync(id);
+        if (held is null) return Results.Conflict("Session maintenance is already in progress.");
+        await store.UpdateStatusAsync(id, "Paused");
+        return Results.Ok();
+    });
     app.MapGet("/__resume/{id}", async (string id) => new { info = await fixture.InfoAsync(id), fixture.Starts });
 }
 var users = app.Services.GetRequiredService<UserDirectory>();
@@ -391,7 +399,7 @@ public class Unused : DispatchProxy
             "OpenTranscriptFileAsync" when Resume is not null => Task.FromResult<Stream?>(null),
             "GetSessionAsync" when Resume is not null => Resume.InfoAsync((string)args![1]!),
             "CreateSessionAsync" when Resume is not null => Resume.CreateAsync((CreateSessionRequest)args![1]!),
-            "ConvertSessionAsync" when Resume is not null => Resume.ConvertAsync((string)args![1]!, (ConvertSessionRequest)args[2]!),
+            "ConvertHeldSessionAsync" when Resume is not null => Resume.ConvertAsync((string)args![1]!, (ConvertSessionRequest)args[2]!),
             "GetSessionAsync" => Task.FromResult(new SessionInfo
             {
                 Id = (string)args![1]!, Owner = "alice", Title = "Proof", Phase = "Running",

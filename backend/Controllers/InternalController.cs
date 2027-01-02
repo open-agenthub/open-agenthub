@@ -55,6 +55,7 @@ public sealed class InternalController : AgentResponseController
     private readonly ICompletionObserver[] _observers;
     private readonly DecisionRequestService? _decisions;
     private readonly RunReports? _runs;
+    private readonly RunBlocks? _blocks;
     private readonly AccountNotices? _accountNotices;
 
     public InternalController(ISessionStore store, IEnumerable<INotifier> notifiers, ISessionService svc,
@@ -69,11 +70,12 @@ public sealed class InternalController : AgentResponseController
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
         DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
-        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null)
+        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null)
     {
         _accountNotices = accountNotices;
         _deliveries = deliveries;
         _runs = runs;
+        _blocks = blocks;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedChatRelay).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
@@ -264,11 +266,16 @@ public sealed class InternalController : AgentResponseController
     private async Task<IActionResult> RunStatusAsync(SessionRecord rec, StatusBody body, RunReports runs, CancellationToken ct)
     {
         var ends = body.Status is "Succeeded" or "Failed";
+        // Whatever the agent's exit code says: its task was not done.
+        var blocked = ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
+        if (blocked is not null) body = body with { Status = "Failed", Reason = blocked };
+        // The runtime then ends with an error code, so that the Job counts as failed as well.
+        IActionResult Answer() => blocked is null ? NoContent() : Ok(new { status = "Failed" });
         var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
         bool applied;
-        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null), ct); }
+        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null, blocked), ct); }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
-        if (!applied || !ends) return NoContent();
+        if (!applied || !ends) return Answer();
         // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
         // must therefore not take these with it.
         // Only this pod's own browser. By now the next run, or another pod of this one, can have started another; without
@@ -277,14 +284,17 @@ public sealed class InternalController : AgentResponseController
             && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
             await _browsers.StopLeaseAsync(rec.Id, lease.LeaseId, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
-            body.Status == "Succeeded" ? "Task completed." : "Session failed.", CancellationToken.None, skipChat: _completions is not null);
-        return NoContent();
+            body.Status == "Succeeded" ? "Task completed." : blocked ?? "Session failed.", CancellationToken.None, skipChat: _completions is not null);
+        return Answer();
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
     {
         if (body.Status == "Succeeded" && !string.IsNullOrWhiteSpace(body.Summary))
             return await CompletionNoticesAsync(rec, "done", body.Summary, null, ct);
+        // Only a blocked run fails with an answer of its own.
+        if (body.Reason?.StartsWith(RunBlocks.Prefix, StringComparison.Ordinal) == true && !string.IsNullOrWhiteSpace(body.Summary))
+            return await CompletionNoticesAsync(rec, "failed", body.Summary, body.Reason, ct);
         var transcript = body.HasTranscript == false ? null
             : rec.ExecutionGeneration > 0 && _executions is not null
                 ? (await _executions.SnapshotAsync(rec.Owner, rec.Id, rec.ExecutionGeneration, ct))?.Transcript
