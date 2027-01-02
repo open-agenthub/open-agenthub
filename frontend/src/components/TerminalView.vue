@@ -463,16 +463,25 @@ async function sendMessage() {
   if (!body || sendBusy.value) return
   sendBusy.value = true
   try {
-    const result = await api.sendSessionMessage(props.session.id, {
-      body, priority: canPush.value && sendPriority.value, interrupt: canPush.value && sendInterrupt.value
-    })
+    const priority = canPush.value && sendPriority.value
+    const interrupt = canPush.value && sendInterrupt.value
+    const result = await api.sendSessionMessage(props.session.id, { body, priority, interrupt })
     sendText.value = ''
-    sendNote.value = result?.deliveredVia === 'injected' || result?.deliveredVia === 'mod'
-      ? 'Delivered to the agent.'
-      : result?.deliveredVia === 'next_turn'
-        ? 'The agent gets it as soon as its current turn ends.'
-        // The sentence above the button says already who sees it.
-        : result?.note || (canPush.value ? 'Waiting. The agent reads it when it next checks its messages.' : 'Sent.')
+    switch (result?.deliveredVia) {
+      case 'mod':
+        if (interrupt) sendNote.value = 'Interruption requested. The session has the message.'
+        else if (priority) sendNote.value = 'Sent to the session. The agent may finish a running tool first.'
+        else sendNote.value = 'Queued. The message can wait until the current turn ends. For urgent messages, choose priority.'
+        break
+      case 'injected':
+        sendNote.value = 'Sent to the running session.'
+        break
+      case 'next_turn':
+        sendNote.value = 'Waiting for the next turn or an inbox check.'
+        break
+      default:
+        sendNote.value = result?.note || (canPush.value ? 'Waiting. The agent reads it when it next checks its messages.' : 'Sent.')
+    }
     await refreshMessages()
   } catch (e) {
     sendNote.value = e?.message || 'The message could not be sent.'
@@ -1130,10 +1139,10 @@ function interruptWorkspaceAgent() {
             <template v-if="canPause(session)">To stop it, pause or delete the session.</template>
           </p>
           <div v-if="canPush" class="send-flags">
-            <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — deliver into the running prompt now</label>
-            <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — stop the current work first</label>
+            <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — request delivery during the current turn</label>
+            <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — ask to stop the current work first</label>
           </div>
-          <span v-if="sendNote" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
+          <span role="status" v-if="sendNote" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
         </div>
         <div class="perm-actions">
           <button class="bar-btn primary" data-send-message-submit :disabled="sendBusy || !sendText.trim()" @click="sendMessage">{{ sendBusy ? 'Sending…' : 'Send' }}</button>
@@ -1645,6 +1654,7 @@ function interruptWorkspaceAgent() {
 .send-form { gap: 8px; }
 .send-form textarea { width: 100%; resize: vertical; font: 13px/1.5 var(--mono); }
 .send-flags { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); }
+.send-flags label, [data-send-message-close], [data-send-message-submit] { min-height: var(--composer-hit); min-width: var(--composer-hit); }
 .send-flags label { display: flex; align-items: center; gap: 6px; margin: 0; }
 .send-flags input { width: auto; margin: 0; }
 .send-note { margin: 0; white-space: normal; color: var(--muted); }

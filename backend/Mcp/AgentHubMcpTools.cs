@@ -459,16 +459,17 @@ public sealed class AgentHubMcpTools(
     [McpServerTool(Name = "agent_send")]
     [Description("Send a message or task to one of your agents. \"to\" is a session id or a unique title; "
                  + "scope the lookup with projectId. By default the agent reads it via its in-session "
-                 + "agent_inbox tool; with priority the message is pushed straight into the running agent's "
+                 + "agent_inbox tool; with priority the session tries to push it into the running agent's "
                  + "prompt. Autonomous and scheduled sessions take priority and interrupt only on Claude; elsewhere nothing is stopped, and when the running session refuses it, the result is inbox with the reason non_interactive. "
-                 + "deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox).")]
+                 + "deliveredVia in the result says where it went: inbox, injected, mod or next_turn (waiting for the next turn, still available to agent_inbox). "
+                 + "deliveryNote explains queue timing when available. An answer is the only proof that it was read.")]
     public async Task<AgentMessageResult> SendToAgent(
         [Description("Session id or unique agent title.")] string to,
         [Description("Message body, 1..4000 characters.")] string message,
         [Description("Narrows an ambiguous title to one project.")] string? projectId = null,
-        [Description("\"true\" to deliver into the running agent's prompt now instead of its inbox.")]
+        [Description("\"true\" to request delivery during the current turn instead of its inbox.")]
         string? priority = null,
-        [Description("\"true\" to stop the agent's current work before delivering; implies priority.")]
+        [Description("\"true\" to request an interruption before delivery; implies priority.")]
         string? interrupt = null,
         CancellationToken ct = default)
     {
@@ -523,7 +524,8 @@ public sealed class AgentHubMcpTools(
         };
         await messages.AddAsync(record, ct);
         var sent = await AgentMessageDispatch.PushAsync(delivery, target, record, null, ct);
-        return new AgentMessageResult(record.Id, target.Id, target.Title, sent.Via, sent.Reason);
+        return new AgentMessageResult(record.Id, target.Id, target.Title, sent.Via, sent.Reason,
+            AgentMessageDispatch.DeliveryNote(record, sent));
     }
 
     private static TEnum ParseEnum<TEnum>(string? value, TEnum fallback) where TEnum : struct, Enum
@@ -604,4 +606,6 @@ public record AgentSummary(string Id, string Title, string? Description, string 
     string? Owner = null, string? AccessRole = null, bool? CanWrite = null, StartProblem? StartProblem = null);
 
 public record AgentMessageResult(string Id, string To, string Title, string DeliveredVia = MessageDeliveryVia.Inbox,
-    string? Reason = null);
+    string? Reason = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? DeliveryNote = null);
