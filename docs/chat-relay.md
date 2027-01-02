@@ -331,6 +331,15 @@ resume command deliberately omits the original prompt, so passing a new initial
 prompt on resume would lose the reply. Use the runtime's prompt readiness checks. The same message tried again counts as
 one prompt in the completion store.
 
+A reply is typed only into a prompt nobody has used since the last submitted one (#1210), the rule plain messages
+between sessions follow (`docs/priority-messages.md`). Rejected: following what is in the prompt from the keys. That
+missed a draft with a line break and one brought back with the Up key, and the reply was sent together with them.
+Reading the screen instead would mean knowing every CLI's prompt, its hints and its placeholders. The price is that
+text typed and erased holds replies too, until a message is sent in the session; the person in the chat reads that.
+Keys that answer a dialog do not count, because they leave nothing in the prompt: otherwise an answer given in a chat
+would refuse the next reply from there, and nobody could free the prompt from the chat. This needs the CLI's prompt
+hook. Cursor and OpenClaw have none, so nothing is checked there.
+
 A schedule has no single conversation to resume. Start an interactive copy with
 automatic approval off and reuse it for three minutes to group quick replies.
 Converting the schedule would remove future runs.

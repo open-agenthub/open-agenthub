@@ -523,3 +523,84 @@ test('without a live mod the sender sees inbox even though a later poll can reco
   advance(60_000)
   await push()
 });
+
+// Text from a chat after a finished run is typed into the prompt (docs/chat-relay.md).
+const chatReply = async world => {
+  let answer = null;
+  const pending = requestHttp(world.harness, 'POST', '/agenthub/messages', messageHeaders,
+    JSON.stringify({ body: 'And now the docs', chatReply: true, priority: true }))
+    .then(response => { answer = JSON.parse(response.body); });
+  const writes = world.harness.terminals[0].writes;
+  const pasted = '\x1b[200~And now the docs\x1b[201~';
+  const before = writes.filter(data => data === pasted).length;
+  await eventually(() => answer !== null || writes.filter(data => data === pasted).length > before);
+  if (answer === null) {
+    world.harness.terminals[0].emitData('And now the docs');
+    world.advance(500);
+    await drive(world.runTimers, () => writes.at(-1) === '\r');
+    world.advance(10);
+    await turn(world.harness, 'prompt');
+    await drive(world.runTimers, () => answer !== null);
+  }
+  await pending;
+  return answer;
+};
+async function finishedTurn() {
+  const world = turnHarness({}, { holdTimers: true });
+  const socket = new FakeSocket();
+  world.harness.runtime.webSocketServer.connect(socket, '/');
+  world.type = data => { world.advance(10); socket.emit('message', JSON.stringify({ type: 'input', data })); };
+  await turn(world.harness, 'prompt');
+  await turn(world.harness, 'stop');
+  world.advance(5_000);
+  return world;
+}
+
+test('a chat reply is not added to what a person left in the prompt (#1210)', async () => {
+  const kept = { 'a line break inside': ['first line', '\n'], 'the history': ['\x1b[A'], 'typed text': ['dra'],
+    'a paste': ['\x1b[200~one\ntwo\x1b[201~'], 'a completion': ['@READ', '\r'], 'typed and erased': ['x', '\x15'] };
+  for (const [name, keys] of Object.entries(kept)) {
+    const world = await finishedTurn();
+    for (const key of keys) world.type(key);
+    const before = [...world.harness.terminals[0].writes];
+    assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' }, name);
+    assert.deepEqual(world.harness.terminals[0].writes, before, name);
+
+    // The next submitted prompt frees it.
+    world.advance(10);
+    await turn(world.harness, 'prompt');
+    await turn(world.harness, 'stop');
+    assert.deepEqual(await chatReply(world), { delivered: 'pty' }, name);
+  }
+});
+
+test('a chat reply arrives at an empty prompt, also after reports the terminal sends by itself (#1210)', async () => {
+  const world = await finishedTurn();
+  assert.deepEqual(await chatReply(world), { delivered: 'pty' });
+  await turn(world.harness, 'stop');
+  world.type('\x1b[O');
+  world.type('\x1b[I');
+  assert.deepEqual(await chatReply(world), { delivered: 'pty' });
+});
+
+test('keys that answered a question do not hold the next chat reply (#1210)', async () => {
+  const world = await finishedTurn();
+  await turn(world.harness, 'prompt');
+  await turn(world.harness, 'question');
+  world.type('1');
+  world.type('\r');
+  await turn(world.harness, 'answered');
+  await turn(world.harness, 'stop');
+  assert.deepEqual(await chatReply(world), { delivered: 'pty' });
+});
+
+test('keys pressed while a chat reply is typed hold the next one (#1210)', async () => {
+  const world = await finishedTurn();
+  const writes = world.harness.terminals[0].writes;
+  const first = chatReply(world);
+  await eventually(() => writes.length > 0);
+  world.type('my next idea');
+  assert.deepEqual(await first, { delivered: 'pty' });
+  await turn(world.harness, 'stop');
+  assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' });
+});

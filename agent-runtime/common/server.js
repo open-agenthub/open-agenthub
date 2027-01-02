@@ -1985,6 +1985,8 @@ function createCommonServer(options = {}) {
   let guardedInputs = Promise.resolve();
   function personInput(data) {
     signInPrivacy.personInput(data);
+    // Read before the key itself closes the dialog below.
+    const answersDialog = Boolean(activityWaitingFor);
     // The driver's interruption key cancels the whole turn inside a permission or question
     // dialog too, as it does while the turn works, and no hook follows (verified with the
     // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
@@ -2006,7 +2008,7 @@ function createCommonServer(options = {}) {
     }
     trackPromptDraft(data);
     if (nextTurn) {
-      nextTurn.personInput(data);
+      nextTurn.personInput(data, { answersDialog });
       if (nextTurn.isTyping()) {
         inputHeldForTyping.push(data);
         return;
@@ -2438,10 +2440,13 @@ function createCommonServer(options = {}) {
             await nextTurn.waitForInputReady(target, () => attemptOutput, size, driver.startupIdleScreen);
           } catch { return unavailable('agent_starting'); }
         }
-        if (term !== target || exited || runtimeDraining || promptDraft || activityWaitingFor) return unavailable('not_submitted');
+        if (term !== target || exited || runtimeDraining || activityWaitingFor) return unavailable('not_submitted');
         try {
-          if (!await nextTurn.typeMessage(target, message.body, () => scrollback, size))
-            return unavailable('not_submitted');
+          // `promptDraft` is not enough here: it misses a draft with a line break and one from the history, and the
+          // reply was sent together with them (#1210).
+          const submitted = await nextTurn.typeMessage(target, message.body, () => scrollback, size, { unlessTyped: true });
+          if (submitted === null) return unavailable('person_typed');
+          if (!submitted) return unavailable('not_submitted');
         } finally { releaseHeldKeys(target); }
       } else {
         if (!await injectTerminalInput(target, message.body, { interrupt: false, guard: noDialog,

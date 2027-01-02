@@ -351,11 +351,16 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
                 await sessions.TouchActivityAsync(source.Owner, id, _abort.Token);
                 return null;
             }
+            // Nothing was typed. Clearing the text does not free the prompt, only a message sent there does.
+            if (result?.Reason == "person_typed") return PersonTyped;
             if (result?.Reason != "agent_starting")
                 return "Could not confirm submission. Check the agent prompt in the web app.";
             work.Submitted = false;
         }
     }
+
+    public const string PersonTyped = "Your message was not delivered, because somebody is typing in this session. "
+        + "Send a message there in the web app first; after that, replies from here arrive again.";
 
     private sealed record Delivery(string Delivered, string? Reason);
 }

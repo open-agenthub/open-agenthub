@@ -111,6 +111,9 @@ function createNextTurnDelivery(options) {
   let startup = null;
   let lastPrompt = 0;
   let lastPersonInput = 0;
+  // The same without keys that answered a dialog, which leave nothing in the prompt box. A person who answers a
+  // question from a chat would otherwise be refused the next reply there, and could not free the prompt from the chat.
+  let lastPromptKey = 0;
   let lastOutput = 0;
   let chained = 0;
   // A message the hub said this pod would deliver and nothing has taken yet.
@@ -173,7 +176,7 @@ function createNextTurnDelivery(options) {
         if (typing) typedSubmitted = true;
         if (keysDuringTyping) {
           keysDuringTyping = false;
-          lastPersonInput = lastPrompt;
+          lastPersonInput = lastPromptKey = lastPrompt;
         }
       }
       state = 'busy';
@@ -328,7 +331,7 @@ function createNextTurnDelivery(options) {
       // take a key such as Ctrl+C, which interrupts a turn that did start and quits an OpenCode
       // whose box is already empty.
       held = messages.concat(held);
-      if (submitted === false) lastPersonInput = now();
+      if (submitted === false) lastPersonInput = lastPromptKey = now();
       state = 'idle';
       log('next-turn: typed message not submitted; ' + messages.length + ' message(s) wait for the next Stop');
       return false;
@@ -343,10 +346,13 @@ function createNextTurnDelivery(options) {
   /**
    * Types a priority message (#222) the way the idle path types a plain one: one paste, Enter
    * once it shows. Resolves false when the CLI did not take it; what is left in the prompt box
-   * then counts as a draft, as on the idle path.
+   * then counts as a draft, as on the idle path. With `unlessTyped` it resolves null and types nothing when a
+   * person has used the prompt since the last submitted one (#1210).
    */
-  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id, deferred } = {}) {
+  async function typeMessage(term, text, scrollback, screenSize, { interrupt = false, id, deferred, unlessTyped = false } = {}) {
     while (typing) await typing.catch(() => {});
+    // No await from here to `typing`: from then on a person's keys are held back until the text is submitted.
+    if (unlessTyped && lastPromptKey > 0 && lastPromptKey >= lastPrompt) return null;
     // During a turn the CLI queues the Enter and reports the prompt only when the turn ends —
     // Codex 0.160.0 when the running turn was done, which can be any time later. There is no
     // event to wait for then; the paste on the screen is the check.
@@ -357,7 +363,7 @@ function createNextTurnDelivery(options) {
     try {
       const submitted = await typing;
       if (submitted === false) {
-        lastPersonInput = now();
+        lastPersonInput = lastPromptKey = now();
         log('next-turn: typed priority message not submitted');
       }
       return Boolean(submitted);
@@ -430,9 +436,10 @@ function createNextTurnDelivery(options) {
       keysDuringTyping = false;
     },
     agentOutput() { lastOutput = now(); },
-    personInput(data) {
+    personInput(data, { answersDialog = false } = {}) {
       if (isTerminalReply(data)) return;
       lastPersonInput = now();
+      if (!answersDialog) lastPromptKey = lastPersonInput;
       if (typing && !typedSubmitted) keysDuringTyping = true;
     },
     /** True while text is being typed in: person keys held back meanwhile go in after Enter. */
