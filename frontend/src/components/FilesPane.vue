@@ -1,4 +1,5 @@
 <script setup>
+import FileDeletionLines from './FileDeletionLines.vue'
 import { computed, inject, nextTick, ref, watch, onBeforeUnmount } from 'vue'
 import { fileIcon, fileSize, hasTime, saveBlob, savedExact, savedShort } from '../lib/files.js'
 import { createAttachmentQueue } from '../lib/attachments.js'
@@ -233,6 +234,7 @@ async function download(file) {
           <button v-if="query" type="button" aria-label="Clear search" data-files-search-clear @click="clearSearch">×</button>
         </div>
       </header>
+      <FileDeletionLines />
       <input v-if="canUpload" ref="fileInput" type="file" multiple class="file-input"
         data-files-input @change="pick" />
       <div v-if="!files.length && !uploadItems.length" class="empty">

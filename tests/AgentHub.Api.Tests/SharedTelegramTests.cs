@@ -74,7 +74,7 @@ public partial class SharedTelegramTests
         await db.Shares.UpsertDirectAsync("owner", "s", "one", ShareRole.Collaborator);
         await a.Handle(first, text: "Old");
         await a.Handle(first, button: "off");
-        Assert.True(Assert.Single(await db.Shares.ListSharedWithAsync("one")).SendMessages);
+        Assert.Equal(SharedMessages.All, Assert.Single(await db.Shares.ListSharedWithAsync("one")).Messages);
         var users = new UserDirectory(db.Configuration);
         await users.SetTelegramLinkAsync("one", second.Target.Chat, false);
         await a.Handle(second);
@@ -372,11 +372,12 @@ public partial class SharedTelegramTests
         private readonly TelegramUpdateService _updates;
         public readonly ISessionService Cluster = DispatchProxy.Create<ISessionService, Sessions>();
 
+        public readonly TelegramClient Telegram;
         public readonly SharedSlackChat Slack;
         private readonly SlackSocketModeService _socket;
         private readonly SignalReceiveService _signal;
 
-        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681, HttpMessageHandler? slack = null, bool managed = false, HttpMessageHandler? signal = null)
+        public Replica(PostgresSharingDatabase db, HttpMessageHandler bot, IAgentPodRequests? pods = null, int port = 7681, HttpMessageHandler? slack = null, bool managed = false, HttpMessageHandler? signal = null, TimeSpan pause = default)
         {
             var configuration = db.Configuration;
             configuration["Oidc:EmailsManaged"] = managed.ToString();
@@ -386,12 +387,12 @@ public partial class SharedTelegramTests
             var access = new SessionAccessService(db.Shares, license);
             Requests = new(configuration);
             Store = new(configuration, access);
-            var telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
+            var telegram = Telegram = new TelegramClient(new Factory(bot), options, NullLogger<TelegramClient>.Instance);
             var users = new UserDirectory(db.Configuration);
             var slackOptions = new SlackOptions { Enabled = slack is not null, BotToken = "stand-in", AppToken = "stand-in" };
             var client = new SlackClient(new Factory(slack ?? bot), slackOptions, NullLogger<SlackClient>.Instance);
             Slack = new(slackOptions, client, users, configuration) { Remember = TimeSpan.Zero };
-            var deliveries = new ChatDeliveries(NullLogger<ChatDeliveries>.Instance);
+            var deliveries = new ChatDeliveries(NullLogger<ChatDeliveries>.Instance) { SharedPause = pause };
             var signalOptions = new SignalOptions { Enabled = signal is not null, ApiUrl = "http://signal.example.com", Number = "+15550000000" };
             var signalClient = new SignalClient(new Factory(signal ?? bot), signalOptions, NullLogger<SignalClient>.Instance);
             Relay = new(Store, [new SharedTelegramChat(options, telegram, users), Slack, new SharedSignalChat(signalOptions, signalClient, users)], Cluster,

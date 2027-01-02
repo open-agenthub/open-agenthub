@@ -140,6 +140,11 @@ public class OwnerHandoverPostgresTests
         Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM session_shares WHERE session_id = 'sb' AND recipient_owner = 'alice'"));
         Assert.Equal(0, await db.CountAsync("SELECT count(*) FROM session_shares WHERE recipient_owner = 'admin'"));
         Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM project_shares WHERE project_id = 'pb' AND subject = 'alice'"));
+        // Which messages somebody wants is their own choice: the old owner's does not become the target's.
+        Assert.Equal("s1 carol true, sb alice false", await db.ScalarAsync<string>(
+            "SELECT string_agg(session_id || ' ' || recipient_owner || ' ' || enabled, ', ' ORDER BY session_id) FROM session_message_choices"));
+        Assert.Equal("p1 carol", await db.ScalarAsync<string>(
+            "SELECT string_agg(project_id || ' ' || recipient_owner, ', ') FROM project_message_choices"));
         // Chat threads of moved sessions end; API tokens stay with the old name.
         Assert.Equal(0, await db.CountAsync("SELECT count(*) FROM chat_session_bindings WHERE session_id = 's1'"));
         Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM api_tokens WHERE owner = 'admin'"));
@@ -1333,6 +1338,10 @@ public class OwnerHandoverPostgresTests
                 INSERT INTO session_shares (session_id, recipient_owner, role) VALUES
                     ('s1', 'alice', 'Viewer'), ('s1', 'carol', 'Viewer'),
                     ('sb', 'admin', 'Viewer'), ('sb', 'alice', 'Collaborator');
+                INSERT INTO session_message_choices (session_id, recipient_owner, enabled) VALUES
+                    ('s1', 'alice', true), ('s1', 'carol', true), ('sb', 'admin', true), ('sb', 'alice', false);
+                INSERT INTO project_message_choices (project_id, recipient_owner, enabled) VALUES
+                    ('p1', 'alice', true), ('p1', 'carol', true), ('pb', 'admin', true);
                 INSERT INTO skills (id, owner, name, description, content) VALUES
                     ('k1', 'admin', 'deploy', '', 'x'), ('k2', 'alice', 'deploy', '', 'y'), ('k3', 'admin', 'review', '', 'z');
                 INSERT INTO mcp_servers (id, owner, name, config_json) VALUES
@@ -1355,7 +1364,7 @@ public class OwnerHandoverPostgresTests
         public async Task<string> SnapshotAsync()
         {
             var parts = new List<string>();
-            foreach (var table in new[] { "sessions", "projects", "project_shares", "session_shares", "skills", "mcp_servers",
+            foreach (var table in new[] { "sessions", "projects", "project_shares", "session_shares", "session_message_choices", "project_message_choices", "skills", "mcp_servers",
                          "session_usage", "usage_monthly", "session_files", "session_executions", "api_tokens",
                          "chat_session_bindings", "library_shares", "owner_handovers" })
                 parts.Add(table + ":" + await ScalarAsync<string>(

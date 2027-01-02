@@ -161,7 +161,7 @@ public sealed class SessionFileAccessTests
             .OrderBy(name => name)
             .ToArray();
 
-        Assert.Equal(new[] { "Capabilities", "Content", "List", "Presentation" }, actionNames);
+        Assert.Equal(new[] { "Capabilities", "Content", "Deletions", "List", "Presentation" }, actionNames);
     }
 
     [Fact]

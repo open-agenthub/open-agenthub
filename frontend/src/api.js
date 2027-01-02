@@ -175,6 +175,7 @@ export const api = {
   armBrowserDownload: (id, transferId) => transferId
     ? req('DELETE', `/sessions/${encodeURIComponent(id)}/browser/downloads/${encodeURIComponent(transferId)}`)
     : req('POST', `/sessions/${encodeURIComponent(id)}/browser/downloads`, {}),
+  fileDeletions: id => req('GET', `/sessions/${encodeURIComponent(id)}/files/deletions`),
   listSessionFiles: (id) => req('GET', `/sessions/${encodeURIComponent(id)}/files`),
   // A url a <video> element can play from: it fetches ranges itself and cannot send our header.
   issueSessionFileStream: (id, fileId) => req('POST', `/sessions/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}/stream`),
@@ -210,6 +211,10 @@ export const api = {
   deleteProjectShare: (id, subjectType, subject) => req('DELETE', `/ee/projects/${encodeURIComponent(id)}/shares/${encodeURIComponent(subjectType)}/${encodeURIComponent(subject)}`),
   findProjectShareRecipients: (id, query) => req('GET', `/ee/projects/${encodeURIComponent(id)}/shares/recipients?query=${encodeURIComponent(query)}`),
   sharedChats: () => req('GET', '/sessions/shared/chats'),
+  sharedProjects: () => req('GET', '/sessions/shared/projects'),
+  setProjectMessages: (id, enabled) => req('PUT', `/ee/projects/${encodeURIComponent(id)}/messages`, enabled),
+  // The session follows its project again.
+  resetSessionMessages: (id) => req('DELETE', `/ee/sessions/${encodeURIComponent(id)}/messages`),
   setSessionMessages: (id, enabled) => req('PUT', `/ee/sessions/${encodeURIComponent(id)}/messages`, enabled),
   listSessionShares: (id) => req('GET', `/ee/sessions/${encodeURIComponent(id)}/shares`),
   createShareUser: (id, data) => req('POST', `/ee/sessions/${encodeURIComponent(id)}/shares/users`, data),
@@ -431,6 +436,7 @@ function conversationQuery(offset, max) {
 export const getSharedConversation = (token, offset, max) =>
   sharedReq(`/shared/${encodeURIComponent(token)}/conversation${conversationQuery(offset, max)}`)
 export const getSharedFileCapabilities = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files/capabilities`)
+export const sharedFileDeletions = token => sharedReq(`/shared/${encodeURIComponent(token)}/files/deletions`)
 export const listSharedSessionFiles = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files`)
 export const getSharedFilePresentation = (token) => sharedReq(`/shared/${encodeURIComponent(token)}/files/presentation`)
 export const sharedSessionFileContentUrl = (token, fileId) => `/api/shared/${encodeURIComponent(token)}/files/${encodeURIComponent(fileId)}/content`

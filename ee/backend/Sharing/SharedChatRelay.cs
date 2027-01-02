@@ -80,9 +80,12 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         return Task.CompletedTask;
     }
 
+    // One queue for the person in this chat, not one for each session: somebody with many sessions switched on would get
+    // the copies of all of them at once. The chats take about one message a second from us there, and the person's own
+    // sessions write to the same place.
     private void ForRecipient(SharedTarget target, Func<CancellationToken, Task> work)
     {
-        if (!deliveries.Enqueue(target.Session, $"copies to {target.Platform}, {target.Recipient}", work))
+        if (!deliveries.Enqueue(target.Session, $"copies to {target.Platform}, {target.Recipient}", work, shared: true))
             log.LogWarning("A copy of session {Id} was not sent: the hub shuts down", target.Session);
     }
 
@@ -96,12 +99,15 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         return await reaches && (atOnce || await store.FindAsync(target, ct) is not null);
     }
 
-    public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct) =>
-        Queue(session.Id, token => DeliverAsync(session, _ => message, null, token));
+    public Task CompleteAsync(SessionRecord session, string message, CancellationToken ct) => CompleteAsync(session, message, false, ct);
+
+    public Task CompleteAsync(SessionRecord session, string message, bool failed, CancellationToken ct) =>
+        Queue(session.Id, token => DeliverAsync(session, _ => message, null, token, everything: !failed));
 
     public Task NotifyAsync(SessionRecord session, string eventType, string message, CancellationToken ct = default) =>
-        eventType is "finished" or "failed" ? CompleteAsync(session, message, ct) : Task.CompletedTask;
+        eventType is "finished" or "failed" ? CompleteAsync(session, message, eventType == "failed", ct) : Task.CompletedTask;
 
+    // Not for a project: only the owner can answer it, and an agent can ask for many.
     public Task ApprovalAsync(SessionRecord session, CancellationToken ct) =>
         CompleteAsync(session, $"An approval is waiting for {session.Owner}.", ct);
 
@@ -121,9 +127,9 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         return states;
     }
 
-    private async Task DeliverAsync(SessionRecord session, Func<ISharedChat, string> message, DecisionRequest? question, CancellationToken ct, Guid? ordinary = null)
+    private async Task DeliverAsync(SessionRecord session, Func<ISharedChat, string> message, DecisionRequest? question, CancellationToken ct, Guid? ordinary = null, bool everything = false)
     {
-        var targets = (await store.CandidatesAsync(session.Id, session.Owner, ct)).Where(t => ChatOf(t) is not null).ToList();
+        var targets = (await store.CandidatesAsync(session.Id, session.Owner, ct, everything)).Where(t => ChatOf(t) is not null).ToList();
         if (targets.Count == 0) return;
         // As the owner's own messages name it: the title is the owner's, and so is the store it is prepared with.
         var title = await titles.ForChatAsync(session.Owner, session.Title, ct);
@@ -134,11 +140,23 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         {
             var chat = ChatOf(group.First())!;
             var body = await MaskAsync(message(chat));
-            var intro = group.All(t => t.Introduced) ? "" : await MaskAsync($"{session.Owner} shared this session with you. {chat.TurnOffHint}\n");
-            foreach (var target in group)
-                ForRecipient(target, token => SendAsync(chat, target, header, target.Introduced ? "" : intro, body, question, ordinary, token));
+            foreach (var reason in group.GroupBy(t => (t.Introduced, t.Source, t.Project)))
+            {
+                var intro = reason.Key.Introduced ? "" : await MaskAsync(Why(session, reason.First(), chat) + "\n");
+                foreach (var target in reason)
+                    ForRecipient(target, token => SendAsync(chat, target, header, intro, body, question, ordinary, token));
+            }
         }
     }
+
+    // Why the message comes, and where it is switched off.
+    private string Why(SessionRecord session, SharedTarget target, ISharedChat chat) => target.Source switch
+    {
+        SharedChatStore.FromSession => $"You switched on messages for this session of {session.Owner}. {chat.TurnOffHint}",
+        SharedChatStore.FromProject => $"You switched on questions and failures from all sessions in {target.Project}. {chat.TurnOffHint} "
+            + $"That is for this session only. The project is switched in Shared with you{(configuration?["FrontendOrigin"]?.TrimEnd('/') is { Length: > 0 } page ? $": {page}" : ".")}",
+        _ => $"{session.Owner} shared this session with you. {chat.TurnOffHint}"
+    };
 
     private async Task SendAsync(ISharedChat chat, SharedTarget candidate, string header, string intro, string body,
         DecisionRequest? question, Guid? ordinary, CancellationToken ct)

@@ -1,8 +1,10 @@
 <script setup>
+import { useFileDeletions } from '../../lib/file-deletions.js'
 import { computed } from 'vue'
 import { fileSize } from '../../lib/files.js'
 import { useDownloads } from '../../lib/browser-downloads.js'
 import NavIcon from '../NavIcon.vue'
+const history = useFileDeletions()
 const props = defineProps({ row: { type: Object, required: true } })
 const downloads = useDownloads()
 const failed = computed(() => ['failed', 'interrupted'].includes(props.row.state))
@@ -30,7 +32,8 @@ function outcome(row) {
   <bdi v-if="!failed && row.name"> {{ row.name }}</bdi><span v-if="row.size"> · {{ fileSize(row.size) }}</span>
   <bdi v-if="row.site"> · {{ row.site }}</bdi>
   <span v-if="row.discarded"> · {{ row.discarded }} discarded</span>
-  <button v-if="row.fileId" type="button" @click="downloads.open(row.fileId)">Open in Files</button>
+  <span v-if="history?.deleted.value.has(row.fileId)">This file was deleted</span>
+  <button v-else-if="row.fileId" type="button" @click="downloads.open(row.fileId)">Open in Files</button>
 </template>
 
 <style scoped>
