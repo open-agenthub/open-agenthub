@@ -86,6 +86,9 @@ public static partial class NativeTranscript
     public static string? FirstHandoverTurn(string? jsonl) =>
         Append([], jsonl, verifyingHandover: true).FirstOrDefault(entry => entry is { Role: "user", WorkspaceOnly: false })?.Text;
 
+    /// <summary>Whether there is anything to hand over: notes only the Workspace shows are no conversation.</summary>
+    public static bool HasConversation(string? jsonl) => Parse(jsonl).Any(entry => !entry.WorkspaceOnly);
+
     public static IReadOnlyList<TranscriptEntry> Append(IReadOnlyList<TranscriptEntry> previous, string? jsonl) =>
         Append(previous, jsonl, verifyingHandover: false);
 
@@ -403,7 +406,12 @@ public static partial class NativeTranscript
                 var role = payload.TryGetProperty("role", out var r) ? r.GetString() : null;
                 if (role is not ("user" or "assistant")) return;
                 var text = ContentText(payload, "content");
-                if (role == "user" && CodexContext(payload, text, verifyingHandover)) return;
+                if (role == "user" && CodexContext(payload, text, verifyingHandover))
+                {
+                    if (CodexView(payload, text) is { } view)
+                        entries.Add(new TranscriptEntry(view.Role, view.Text, at) { View = view, WorkspaceOnly = true });
+                    return;
+                }
                 AddText(entries, role, text, at);
                 return;
             }

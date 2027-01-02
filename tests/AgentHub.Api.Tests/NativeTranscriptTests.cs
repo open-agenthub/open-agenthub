@@ -150,7 +150,7 @@ public class NativeTranscriptTests
         foreach (var notice in notices.Split('\n'))
         {
             var rollout = notice + "\n" + prompt;
-            Assert.Equal("reviewed", Assert.Single(NativeTranscript.Parse(rollout)).Text);
+            Assert.Equal("reviewed", Assert.Single(NativeTranscript.Parse(rollout), entry => !entry.WorkspaceOnly).Text);
             Assert.StartsWith("<", NativeTranscript.FirstHandoverTurn(rollout));
         }
     }
