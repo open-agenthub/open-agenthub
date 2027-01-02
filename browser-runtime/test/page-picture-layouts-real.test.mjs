@@ -7,6 +7,7 @@ import { launchBrowser } from './launch-browser.mjs';
 
 const VALUE = 'synthetic Value 1';
 const red = (style = '') => `<b style="background:#f00;color:#f00;${style}">${VALUE}</b>`;
+const RED = 'color:#f00;background:#f00;font:bold 30px sans-serif';
 const body = content => `<!doctype html><body style="margin:20px;background:#fff">${content}`;
 const space = height => `<div style="height:${height}px"></div>`;
 const frame = (src, style, width = 400, height = 200) => `<iframe src="${src}" style="border:5px solid;${style}" width=${width} height=${height}></iframe>`;
@@ -30,6 +31,13 @@ const layouts = {
   sticky: [body(`<div style="position:sticky;top:5px">${red()}</div>${space(1500)}`), () => scrollTo(0, 300)],
   'wider than its element': [body(`<div style="width:40px;white-space:nowrap">${red()}</div>`)],
   'text wider than its element': [body('<div style="width:40px;white-space:nowrap;color:#f00;font:bold 40px sans-serif">' + VALUE + '</div>')],
+  'the label of an option in a closed list': [body(`<select style="${RED};border:0"><option label="${VALUE}">1</select>`)],
+  'the label of an option in an open list': [body(`<select size=3><option label="${VALUE}" style="${RED}">1<option>2</select>`)],
+  'the label of a group in an open list': [body(`<select size=3><optgroup label="${VALUE}" style="${RED}"><option style="color:#00f;background:#fff">1</optgroup></select>`)],
+  'characters nobody sees': [body(red().replace(VALUE, 'syn&shy;thetic&#8288; &#8203;Va&#65279;lu&zwnj;e 1'))],
+  'a copy in an SVG': [body(`<svg width=700 height=250 fill="#f00" font-size=30 font-weight=bold><text id="it" x=10 y=40>${VALUE}</text><use href="#it" x=200 y=150 /></svg>`)],
+  'a copy of a copy, from a part that is not shown': [body(`<svg style="display:none"><text id="it" x=10 y=40>synthetic <tspan>Value 1</tspan></text><symbol id="sign"><use href="#it"/></symbol></svg>
+    <svg width=700 height=250 fill="#f00" font-size=30 font-weight=bold><use xlink:href="#sign" y=90 /></svg>`)],
   'lines in a large element': [body(`<div style="transform:scale(1.1);transform-origin:0 0;color:#00f">${'word '.repeat(150)}${red()}${' word'.repeat(700)}</div>`)],
   'a frame of the same site': [body(frame('/frame', 'margin:30px;padding:9px')), null, ...scrolledFrame],
   'a frame of another site': [body(space(800) + frame(FRAME, 'margin:30px;padding:9px') + space(900)), () => scrollTo(0, 750), ...scrolledFrame],

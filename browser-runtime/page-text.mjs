@@ -1,6 +1,13 @@
 // Some pages show a form value after decoding it, changing case or collapsing
 // whitespace. Match those presentations without rewriting unrelated page text.
 const fold = text => text.replace(/\s+/gu, ' ').toLowerCase();
+// Soft hyphens, zero-width characters, direction marks. Nobody sees them between the letters of a value.
+const INVISIBLE = /[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]/gu;
+// With them as well: a value can contain its own.
+const folds = text => {
+  const visible = text.replace(INVISIBLE, '');
+  return visible === text ? [fold(text)] : [fold(text), fold(visible)];
+};
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
 
 function decoded(text) {
@@ -12,14 +19,14 @@ function decoded(text) {
   }).replace(/\\(?:["\\/bfnrt]|u[0-9a-f]{4})/gi, token => {
     try { return JSON.parse('"' + token + '"'); } catch { return token; }
   });
-  const result = new Set([fold(text), fold(plain)]);
+  const result = new Set([...folds(text), ...folds(plain)]);
   for (const candidate of [text, plain]) {
     if (!/[+%]/.test(candidate)) continue;
     for (const form of [candidate, candidate.replaceAll('+', ' ')]) {
       // A legacy form can use single-byte encoding even on a UTF-8 site.
       for (const encoding of ['utf8', 'latin1']) {
-        result.add(fold(form.replace(/(?:%[0-9a-f]{2})+/gi, bytes =>
-          Buffer.from(bytes.replaceAll('%', ''), 'hex').toString(encoding))));
+        const unescaped = form.replace(/(?:%[0-9a-f]{2})+/gi, bytes => Buffer.from(bytes.replaceAll('%', ''), 'hex').toString(encoding));
+        for (const variant of folds(unescaped)) result.add(variant);
       }
     }
   }
@@ -118,10 +125,10 @@ class SiteText {
   filename(text) {
     // Suggested names may already follow the browser's filename rules.
     const prepared = this.mask(text);
-    const normalized = fold(prepared);
+    const normalized = folds(prepared);
     for (const [value, { label }] of this.#values) {
       const cleaned = value.replace(/[\\/:*?"<>|\p{Cc}]/gu, '_');
-      if (cleaned !== value && normalized.includes(fold(cleaned))) return label;
+      if (cleaned !== value && normalized.some(variant => variant.includes(fold(cleaned)))) return label;
     }
     return prepared;
   }

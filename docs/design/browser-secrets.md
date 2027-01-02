@@ -106,11 +106,12 @@ else keeps pictures: not a download, a failed call or a file that is shown. The 
 is.
 
 1. The supervisor asks Chromium for a layout snapshot of every frame: the text that is laid out, also in closed shadow
-   roots and generated content, what fields, lists, placeholders and alternative texts show, and where all of it is. For
+   roots and generated content, what fields, lists with their labels, placeholders and alternative texts show, and where
+   all of it is. Of a copy in an SVG (`<use>`) Chromium gives only the place, so its text is looked up in the document. For
    every frame it also asks where the frame is. Then it takes the picture, and asks for the same again.
 2. Only then it looks for every value typed or restored in this browser, in every frame, with the comparison used for
    text. A value on a site it was not typed for is worse, not better. Text split over several elements counts, with or
-   without spaces between them.
+   without spaces between them, and characters nobody sees, such as a soft hyphen, do not hide a value.
 3. It paints grey boxes into the finished picture (`png.mjs`). In an element higher than 120 pixels only the lines with
    the value are covered, because a picture that is one grey area helps nobody. On 25 pages of our guides an element of up
    to 120 pixels is at most 12% of the view, on a desktop and on a phone.
@@ -214,7 +215,8 @@ site, counts from the next request on. The session's messages are masked with th
 
 - A site can put a value into a [download](browser-downloads.md) the agent can read. Text masking cannot protect file bytes.
 - A picture can still contain a value that is drawn: in a canvas, an image, a video, a PDF or other plug-in content, or by
-  letters a style sheet replaces or reorders. So can one in a spelling the comparison does not know. The web app says so.
+  letters a style sheet replaces or reorders, or a copy of the letters that a style draws elsewhere. So can one in a
+  spelling the comparison does not know, or in an SVG copy from another file. The web app says so.
 - The agent can write a guess into a page and see from the grey box, or from masked text, that it is the value. It has to
   guess the whole value.
 - A value that is there only for a moment while the picture is taken, and gone when the page is searched again, is not noticed.

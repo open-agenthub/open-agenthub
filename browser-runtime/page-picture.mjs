@@ -21,6 +21,8 @@ const MARGIN = 2;
 const MATCHES = 200;
 // For both searches of all frames, so that a page with endless text keeps nobody waiting.
 const SEARCH_MS = 5000;
+// Letters and nodes in copies of SVG parts. A few lines of a page can ask for billions.
+const COPIED = 10_000_000;
 // An element up to this height is covered as a whole. In a higher one only the lines: a page that is one grey area
 // helps nobody.
 const LARGE = 120;
@@ -71,6 +73,10 @@ function shownIn({ nodes, layout, textBoxes }, strings) {
     while (node >= 0 && (nodes.nodeType[node] !== 1 || name(node).startsWith('::') || !places.has(node))) node = nodes.parentIndex[node];
     return layout.bounds[places.get(node)];
   };
+  const listOf = node => {
+    while (node >= 0 && name(node) !== 'SELECT') node = nodes.parentIndex[node];
+    return node;
+  };
   const add = (at, string, element, more) => { if (string) shown.push({ at, text: string, element, ...more }); };
   layout.text.forEach((string, index) => {
     const node = layout.nodeIndex[index];
@@ -78,17 +84,51 @@ function shownIn({ nodes, layout, textBoxes }, strings) {
   });
   for (const { index, value } of [nodes.inputValue, nodes.textValue])
     index.forEach((node, position) => { if (places.has(node)) add(node, strings[value[position]], around(node)); });
+  const ids = new Map();
+  const copies = [];
   nodes.attributes.forEach((attributes, node) => {
-    if (!places.has(node)) return;
-    for (let at = 0; at < attributes.length; at += 2)
-      if (['placeholder', 'alt'].includes(strings[attributes[at]])) add(node, strings[attributes[at + 1]], around(node));
+    const inList = ['OPTION', 'OPTGROUP'].includes(name(node));
+    for (let at = 0; at < attributes.length; at += 2) {
+      const [key, value] = [strings[attributes[at]], strings[attributes[at + 1]]];
+      if (key === 'id') ids.set(value, [...ids.get(value) ?? [], node]);
+      if (name(node) === 'use' && /^(xlink:)?href$/.test(key) && value.startsWith('#')) copies.push({ node, id: value.slice(1) });
+      if (places.has(node) && ['placeholder', 'alt'].includes(key)) add(node, value, around(node));
+      // A closed list has a place, its options have none.
+      if (inList && key === 'label' && places.has(listOf(node))) add(node, value, around(node));
+    }
   });
+  // Chromium tells where the copy is, but not its text.
+  let copied = 0;
+  const count = more => { if ((copied += more) > COPIED) throw new Error(UNCHECKED); };
+  const textOf = (id, seen) => {
+    if (seen.has(id)) return '';
+    seen.add(id);
+    let text = '';
+    for (const root of ids.get(id) ?? []) {
+      // In the order of the document, so all nodes inside follow.
+      for (let node = root; node === root || nodes.parentIndex[node] >= root; node++) {
+        const letters = nodes.nodeType[node] === 3 ? strings[nodes.nodeValue[node]] ?? '' : '';
+        count(1 + letters.length);
+        text += letters;
+        for (const copy of copiesOf.get(node) ?? []) text += textOf(copy, seen);
+      }
+    }
+    return text;
+  };
+  const copiesOf = new Map();
+  for (const { node, id } of copies) copiesOf.set(node, [...copiesOf.get(node) ?? [], id]);
+  const texts = new Map();
+  for (const { node, id } of copies) {
+    if (!places.has(node)) continue;
+    if (!texts.has(id)) texts.set(id, textOf(id, new Set()));
+    count(texts.get(id).length);
+    add(node, texts.get(id), around(node));
+  }
   nodes.nodeName.forEach((_, node) => {
     if (nodes.nodeType[node] !== 3 || places.has(node)) return;
-    let parent = nodes.parentIndex[node];
-    if (name(parent) !== 'OPTION') return;
-    while (parent >= 0 && name(parent) !== 'SELECT') parent = nodes.parentIndex[parent];
-    if (places.has(parent)) add(node, strings[nodes.nodeValue[node]], around(parent));
+    if (name(nodes.parentIndex[node]) !== 'OPTION') return;
+    const list = listOf(node);
+    if (places.has(list)) add(node, strings[nodes.nodeValue[node]], around(list));
   });
   return shown.sort((a, b) => a.at - b.at);
 }

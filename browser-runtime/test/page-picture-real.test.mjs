@@ -291,6 +291,13 @@ test('real browser: a picture covers a value the page shows as text', {
     }
   });
 
+  await t.test('a page that copies a part of an SVG without end is refused soon', async () => {
+    await show(`<svg><g id="it"><desc>${'word '.repeat(20_000)}</desc><rect width="9" height="9"/></g>${'<use href="#it"/>'.repeat(200)}</svg>`);
+    const began = performance.now();
+    await assert.rejects(session.screenshot(), { message: 'browser_picture_unchecked' });
+    assert.ok(performance.now() - began < 3000);
+  });
+
   await t.test('two pictures at the same time', async () => {
     await show(`<p id="it">${VALUE}</p>`);
     meanwhile = count => new Promise(resolve => setTimeout(resolve, count * 150));
