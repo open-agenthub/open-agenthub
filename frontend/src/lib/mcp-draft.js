@@ -1,6 +1,7 @@
 // The entry being edited, as a form or as JSON (#1001). One draft holds both, so that changing the view,
 // or the kind of server, never costs what was typed.
 import { emptyForm, formObstacle, fromForm, toForm } from './mcp-entry.js'
+import { mcpNameProblem } from './mcp-names.js'
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
 const parse = text => { try { return JSON.parse(text) } catch { return undefined } }
@@ -10,7 +11,7 @@ const NO_JSON = 'Config is not valid JSON.'
 /** `text` is a stored entry and is sent back unchanged when nothing changed; `config` one just pasted. */
 export function createDraft({ name = '', description = '', text = '', config = null } = {}) {
   const base = config || (text ? parse(text) : {})
-  const draft = { name, description, initial: text, base: isObject(base) ? base : {}, view: 'form', form: emptyForm(), json: '', held: null, include: true, errors: {} }
+  const draft = { name, savedName: text ? name : undefined, description, initial: text, base: isObject(base) ? base : {}, view: 'form', form: emptyForm(), json: '', held: null, include: true, errors: {} }
   if (base === undefined || formObstacle(base)) { draft.view = 'json'; draft.json = text || JSON.stringify(config, null, 2) }
   else draft.form = toForm(base)
   return draft
@@ -75,7 +76,8 @@ export function validate(draft) {
   const errors = {}
   const name = draft.name.trim()
   if (!name) errors.name = 'Name is required.'
-  else if (/\s/.test(name) || name.includes('__') || name.length > 64) errors.name = 'Use at most 64 letters, digits, "-" and "_", without spaces or "__".'
+  else if (mcpNameProblem(name, draft.savedName)) errors.name = mcpNameProblem(name, draft.savedName)
+  else if (name.length > 64) errors.name = 'Use at most 64 characters.'
   if (draft.view === 'json') {
     const value = parse(draft.json)
     if (value === undefined) errors.config = NO_JSON

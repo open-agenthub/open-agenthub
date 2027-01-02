@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module'
 import { describe, expect, it } from 'vitest'
-import { MAX_SNIPPET, cleanName, formObstacle, fromForm, nameFromUrl, otherFields, placeholderIn, placeholders, readSnippet, referenceIn, startProblems, toForm } from './mcp-entry.js'
+import { MAX_SNIPPET, cleanName, formObstacle, fromForm, nameFromUrl, otherFields, placeholderIn, placeholders, readSnippet, referenceIn, toForm, asksForInput, leftOutBecause } from './mcp-entry.js'
 
 const require = createRequire(import.meta.url)
 const strict = ['codex', 'cursor', 'openclaw'].map(agent => [agent, require(`../../../agent-runtime/${agent}/mcp-config.js`).convertMcp])
@@ -115,25 +115,34 @@ describe('what is still to be filled in', () => {
   })
 })
 
-describe('what keeps a session from starting, against the runtimes themselves', () => {
-  const refused = [
-    ['a b', { command: 'npx' }], ['a', { command: 'npx', disabled: false }], ['a', { command: 'npx', autoApprove: [], timeout: 5 }], ['a', { type: 'sse', url: 'https://a.example/sse' }],
-    ['a', { type: 'stdio', url: 'https://a.example' }], ['a', { url: 'https://a.example', headers: { Authorization: 'Bearer abc' } }], ['a', { url: 'https://a.example', headers: { authorization: '${TOKEN}' } }],
-    ['a', { url: 'https://a.example', headers: { 'X Key': 'a' } }], ['a', { url: 'https://a.example', headers: { 'X-Key': '' } }], ['a', { url: 'https://a.example', headers: { 'X-Key': 'a', 'x-key': 'b' } }],
-    ['a', { url: 'https://user:pw@a.example/mcp' }], ['a', { command: 'npx', env: { 'A-B': 'x' } }], ['a', { command: 'npx', env: { A: '' } }], ['a', { command: 'npx', args: ['--h', 'a', '--h', 'b'] }], ['a', { command: 'npx', args: [''] }]
+describe('what the strict agents leave out, against the runtimes themselves', () => {
+  const left = [
+    { command: 'npx', cwd: '/x' }, { command: 'npx', timeout: 5, weird: 1 }, { command: 'npx', disabled: 'no' }, { type: 'sse', url: 'https://a.example/sse' }, { type: 'stdio', url: 'https://a.example' },
+    { url: 'https://a.example', headers: { Authorization: 'Bearer abc' } }, { url: 'https://a.example', headers: { authorization: '${TOKEN}' } }, { url: 'https://a.example', headers: { 'X Key': 'a' } },
+    { url: 'https://a.example', headers: { 'X-Key': '' } }, { url: 'https://a.example', headers: { 'X-Key': 'a', 'x-key': 'b' } }, { url: 'https://user:pw@a.example/mcp' },
+    { command: 'npx', env: { 'A-B': 'x' } }, { command: 'npx', env: { A: '' } }
   ]
-  const accepted = [
-    ['a-B_1', { command: 'npx', args: ['-y', '@example/x'], env: { A: 'b' } }], ['a', { type: 'http', url: 'https://a.example/mcp' }], ['a', { type: 'streamable-http', url: 'https://a.example/mcp', enabled: false }],
-    ['a', { url: 'https://a.example', headers: { Authorization: 'Bearer ${TOKEN}', 'X-Key': 'plain', 'X-Ref': '${KEY}' } }], ['a', { type: 'stdio', command: 'npx' }], ['a', { command: 'npx', args: [], env: {} }]
+  const kept = [
+    { command: 'npx', args: ['-y', '@example/x'], env: { A: 'b' } }, { type: 'http', url: 'https://a.example/mcp' }, { type: 'streamable-http', url: 'https://a.example/mcp', enabled: false },
+    { url: 'https://a.example', headers: { Authorization: 'Bearer ${TOKEN}', 'X-Key': 'plain', 'X-Ref': '${KEY}' } }, { type: 'stdio', command: 'npx' }, { command: 'npx', args: [], env: {} },
+    { command: 'npx', args: ['--h', 'a', '--h', 'b'], disabled: false, autoApprove: ['x'], alwaysAllow: [] }
   ]
-  const run = (name, config) => strict.map(([agent, convert]) => { try { convert({ mcpServers: { [name]: config } }); return `${agent} starts` } catch { return `${agent} refuses` } })
-
-  it.each(refused.map(([name, config]) => [JSON.stringify([name, config]), name, config]))('warns about %s', (_, name, config) => {
-    expect(run(name, config)).toEqual(['codex refuses', 'cursor refuses', 'openclaw refuses'])
-    expect(startProblems(name, config)).not.toEqual([])
+  const servers = config => strict.map(([agent, convert]) => {
+    const out = convert({ mcpServers: { it: config } })
+    return `${agent} ${/"it"|\.it\]/.test(typeof out === 'string' ? out : JSON.stringify(out)) ? 'keeps' : 'leaves out'}`
   })
-  it.each(accepted.map(([name, config]) => [JSON.stringify([name, config]), name, config]))('is silent about %s', (_, name, config) => {
-    expect(run(name, config)).toEqual(['codex starts', 'cursor starts', 'openclaw starts'])
-    expect(startProblems(name, config)).toEqual([])
+
+  it.each(left.map(config => [JSON.stringify(config), config]))('says so for %s', (_, config) => {
+    expect(servers(config)).toEqual(['codex leaves out', 'cursor leaves out', 'openclaw leaves out'])
+    expect(leftOutBecause(config)).not.toEqual([])
+  })
+  it.each(kept.map(config => [JSON.stringify(config), config]))('is silent about %s', (_, config) => {
+    expect(servers(config)).toEqual(['codex keeps', 'cursor keeps', 'openclaw keeps'])
+    expect(leftOutBecause(config)).toEqual([])
+  })
+  it('knows the servers no agent gets', () => {
+    const { onlyServers } = require('../../../agent-runtime/common/mcp-entries.js')
+    for (const config of [{ command: 'npx', env: { K: '${input:key}' } }, { command: 'npx', env: { K: '${KEY}' } }, { url: 'https://a.example', headers: { A: 'Bearer ${input:k}' }, disabled: true }])
+      expect(asksForInput(config)).toBe(!('it' in onlyServers({ mcpServers: { it: config } }).mcpServers))
   })
 })

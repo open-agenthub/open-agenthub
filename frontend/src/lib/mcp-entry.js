@@ -44,7 +44,7 @@ export function nameFromUrl(url) {
     return cleanName(part)
   } catch { return '' }
 }
-export const cleanName = name => String(name || '').trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/_{2,}/g, '_').replace(/^-+|-+$/g, '').slice(0, 64)
+export const cleanName = name => String(name || '').trim().replace(/[^A-Za-z0-9._-]+/g, '-').replace(/_{2,}/g, '_').replace(/^-+|-+$/g, '').slice(0, 64)
 
 /**
  * Reads pasted text into { servers: [{ name, givenName, config }], ignored: [text], error }. Takes a whole
@@ -192,40 +192,38 @@ export function placeholders(config) {
 
 // ------------------------------------------------------------------ what an agent makes of it
 
-const KNOWN = new Set(['type', 'command', 'args', 'env', 'url', 'headers', 'envHeaders', 'bearerTokenEnvVar', 'enabled', 'enabledTools', 'disabledTools'])
+const KNOWN = new Set(['type', 'command', 'args', 'env', 'url', 'headers', 'envHeaders', 'bearerTokenEnvVar', 'enabled', 'enabledTools', 'disabledTools', 'disabled', 'autoApprove', 'alwaysAllow'])
 export const STRICT_AGENTS = 'Codex, Cursor and OpenClaw'
+const asksFor = value => typeof value === 'string' ? value.includes('${input:') : value !== null && typeof value === 'object' && Object.values(value).some(asksFor)
+
+/** Whether no agent gets the server, because it asks for a value the way an editor does. */
+export const asksForInput = config => config?.disabled !== true && asksFor(config)
 
 /**
- * What keeps a session of a strict agent from starting, as [{ id, text, fix }]. Their runtimes refuse the
- * whole configuration for one entry they cannot read (agent-runtime/codex|cursor|openclaw/mcp-config.js);
- * mcp-entry.test.js holds this list against the real ones.
+ * Why sessions of the strict agents start without this server, as [{ id, text }]. Their runtimes leave out an
+ * entry they cannot read (docs/mcp-runtime-entries.md); mcp-entry.test.js holds this list against them.
  */
-export function startProblems(name, config) {
+export function leftOutBecause(config) {
   const problems = []
   const add = (id, text) => problems.push({ id, text })
-  if (!/^[A-Za-z0-9_-]+$/.test(name || '')) add('name', 'The name may only have letters, digits, "-" and "_".')
-  if (!isObject(config)) return problems
+  if (!isObject(config) || config.disabled === true) return problems
   const extra = Object.keys(config).filter(key => !KNOWN.has(key))
   if (extra.length) add('fields', `Unknown field${extra.length > 1 ? 's' : ''}: ${extra.join(', ')}.`)
-  const http = 'url' in config, stdio = 'command' in config
+  if ('disabled' in config && typeof config.disabled !== 'boolean') add('shape', '"disabled" has to be true or false.')
   const type = config.type === 'streamable-http' ? 'http' : config.type
-  if (type !== undefined && type !== (stdio ? 'stdio' : 'http')) add('type', `The type "${String(config.type).slice(0, 40)}" is not supported.`)
-  for (const [key, value] of Object.entries(isObject(config.headers) ? config.headers : {})) {
+  if (type !== undefined && type !== ('command' in config ? 'stdio' : 'http')) add('type', `The type "${String(config.type).slice(0, 40)}" is not supported.`)
+  const headers = Object.entries(isObject(config.headers) ? config.headers : {})
+  for (const [key, value] of headers) {
     if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(key)) add('header', `"${key}" is not a header name.`)
+    else if (value === '') add('empty', `"${key}" is empty.`)
     else if (key.toLowerCase() === 'authorization' && !/^Bearer \$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(value)) add('authorization', 'The Authorization header holds the token itself.')
-    if (value === '') add('empty', `"${key}" is empty.`)
   }
-  const lower = Object.keys(isObject(config.headers) ? config.headers : {}).map(key => key.toLowerCase())
-  if (new Set(lower).size < lower.length) add('header', 'Two headers have the same name.')
+  if (new Set(headers.map(([key]) => key.toLowerCase())).size < headers.length) add('header', 'Two headers have the same name.')
   for (const [key, value] of Object.entries(isObject(config.env) ? config.env : {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) add('variable', `"${key}" is not a variable name.`)
-    if (value === '') add('empty', `"${key}" is empty.`)
+    else if (value === '') add('empty', `"${key}" is empty.`)
   }
-  if (Array.isArray(config.args)) {
-    if (config.args.includes('')) add('empty', 'An argument is empty.')
-    if (new Set(config.args).size < config.args.length) add('repeated', 'An argument is there twice.')
-  }
-  if (http && typeof config.url === 'string') {
+  if (typeof config.url === 'string') {
     try { const url = new URL(config.url); if (url.username || url.password) add('url', 'The address contains a user name or password.') } catch { /* The form asks for an address itself. */ }
   }
   return problems

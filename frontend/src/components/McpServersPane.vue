@@ -1,10 +1,13 @@
 <script setup>
 import ActionDialog from './ActionDialog.vue'
-import { computed, ref, onMounted } from 'vue'
+import McpEntryForm from './McpEntryForm.vue'
+import { computed, nextTick, ref, onMounted } from 'vue'
 import { MCP_CUT_OFF } from '../lib/project-mcp.js'
 import { api } from '../api.js'
 import { hasLiteralMcpValues } from '../lib/mcp-literals.js'
 import { mcpNameProblem, sameNameInSession } from '../lib/mcp-names.js'
+import { configOf, createDraft, showForm, showJson, textOf, untouched, validate } from '../lib/mcp-draft.js'
+import { MAX_SNIPPET, placeholders, readSnippet } from '../lib/mcp-entry.js'
 import LibraryShareControls from './LibraryShareControls.vue'
 
 // Personal MCP library (mode=personal) or admin org catalog (mode=org).
@@ -33,35 +36,80 @@ onMounted(load)
 
 const formOpen = ref(false)
 const editingId = ref(null)
-/** @type {import('vue').Ref<'api' | 'raw'>} */
-const formTab = ref('api')
+// One draft for every server being entered: a pasted configuration can hold several. An API entry is the
+// hub's own kind and has its fields in `form`; its name and description are those of the draft.
+const drafts = ref([createDraft()])
+const at = ref(0)
+const draft = computed(() => drafts.value[at.value])
+const isApi = ref(false)
 const form = ref(emptyForm())
 const formError = ref('')
 const saving = ref(false)
+const card = ref(null)
+const pasted = ref('')
+const pasteNote = ref({ error: '', text: '', waiting: null })
 const savedName = computed(() => items.value.find(item => item.id === editingId.value)?.name)
-const nameProblem = computed(() => mcpNameProblem(form.value.name, savedName.value))
-const nameTwin = computed(() => nameProblem.value ? null : sameNameInSession(form.value.name, items.value, editingId.value))
+const nameProblem = computed(() => mcpNameProblem(draft.value.name, savedName.value) || draft.value.errors.name || '')
+const nameTwin = computed(() => nameProblem.value ? null : sameNameInSession(draft.value.name,
+  [...items.value, ...drafts.value.filter((_, index) => index !== at.value)], editingId.value))
+const chosen = computed(() => drafts.value.filter(one => one.include))
+const tab = computed(() => isApi.value ? 'api' : draft.value.view === 'json' ? 'json' : draft.value.form.via)
 const literalWarning = 'This raw entry contains literal header or environment values. When shared, it is delivered as written: recipients cannot see these values in the UI, but their agents can read them from the session MCP config. Use an API entry or a secret reference supported by your agent instead.'
+const stored = computed(() => `Stored as written in ${isOrg.value ? 'the organization catalog' : 'your library'}. The agent of every session with this server can read the values, and so can the agents of people you share it with.`)
 
-function emptyForm() {
-  return {
-    name: '',
-    description: '',
-    configJson: '',
-    specUrl: '',
-    specType: 'auto',
-    baseUrl: '',
-    secret: ''
-  }
-}
+function emptyForm() { return { specUrl: '', specType: 'auto', baseUrl: '', secret: '' } }
 
-function openCreate() {
-  editingId.value = null
-  formTab.value = 'api'
+function openWith(list, api = false) {
+  drafts.value = list
+  at.value = 0
+  isApi.value = api
   form.value = emptyForm()
   formError.value = ''
+  pasted.value = ''
+  pasteNote.value = { error: '', text: '', waiting: null }
   formOpen.value = true
 }
+function openCreate() {
+  editingId.value = null
+  openWith([createDraft()])
+}
+
+function choose(kind) {
+  formError.value = ''
+  if (kind === 'api') isApi.value = true
+  else if (kind === 'json') { isApi.value = false; showJson(draft.value) }
+  // Not shown as a form: the reason stands at the JSON.
+  else if (showForm(draft.value, kind)) isApi.value = false
+}
+
+// Read when it is pasted, without a request and without starting anything. What was entered before is
+// replaced only when the person says so.
+async function onPaste() { await nextTick(); readPasted() }
+function readPasted() {
+  const found = readSnippet(pasted.value)
+  pasteNote.value = { error: found.error, text: '', waiting: null }
+  if (found.error || !found.servers.length) return
+  if (drafts.value.length === 1 && untouched(draft.value) && !isApi.value) take(found)
+  else pasteNote.value.waiting = found
+}
+async function take(found) {
+  drafts.value = found.servers.map(server => createDraft({ name: server.name, config: server.config }))
+  at.value = 0
+  isApi.value = false
+  formError.value = ''
+  pasted.value = ''
+  const count = found.servers.length
+  const renamed = found.servers.filter(server => server.givenName && server.givenName !== server.name).map(server => `“${server.givenName}” is now “${server.name}”.`)
+  pasteNote.value = { error: '', waiting: null, text: [`${count} server${count > 1 ? 's' : ''} read. Check ${count > 1 ? 'them' : 'it'} below, nothing is saved yet.`,
+    found.ignored.length ? `Not used: ${found.ignored.slice(0, 8).join(', ')}${found.ignored.length > 8 ? ' …' : ''}.` : '', ...renamed.slice(0, 5)].filter(Boolean).join(' ') }
+  await nextTick()
+  card.value?.querySelector('[data-mcp-name]')?.focus()
+}
+function summary(one) {
+  const config = configOf(one)
+  return config?.command || config?.url || ''
+}
+const openItems = one => placeholders(configOf(one)).length
 
 function parseApiConfig(configJson) {
   try {
@@ -78,29 +126,9 @@ function parseApiConfig(configJson) {
 
 function openEdit(item) {
   editingId.value = item.id
-  formTab.value = item.kind === 'api' ? 'api' : 'raw'
-  const apiFields = item.kind === 'api' ? parseApiConfig(item.configJson) : { specUrl: '', specType: 'auto', baseUrl: '' }
-  form.value = {
-    name: item.name,
-    description: item.description || '',
-    configJson: item.configJson || '',
-    specUrl: apiFields.specUrl,
-    specType: apiFields.specType,
-    baseUrl: apiFields.baseUrl,
-    secret: ''
-  }
-  formError.value = ''
-  formOpen.value = true
-}
-
-function validateRawConfig(configJson) {
-  let parsed
-  try { parsed = JSON.parse(configJson) }
-  catch { return 'Config is not valid JSON.' }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return 'Config must be a single JSON object — one server entry like {"type":"http","url":"…"}.'
-  }
-  return ''
+  const api = item.kind === 'api'
+  openWith([createDraft({ name: item.name, description: item.description || '', text: api ? '' : item.configJson || '' })], api)
+  if (api) Object.assign(form.value, parseApiConfig(item.configJson))
 }
 
 function buildApiSecretJson(secret) {
@@ -109,85 +137,53 @@ function buildApiSecretJson(secret) {
   return trimmed.startsWith('{') ? trimmed : JSON.stringify({ token: trimmed })
 }
 
+async function toFirstError() {
+  await nextTick()
+  card.value?.querySelector('[aria-invalid="true"]')?.focus()
+}
+function apiPayload() {
+  const name = draft.value.name.trim(), description = draft.value.description.trim()
+  const { specUrl, specType, baseUrl, secret } = Object.fromEntries(Object.entries(form.value).map(([key, value]) => [key, value.trim()]))
+  if (!isOrg.value && !editingId.value)
+    return { name, description, specUrl, specType: specType || 'auto', save: true, ...(baseUrl ? { baseUrl } : {}), ...(secret ? { secret } : {}) }
+  const secretJson = buildApiSecretJson(secret)
+  return { name, description, kind: 'api', configJson: JSON.stringify({ specType: specType || 'auto', specUrl, ...(baseUrl ? { baseUrl } : {}) }),
+    // Left out, an existing secret stays.
+    ...(secretJson ? { secretJson } : {}) }
+}
+async function store(payload) {
+  if (isOrg.value) return editingId.value ? api.updateAdminMcpServer(editingId.value, payload) : api.createAdminMcpServer(payload)
+  if (editingId.value) return api.updateMcpServer(editingId.value, payload)
+  return payload.kind ? api.createMcpServer(payload) : api.createMcpServerFromApi(payload)
+}
+
 async function save() {
   formError.value = ''
-  const name = form.value.name.trim()
-  if (!name) { formError.value = 'Name is required.'; return }
-  if (nameProblem.value) return
-
+  if (isApi.value) {
+    const name = draft.value.name.trim()
+    draft.value.errors = name ? {} : { name: 'Name is required.' }
+    if (!form.value.specUrl.trim()) formError.value = 'Spec URL is required for an API entry.'
+    if (nameProblem.value || formError.value) return toFirstError()
+  } else {
+    const wrong = chosen.value.find(one => !validate(one))
+    if (wrong) { at.value = drafts.value.indexOf(wrong); return toFirstError() }
+    if (!chosen.value.length) { formError.value = 'Tick at least one server.'; return }
+  }
   saving.value = true
   try {
-    if (formTab.value === 'api') {
-      const specUrl = form.value.specUrl.trim()
-      if (!specUrl) {
-        formError.value = 'Spec URL is required for an API entry.'
-        return
-      }
-      const description = form.value.description.trim()
-      const specType = form.value.specType || 'auto'
-      const baseUrl = form.value.baseUrl.trim()
-      const secret = form.value.secret.trim()
-
-      if (isOrg.value) {
-        const config = { specType, specUrl }
-        if (baseUrl) config.baseUrl = baseUrl
-        const payload = {
-          name,
-          description,
-          kind: 'api',
-          configJson: JSON.stringify(config)
-        }
-        const secretJson = buildApiSecretJson(secret)
-        if (secretJson) payload.secretJson = secretJson
-        else if (editingId.value) { /* omit — leave existing secret */ }
-        if (editingId.value) await api.updateAdminMcpServer(editingId.value, payload)
-        else await api.createAdminMcpServer(payload)
-      } else if (editingId.value) {
-        const config = { specType, specUrl }
-        if (baseUrl) config.baseUrl = baseUrl
-        const update = {
-          name,
-          description,
-          kind: 'api',
-          configJson: JSON.stringify(config)
-        }
-        if (secret) update.secretJson = buildApiSecretJson(secret)
-        await api.updateMcpServer(editingId.value, update)
-      } else {
-        const payload = {
-          name,
-          description,
-          specUrl,
-          specType,
-          save: true
-        }
-        if (baseUrl) payload.baseUrl = baseUrl
-        if (secret) payload.secret = secret
-        await api.createMcpServerFromApi(payload)
-      }
-    } else {
-      const configErr = validateRawConfig(form.value.configJson)
-      if (configErr) { formError.value = configErr; return }
-      const payload = {
-        name,
-        description: form.value.description.trim(),
-        kind: 'raw',
-        configJson: form.value.configJson
-      }
-      if (isOrg.value) {
-        if (editingId.value) await api.updateAdminMcpServer(editingId.value, payload)
-        else await api.createAdminMcpServer(payload)
-      } else if (editingId.value) {
-        await api.updateMcpServer(editingId.value, payload)
-      } else {
-        await api.createMcpServer(payload)
-      }
+    if (isApi.value) await store(apiPayload())
+    // One after the other: what is saved leaves the list, so a second try does not save it twice.
+    else for (const one of [...chosen.value]) {
+      at.value = drafts.value.indexOf(one)
+      await store({ name: one.name.trim(), description: one.description.trim(), kind: 'raw', configJson: textOf(one) })
+      if (drafts.value.length > 1) { drafts.value.splice(at.value, 1); at.value = 0 }
+      else break
     }
     formOpen.value = false
     await load()
   } catch (e) {
-    if (!await savedButPending(e)) formError.value = String(e.message || e)
-    else formOpen.value = false
+    if (await savedButPending(e)) formOpen.value = false
+    else { formError.value = String(e.message || e); if (!editingId.value) await load() }
   }
   finally { saving.value = false }
 }
@@ -225,7 +221,7 @@ function toggleShare(item) {
 const title = computed(() => isOrg.value ? 'Org MCP catalog' : 'MCP servers')
 const note = computed(() => isOrg.value
   ? 'Organization-wide MCP server entries. Without an enterprise license every signed-in user can use them; with a license, share each entry with everyone, specific users, or IdP groups.'
-  : 'Reusable MCP server entries you can attach to any session. Add an OpenAPI/GraphQL API URL (wrapped by AgentHub) or a raw MCP config object. Entries shared with you by other users are read-only.')
+  : 'Reusable MCP server entries you can attach to any session. Paste what the instructions of a server give you, or fill in the form. Entries shared with you by other users are read-only.')
 </script>
 
 <template>
@@ -238,27 +234,52 @@ const note = computed(() => isOrg.value
       <div v-if="!formOpen" class="row start">
         <button class="primary" data-mcp-add @click="openCreate">Add MCP server</button>
       </div>
-      <div v-else class="card form-card" data-mcp-form>
+      <form v-else ref="card" class="card form-card" data-mcp-form novalidate @submit.prevent="save">
         <h4>{{ editingId ? 'Edit MCP server' : 'New MCP server' }}</h4>
-        <div v-if="!editingId" class="tabs" role="tablist">
-          <button type="button" class="tab" data-mcp-tab-api :class="{ on: formTab === 'api' }" @click="formTab = 'api'">From API URL</button>
-          <button type="button" class="tab" data-mcp-tab-raw :class="{ on: formTab === 'raw' }" @click="formTab = 'raw'">Raw MCP config</button>
+        <div v-if="!editingId" class="field paste">
+          <label for="mcp-paste">Paste a configuration <span class="dim">— from the server's instructions, or just its address</span></label>
+          <textarea id="mcp-paste" v-model="pasted" rows="3" spellcheck="false" autocomplete="off" :maxlength="MAX_SNIPPET * 2" data-mcp-paste aria-describedby="mcp-paste-note"
+            placeholder='{ "mcpServers": { … } }' @paste="onPaste"></textarea>
+          <div id="mcp-paste-note" aria-live="polite">
+            <p v-if="pasteNote.error" class="err name-note" data-mcp-paste-error>{{ pasteNote.error }}</p>
+            <p v-else-if="pasteNote.text" class="name-note read" data-mcp-paste-read>{{ pasteNote.text }}</p>
+            <div v-else-if="pasteNote.waiting" class="replace" data-mcp-paste-waiting>
+              <span>Replace what you entered below?</span>
+              <button type="button" data-mcp-paste-replace @click="take(pasteNote.waiting)">Replace</button>
+              <button type="button" @click="pasteNote = { error: '', text: '', waiting: null }">Keep</button>
+            </div>
+            <p v-else class="note name-note">It is only read here. Nothing is started, and no address is opened.</p>
+          </div>
+          <button v-if="pasted.trim() && !pasteNote.waiting" type="button" data-mcp-paste-read-button @click="readPasted">Read it into the form</button>
         </div>
+        <ul v-if="drafts.length > 1" class="found" aria-label="Servers to save" data-mcp-found>
+          <li v-for="(one, index) in drafts" :key="index" :class="{ on: index === at }">
+            <input type="checkbox" v-model="one.include" :aria-label="`Save ${one.name || 'server without a name'}`" data-mcp-found-include />
+            <button type="button" :aria-current="index === at ? 'true' : null" data-mcp-found-open @click="at = index; formError = ''">
+              <b>{{ one.name || 'No name yet' }}</b><span class="where">{{ summary(one) }}</span>
+              <span v-if="openItems(one)" class="open">{{ openItems(one) }} to fill in</span></button>
+          </li>
+        </ul>
+        <div v-if="!editingId || !isApi" class="tabs" role="group" aria-label="How the server is given">
+          <button v-for="[kind, label] in [['address', 'Address'], ['command', 'Command'], ...(editingId || drafts.length > 1 ? [] : [['api', 'API']]), ['json', 'JSON']]" :key="kind" type="button"
+            class="tab" :class="{ on: tab === kind }" :aria-pressed="tab === kind" :data-mcp-tab="kind" @click="choose(kind)">{{ label }}</button>
+        </div>
+        <p v-if="isApi && !editingId" class="note api-note">For an API that is no MCP server: AgentHub turns its OpenAPI or GraphQL description into tools.</p>
         <div class="field">
           <label for="mcp-server-name">Name <span class="dim">— letters, digits, “.”, “-” and “_”</span></label>
-          <input id="mcp-server-name" v-model="form.name" data-mcp-name placeholder="docs-search"
-            :aria-invalid="!!nameProblem" aria-describedby="mcp-server-name-note" />
+          <input id="mcp-server-name" v-model="draft.name" data-mcp-name placeholder="docs-search" autocomplete="off"
+            :aria-invalid="!!nameProblem" aria-describedby="mcp-server-name-note" @input="delete draft.errors.name" />
           <div id="mcp-server-name-note" aria-live="polite">
             <p v-if="nameProblem" class="err name-note" data-mcp-name-problem>{{ nameProblem }}</p>
             <p v-else-if="nameTwin" class="note name-note" data-mcp-name-twin>Agents cannot tell this name from “{{ nameTwin }}”. A session with both gives one of them another name and shows it at the start.</p>
           </div>
         </div>
-        <div class="field"><label>Description <span class="dim">— optional</span></label><input v-model="form.description" data-mcp-desc placeholder="What this server provides" /></div>
+        <div class="field"><label for="mcp-server-description">Description <span class="dim">— optional</span></label><input id="mcp-server-description" v-model="draft.description" data-mcp-desc placeholder="What this server provides" /></div>
 
-        <template v-if="formTab === 'api'">
+        <template v-if="isApi">
           <div class="field">
-            <label>Spec URL</label>
-            <input v-model="form.specUrl" data-mcp-spec-url placeholder="https://…/openapi.json" />
+            <label for="mcp-spec-url">Spec URL</label>
+            <input id="mcp-spec-url" v-model="form.specUrl" :aria-invalid="!!formError && !form.specUrl.trim()" data-mcp-spec-url placeholder="https://…/openapi.json" />
           </div>
           <div class="field">
             <label>Spec type</label>
@@ -277,20 +298,15 @@ const note = computed(() => isOrg.value
             <input v-model="form.secret" data-mcp-secret type="password" autocomplete="off" placeholder="token or JSON object" />
           </div>
         </template>
-        <template v-else>
-          <div class="field">
-            <label>Config <span class="dim">— one server entry (JSON object), not a full .mcp.json</span></label>
-            <textarea v-model="form.configJson" data-mcp-config placeholder='{ "type": "http", "url": "https://…/sse" }'></textarea>
-          </div>
-        </template>
+        <McpEntryForm v-else :key="at" :draft="draft" :stored="stored" />
 
-        <p v-if="formTab === 'raw' && hasLiteralMcpValues(form.configJson)" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
-        <p v-if="formError" class="err" data-mcp-form-error>{{ formError }}</p>
+        <p v-if="!isApi && hasLiteralMcpValues(draft.view === 'json' ? draft.json : JSON.stringify(configOf(draft)))" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
+        <p v-if="formError" class="err" role="alert" data-mcp-form-error>{{ formError }}</p>
         <div class="row">
-          <button @click="formOpen = false">Cancel</button>
-          <button class="primary" data-mcp-save :disabled="saving || !form.name.trim() || !!nameProblem" @click="save">{{ saving ? 'Saving…' : 'Save' }}</button>
+          <button type="button" @click="formOpen = false">Cancel</button>
+          <button type="submit" class="primary" data-mcp-save :disabled="saving">{{ saving ? 'Saving…' : drafts.length > 1 ? `Save ${chosen.length} servers` : 'Save' }}</button>
         </div>
-      </div>
+      </form>
 
       <p v-if="error" class="err">{{ error }}</p>
       <p v-if="loading" class="muted">Loading…</p>
@@ -336,6 +352,18 @@ const note = computed(() => isOrg.value
 .tabs { display: flex; gap: 6px; margin-bottom: 14px; }
 .tabs .tab { padding: 6px 10px; border-radius: 8px; font-size: 12px; border: 1px solid var(--border); background: none; color: var(--muted); }
 .tabs .tab.on { background: var(--panel-2); color: var(--strong); font-weight: 600; border-color: transparent; }
+.paste { padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.paste > button { margin-top: 8px; font-size: 12px; }
+.read { color: var(--ok); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.replace { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.api-note { margin-bottom: 14px; }
+.found { display: flex; flex-direction: column; gap: 4px; margin: 0 0 14px; padding: 0; list-style: none; }
+.found li { display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 1px solid var(--border); border-radius: 10px; }
+.found li.on { border-color: var(--accent); background: var(--panel-2); }
+.found input { flex: none; width: auto; }
+.found button { display: flex; flex: 1; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; padding: 9px 0; border: 0; background: none; text-align: left; font-weight: 400; }
+.found .where { flex: 1 1 120px; min-width: 0; overflow: hidden; color: var(--muted); font-family: var(--mono); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.found .open { color: var(--warn); font-size: 12px; }
 .dim { color: var(--faint); font-weight: 400; }
 .list { display: flex; flex-direction: column; gap: 10px; }
 .item { padding: 14px 16px; }

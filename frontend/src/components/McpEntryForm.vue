@@ -3,7 +3,7 @@
 // them, says what is still open and what would keep a session from starting.
 import { computed, nextTick, ref } from 'vue'
 import { configOf, secretName } from '../lib/mcp-draft.js'
-import { STRICT_AGENTS, otherFields, placeholders, referenceIn, startProblems } from '../lib/mcp-entry.js'
+import { STRICT_AGENTS, asksForInput, leftOutBecause, otherFields, placeholders, referenceIn } from '../lib/mcp-entry.js'
 
 const props = defineProps({ draft: { type: Object, required: true }, stored: { type: String, default: '' } })
 const root = ref(null)
@@ -18,7 +18,8 @@ const word = computed(() => form.value.via === 'address' ? { one: 'header', titl
 const config = computed(() => configOf(props.draft))
 const others = computed(() => props.draft.view === 'form' ? otherFields(config.value) : [])
 const open = computed(() => config.value ? placeholders(config.value) : [])
-const problems = computed(() => config.value && (config.value.url || config.value.command) ? startProblems(props.draft.name.trim() || 'server', config.value) : [])
+const problems = computed(() => config.value && (config.value.url || config.value.command) ? leftOutBecause(config.value) : [])
+const approves = computed(() => ['autoApprove', 'alwaysAllow'].filter(key => config.value && key in config.value))
 const has = id => problems.value.some(problem => problem.id === id)
 const references = computed(() => form.value.via === 'address' && props.draft.view === 'form' ? [...new Set(form.value.headers.map(row => referenceIn(row.value)).filter(Boolean))] : [])
 const toFill = computed(() => open.value.filter(item => !references.value.includes(/^\$\{(\w+)\}$/.exec(item.text)?.[1])))
@@ -36,7 +37,7 @@ async function removeRow(index) {
   root.value?.querySelector(`[data-row="${list.value}.${Math.min(index, form.value[list.value].length - 1)}"] input, [data-mcp-add-row]`)?.focus()
 }
 function dropOthers() {
-  const known = new Set(['enabled', 'enabledTools', 'disabledTools', 'envHeaders', 'bearerTokenEnvVar'])
+  const known = new Set(['enabled', 'enabledTools', 'disabledTools', 'envHeaders', 'bearerTokenEnvVar', 'disabled', 'autoApprove', 'alwaysAllow'])
   for (const key of others.value) if (!known.has(key)) delete props.draft.base[key]
 }
 // The token typed so far is worth keeping: the person needs it for the secret, or changes their mind.
@@ -103,14 +104,17 @@ function undo() { replaced.value.row.value = replaced.value.value; replaced.valu
         under Settings → Secrets, delivered as a variable, and select it for the session. Or type the value instead.</p>
       <button v-if="replaced" type="button" data-mcp-secret-undo @click="undo">Put the typed value back</button>
     </div>
-    <div v-if="problems.length" class="note warn" role="note" data-mcp-start-problems>
-      <strong>Sessions with {{ STRICT_AGENTS }} will not start with this entry</strong>
+    <p v-if="config && asksForInput(config)" class="note warn" role="note" data-mcp-asks>No agent gets this server as it is: it takes a value from “inputs”, which an editor would ask you for. Enter the value itself.</p>
+    <div v-if="problems.length" class="note warn" role="note" data-mcp-left-out>
+      <strong>Sessions with {{ STRICT_AGENTS }} start without this server</strong>
       <ul><li v-for="(problem, index) in problems" :key="index">{{ problem.text }}</li></ul>
       <div v-if="draft.view === 'form' && (has('fields') || has('authorization'))" class="row-actions">
         <button v-if="has('fields')" type="button" data-mcp-drop-fields @click="dropOthers">Leave the unknown fields out</button>
         <button v-if="has('authorization')" type="button" data-mcp-use-secret @click="takeFromSecret">Take the token from a secret</button>
       </div>
     </div>
+    <p v-if="approves.length" class="help" data-mcp-approves>{{ approves.join(' and ') }} approves nothing here. The approval settings of the session apply.</p>
+    <p v-if="config?.disabled === true" class="help" data-mcp-disabled>This entry is switched off ("disabled": true), so sessions start without it.</p>
   </div>
 </template>
 
