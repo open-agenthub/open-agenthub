@@ -48,9 +48,15 @@ openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', 
 export const at = name => `${name}@example.com`
 export const people = {}, calls = [], sockets = new Set()
 let counter = 0
-// Telegram takes about one message a second in a chat and then asks to wait.
-export const state = { slow: null, telegramPause: 0 }, lastSent = {}, refused = []
+// Both chats take about one message a second in a conversation and then ask to wait.
+export const state = { slow: null, pause: 0 }, lastSent = {}, refused = []
 const json = (res, value) => res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value))
+// The seconds to wait, or 0 when the message is taken.
+function tooSoon(to, text) {
+  const left = state.pause - (Date.now() - (lastSent[to] ?? 0))
+  if (left > 0) { refused.push(text); return Math.ceil(left / 1000) }
+  lastSent[to] = Date.now(); return 0
+}
 const outside = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'https://' + req.headers.host), method = url.pathname.split('/').pop()
   let text = ''; for await (const part of req) text += part
@@ -62,17 +68,16 @@ const outside = http.createServer(async (req, res) => {
     if (method === 'auth.test') return json(res, { ok: true, team_id: 'T1' })
     if (method === 'conversations.open') return json(res, { ok: true, channel: { id: 'D' + body.users } })
     if (state.slow && body.channel === state.slow) await wait(4000)
+    const seconds = method === 'chat.postMessage' && tooSoon(body.channel, body.text)
+    if (seconds) return void res.writeHead(429, { 'content-type': 'application/json', 'retry-after': seconds }).end('{"ok":false,"error":"ratelimited"}')
     const ts = body.ts ?? `1700000000.${String(++counter).padStart(6, '0')}`
     calls.push({ chat: 'slack', method, to: body.channel, text: body.text, ts, thread: body.thread_ts, user: body.user, body })
     return json(res, { ok: true, ts })
   }
   // Held open: an immediate answer would make the hub ask in a tight loop.
   if (method === 'getUpdates') return void setTimeout(() => json(res, { ok: true, result: [] }), 1500)
-  if (method === 'sendMessage' && state.telegramPause) {
-    const to = body.chat_id, since = Date.now() - (lastSent[to] ?? 0)
-    if (since < state.telegramPause) { refused.push(body.text); return void res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, parameters: { retry_after: Math.ceil((state.telegramPause - since) / 1000) } })) }
-    lastSent[to] = Date.now()
-  }
+  const pause = method === 'sendMessage' && tooSoon(body.chat_id, body.text)
+  if (pause) return void res.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: false, parameters: { retry_after: pause } }))
   const id = body.message_id ?? ++counter
   calls.push({ chat: 'telegram', method, to: String(body.chat_id ?? ''), text: body.text, ts: String(id), body })
   json(res, { ok: true, result: { message_id: Number(id), username: 'proof_bot', id: 1 } })

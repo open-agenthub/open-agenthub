@@ -1,3 +1,4 @@
+using AgentHub.Api.Chat.Telegram;
 // -----------------------------------------------------------------------------
 // Open AgentHub Enterprise Edition — Slack integration.
 // Part of the Enterprise Edition; NOT covered by the AGPL-3.0 license of the
@@ -64,7 +65,7 @@ public sealed class SlackClient : ISlackUserEmails
 
         try
         {
-            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct), current is not null, ct, current);
+            using var resp = await WriteAsync("chat.postMessage", body, current, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean())
@@ -107,7 +108,7 @@ public sealed class SlackClient : ISlackUserEmails
         if (threadTs is not null) body["thread_ts"] = threadTs;
         try
         {
-            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/chat.postMessage", body, ct), current is not null, ct, current);
+            using var resp = await WriteAsync("chat.postMessage", body, current, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return root.GetProperty("ts").GetString();
@@ -123,7 +124,7 @@ public sealed class SlackClient : ISlackUserEmails
         var body = new Dictionary<string, object?> { ["channel"] = channel, ["ts"] = ts, ["text"] = text, ["blocks"] = blocks ?? Array.Empty<object>() };
         try
         {
-            using var resp = await AskAsync(c => c.PostAsJsonAsync("https://slack.com/api/chat.update", body, ct), current is not null, ct, current);
+            using var resp = await WriteAsync("chat.update", body, current, ct);
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
             var root = doc.RootElement;
             if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return true;
@@ -185,15 +186,34 @@ public sealed class SlackClient : ISlackUserEmails
     }
 
     // Slack counts lookups for the whole workspace, and an event of a session with many people makes one for each. It
-    // counts messages for each conversation. The pause can span a change of the person's access: current says so.
-    private async Task<HttpResponseMessage> AskAsync(Func<HttpClient, Task<HttpResponseMessage>> ask, bool wait, CancellationToken ct, Func<Task<bool>>? current = null)
+    // counts messages for each conversation.
+    private async Task<HttpResponseMessage> AskAsync(Func<HttpClient, Task<HttpResponseMessage>> ask, bool wait, CancellationToken ct)
     {
         while (true)
         {
             var resp = await ask(Client(_opts.BotToken));
             if (!wait || resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests) return resp;
-            var after = resp.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(1);
-            await Task.Delay(after < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : after, ct);
+            var after = After(resp);
+            resp.Dispose();
+            await Task.Delay(after, ct);
+        }
+    }
+
+    private static TimeSpan After(HttpResponseMessage resp) =>
+        resp.Headers.RetryAfter?.Delta is { } after && after > TimeSpan.FromSeconds(1) ? after : TimeSpan.FromSeconds(1);
+
+    // As in Telegram: a message is repeated once. A copy for somebody else, which brings current, is repeated until ct
+    // ends, but later than asked, so that what the person's own sessions write there comes first. Its pause can span a
+    // change of the person's access.
+    private async Task<HttpResponseMessage> WriteAsync(string method, object body, Func<Task<bool>>? current, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var resp = await Client(_opts.BotToken).PostAsJsonAsync("https://slack.com/api/" + method, body, ct);
+            if (resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests || (current is null && attempt > 0)) return resp;
+            var after = After(resp);
+            if (after > TimeSpan.FromSeconds(30)) after = TimeSpan.FromSeconds(30);
+            await Task.Delay(current is null ? after : after + TelegramClient.CopyPause, ct);
             if (current is not null && !await current()) return resp;
             resp.Dispose();
         }

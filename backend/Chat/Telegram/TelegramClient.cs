@@ -48,6 +48,9 @@ public sealed class TelegramClient
     /// error and (null, null) on transport/parse errors (both logged). Retries ONCE when the API answers
     /// 429 with parameters.retry_after (capped at 30s) — enough for multi-chunk sends and indicator
     /// edits without a token bucket.</summary>
+    /// <summary>How much longer than asked a refused copy for somebody else waits.</summary>
+    public static readonly TimeSpan CopyPause = TimeSpan.FromSeconds(2);
+
     private async Task<(JsonDocument? Doc, string? Error)> PostAsync(string method, object body, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         for (var attempt = 0; ; attempt++)
@@ -63,13 +66,14 @@ public sealed class TelegramClient
 
                 var description = doc.RootElement.TryGetProperty("description", out var d) ? d.GetString() : null;
                 // Others can write to the same chat in the pause, and then the repetition is refused as well. A copy for
-                // somebody else waits in a queue of its own, so it repeats until the time of its delivery is over.
+                // somebody else waits in a queue of its own, so it repeats until the time of its delivery is over. It waits
+                // longer than asked: what the person's own sessions write there is repeated once only and has to come first.
                 if ((attempt == 0 || current is not null) &&
                     doc.RootElement.TryGetProperty("parameters", out var p) &&
                     p.TryGetProperty("retry_after", out var ra) && ra.TryGetInt64(out var retryAfter))
                 {
                     doc.Dispose();
-                    var delay = TimeSpan.FromSeconds(Math.Clamp(retryAfter, attempt == 0 ? 0 : 1, 30));
+                    var delay = TimeSpan.FromSeconds(Math.Clamp(retryAfter, 0, 30)) + (current is null ? TimeSpan.Zero : CopyPause);
                     _log.LogDebug("Telegram {Method} rate-limited, retrying in {Delay}s", method, delay.TotalSeconds);
                     await Task.Delay(delay, ct);
                     continue;

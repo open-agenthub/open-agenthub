@@ -103,19 +103,23 @@ same('and after the outage the choice is still there', to((await decide(a, 'Afte
 
 same('the limit of open questions was not reached', sql("SELECT count(*) < 5 FROM decision_requests WHERE session_id='s1' AND status='pending'"), 't')
 
-// 6. Many sessions of the project fail at once. carol's own session asks in the same Telegram chat meanwhile.
+// 6. Many sessions of the project fail at once. carol's own session writes to the same conversation meanwhile.
 sql(Array.from({ length: 20 }, (_, i) => session(`many${i}`, 'alice', 'shop')).join(' '))
-await agent(a, 'notify', { event: 'question', message: 'Warm up?' }, 'mine'); await quiet()
-state.telegramPause = 1000
-const own = async name => { const from = Date.now(), at = calls.length; await agent(a, 'notify', { event: 'question', message: name }, 'mine'); await until(name, () => calls.slice(at).some(c => c.to === '22' && c.text?.includes(name)), 60000); return Date.now() - from }
-const alone = await own('Alone?'); await wait(1500); mark = calls.length
-for (let i = 0; i < 20; i++) void agent(a, 'notify', { event: 'failed', message: `failed ${i}` }, `many${i}`)
-await until('the first copies', () => posted(mark).length >= 2, 20000)
-const during = []; for (const n of [1, 2, 3]) { during.push(await own(`During ${n}?`)); await wait(700) }
-const before = posted(mark).length
-await until('all copies', () => posted(mark).filter(c => c.to === '22').length === 20, 120000)
-console.log(`     own message alone ${alone} ms, while 20 copies wait ${during.join(', ')} ms; ${before} copies were sent by then; Telegram refused ${refused.length} at first`)
-same('the own messages did not wait for the copies', [during.every(ms => ms < 3500), before < 12], [true, true])
-state.telegramPause = 0
-same('never in a channel', copies(0).filter(c => c.chat === 'slack' && !/^DU(BOB|DAVE|ERIN)$/.test(c.to)).length, 0)
+for (const [chat, conversation] of [['telegram', '22'], ['slack', 'DUCAROL']]) {
+  if (chat === 'slack') sql("UPDATE app_users SET telegram_chat_id=NULL, slack_enabled=true WHERE owner='carol'; DELETE FROM chat_session_bindings WHERE session_id='mine'")
+  await agent(a, 'notify', { event: 'question', message: `Warm up ${chat}?` }, 'mine'); await quiet()
+  state.pause = 1000; refused.length = 0
+  const own = async name => { const from = Date.now(), at = calls.length; await agent(a, 'notify', { event: 'question', message: name }, 'mine'); await until(name, () => calls.slice(at).some(c => c.to === conversation && c.text?.includes(name)), 20000); return Date.now() - from }
+  const alone = await own(`Alone ${chat}?`); await wait(1500); mark = calls.length
+  for (let i = 0; i < 20; i++) void agent(a, 'notify', { event: 'failed', message: `failed ${i}` }, `many${i}`)
+  const got = () => posted(mark).filter(c => c.to === conversation)
+  await until('the first copies', () => got().length >= 2, 20000)
+  const during = []; for (let n = 1; n <= 8; n++) { during.push(await own(`During ${n} ${chat}?`)); await wait(300 + n * 90) }
+  const before = got().length
+  await until('all copies', () => got().length === 20, 150000)
+  console.log(`     ${chat}: own message alone ${alone} ms, while copies wait ${during.join(', ')} ms; ${before} copies were sent by then; refused at first: ${refused.filter(t => t.startsWith('📨')).length} copies, ${refused.filter(t => !t.startsWith('📨')).length} own`)
+  same(`${chat}: eight own messages in time, before the copies were through`, [during.every(ms => ms < 3000), before < 20, new Set(got().map(c => c.text.match(/failed \d+/)[0])).size], [true, true, 20])
+  state.pause = 0; await quiet()
+}
+same('never in a channel', copies(0).filter(c => c.chat === 'slack' && !/^DU(BOB|DAVE|ERIN|CAROL)$/.test(c.to)).length, 0)
 await a.stop(); await b.stop(); finish()
