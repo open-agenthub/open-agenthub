@@ -20,9 +20,9 @@ public sealed partial class SignalClient
 
     private const string HttpClientName = "signal";
 
-    /// <summary>The client's own HTTP client. The sender's number is part of a request path, and the default loggers of
-    /// the factory write the whole address.</summary>
-    public static void AddHttpClient(IServiceCollection services) => services.AddHttpClient(HttpClientName).RemoveAllLoggers();
+    /// <summary>The client's own HTTP client. The sender's number is part of a request path. <see cref="Services.OutgoingRequestLog"/>,
+    /// the log of every client, leaves the path out.</summary>
+    public static void AddHttpClient(IServiceCollection services) => services.AddHttpClient(HttpClientName);
 
     private readonly IHttpClientFactory _http;
     private readonly SignalOptions _opts;
