@@ -207,7 +207,7 @@ builder.Services.AddHttpClient<AgentHub.Api.Files.IOfficePreviewClient, AgentHub
     client.Timeout = Timeout.InfiniteTimeSpan;
 });
 builder.Services.AddHostedService<AgentHub.Api.Files.SessionFilePreviewWorker>();
-builder.Services.AddHttpClient<AgentHub.Api.Notifications.INotifier, AgentHub.Api.Notifications.N8nNotifier>();
+AgentHub.Api.Notifications.N8nNotifier.Register(builder.Services);
 builder.Services.AddHttpClient();
 AgentHub.Api.Controllers.Dictation.Register(builder.Services);
 // A wrong order stops the start instead of sending audio somewhere nobody chose.
