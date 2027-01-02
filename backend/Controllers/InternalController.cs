@@ -449,7 +449,7 @@ public sealed class InternalController : AgentResponseController
     public async Task<IActionResult> ReportRepositorySettings(string id, [FromBody] RepositorySettingsReport body, CancellationToken ct)
     {
         if (await AuthAsync(id, ct) is not { } session) return Unauthorized();
-        if (new[] { body.LeftOut, body.Present, body.Own }.Any(files => files is not { Length: <= 50 } || files.Any(file =>
+        if (new[] { body.LeftOut, body.Present, body.Own, body.NotAllowed ?? [], body.SetAside ?? [] }.Any(files => files is not { Length: <= 50 } || files.Any(file =>
             string.IsNullOrEmpty(file) || file.EnumerateRunes().Count() > 200 || file.Any(Unprintable)))) return BadRequest();
         if (session.Mode == SessionMode.Scheduled)
         {

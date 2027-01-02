@@ -27,7 +27,20 @@ function modelArgs(env) {
   return model ? ['--model', model] : [];
 }
 
-function buildCommand(env, allowResume) {
+// A project's .cursor/cli.json would replace the allow list of the session, not add to it (docs/cursor-permissions.md).
+// The CLI does not list this option, and an unknown one ends the start: the image build checks that it is there.
+const { beforeStart } = require('./project-permissions');
+const OWN_PERMISSIONS = '--disable-project-configs';
+
+/** Also for a start of the CLI alone, after a change of the account for example: a pull can have brought a file since. */
+// `trial`: the command is only looked at, not started (prompt-argument.js). A file renamed then would be one the start says nothing about.
+function buildCommand(env, allowResume, { trial = false } = {}) {
+  const { notice, problem } = trial ? {} : beforeStart(env);
+  if (problem) return { cmd: 'bash', args: ['-c', 'echo "$1" >&2; exit 1', 'agent', problem] };
+  return { ...command(env, allowResume), ...(notice ? { notice } : {}) };
+}
+
+function command(env, allowResume) {
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
   const prompt = env.AGENTHUB_PROMPT || '';
   const chatId = sessionId(env);
@@ -45,7 +58,7 @@ function buildCommand(env, allowResume) {
     // remaining argument. Without it the TUI stops on its workspace-trust question, so a session
     // created with a task would sit on a dialog instead of working — the non-interactive branch
     // below has passed it for the same reason since it was written.
-    const args = ['--trust', '--disable-auto-update', ...modelArgs(env)];
+    const args = ['--trust', '--disable-auto-update', OWN_PERMISSIONS, ...modelArgs(env)];
     if (restoredResume) args.push('--resume', chatId);
     // `agent [options] [prompt...]` — the CLI documents the positional as the agent's initial
     // prompt and stays interactive with it, so a session created by an API arrives with its task
@@ -67,7 +80,7 @@ function buildCommand(env, allowResume) {
   // session is held to `approvalMode: allowlist` and the policy's allow entries, and a call outside
   // them has nobody to approve it in a -p run.
   // The CLI otherwise schedules a background installer against its image-owned files.
-  const args = ['-p', '--disable-auto-update'];
+  const args = ['-p', '--disable-auto-update', OWN_PERMISSIONS];
   if (env.AGENTHUB_AUTO_APPROVE === '1') args.push('--force');
   args.push('--trust');
   args.push(...modelArgs(env));

@@ -1,6 +1,7 @@
 'use strict';
 
 const { ruleParts } = require('../common/mcp-names');
+const { denied } = require('./project-permissions');
 
 const MCP_TOOL = /^[A-Za-z0-9_-]+:(?:[A-Za-z0-9_-]+|\*)$/;
 const SAFE_COMMAND = /^[A-Za-z0-9_./:@%+=-]+(?: [A-Za-z0-9_./:@%+=-]+)*$/;
@@ -53,6 +54,7 @@ function writeCliConfig(policy = {}) {
       process.env.AGENTHUB_ALLOWED_COMMANDS
   };
   const allow = allowFromPolicy(resolved);
+  const deny = policy.deny !== undefined ? policy.deny : denied(process.env.AGENTHUB_WORKDIR || '/workspace');
   // Official cli-config.json schema (cursor.com/docs/cli/reference/configuration):
   // version, permissions.allow/deny, approvalMode (top-level), sandbox.mode.
   return JSON.stringify({
@@ -61,7 +63,7 @@ function writeCliConfig(policy = {}) {
     channel: 'static',
     editor: { vimMode: false },
     approvalMode: 'allowlist',
-    permissions: { allow, deny: [] },
+    permissions: { allow, deny },
     sandbox: { mode: 'disabled' }
   }, null, 2) + '\n';
 }

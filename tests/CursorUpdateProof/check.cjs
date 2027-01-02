@@ -54,7 +54,10 @@ async function start(args, config) {
 async function proof() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const ours = JSON.parse(writeCliConfig({ mode: 'interactive' })), { channel, ...without } = ours;
-  const ofDriver = buildCommand({ AGENTHUB_MODE: 'interactive' }, false).args;
+  // The driver looks at the project in its work folder, so it gets an empty one.
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-update-'));
+  const ofDriver = buildCommand({ AGENTHUB_MODE: 'interactive', AGENTHUB_WORKDIR: empty, HOME: empty }, false).args;
+  fs.rmSync(empty, { recursive: true });
   const cases = [
     ['control: no option, no channel', ['--trust'], without, 1],
     ['typed by hand, with our configuration', ['--trust'], ours, 0],

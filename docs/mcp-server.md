@@ -221,6 +221,15 @@ Files from another accessible session can be read by supplying that session's id
 same-project callback access remains a separate surface; importing a transcript does not
 copy pod tokens or browser logins to a workstation.
 
+### The name of a person
+
+The access token of the MCP sign-in carries the username as the name, because the hub issues it and keeps no
+full name for it. So an MCP request only sets a name where none is stored; it never replaces the one the identity provider
+sent with a web sign-in. Otherwise "Jane Doe" becomes "jdoe" in the share picker and in chat messages.
+
+The hub tells the two apart by the authentication scheme that accepted the request. Comparing the name with the
+username was the alternative, but with some identity providers the two really are the same.
+
 ### OAuth persistence
 
 Registered clients live in Postgres (`mcp_clients`, `mcp_client_approvals`) and are replayed

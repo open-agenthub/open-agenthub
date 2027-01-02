@@ -808,25 +808,28 @@ app.UseRateLimiter();
 // Enterprise: the user's IdP groups are synced on their own schedule (IdpGroupSync), because a
 // userinfo source needs its own failure handling and must not hold up the directory record.
 {
-    var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTime>();
+    // Web and MCP are remembered apart: an MCP client that calls all day would otherwise use up the turn
+    // of the web sign-in, which is the one that knows the person's name.
+    var seen = new System.Collections.Concurrent.ConcurrentDictionary<(string Owner, bool Mcp), DateTime>();
     var refreshEvery = TimeSpan.FromMinutes(5);
     app.Use(async (ctx, next) =>
     {
         if (ctx.User.Identity?.IsAuthenticated == true)
         {
             var owner = ctx.User.FindFirstValue("preferred_username") ?? ctx.User.FindFirstValue(ClaimTypes.NameIdentifier);
+            var mcp = McpSignIn.Accepted(ctx);
             var now = DateTime.UtcNow;
-            if (owner is not null && (!seen.TryGetValue(owner, out var last) || now - last >= refreshEvery))
+            if (owner is not null && (!seen.TryGetValue((owner, mcp), out var last) || now - last >= refreshEvery))
             {
-                seen[owner] = now; // benign race: a concurrent request only repeats the upsert
+                seen[(owner, mcp)] = now; // benign race: a concurrent request only repeats the upsert
                 var (email, emailVerified) = AgentHub.Api.Auth.EmailClaims.Read(ctx.User);
                 var name = ctx.User.FindFirstValue("name") ?? ctx.User.FindFirstValue(ClaimTypes.Name);
                 try
                 {
                     await ctx.RequestServices.GetRequiredService<AgentHub.Api.Persistence.UserDirectory>()
-                        .RecordLoginAsync(owner, email, name, emailVerified, ctx.RequestAborted);
+                        .RecordLoginAsync(owner, email, name, emailVerified, nameIsUsername: mcp, ctx.RequestAborted);
                 }
-                catch { seen.TryRemove(owner, out _); } // retry on the next request
+                catch { seen.TryRemove((owner, mcp), out _); } // retry on the next request
             }
             // No-op without a licence: groups drive role mapping, limits and group shares, all of
             // which self-gate, and an unlicensed instance should not call a userinfo endpoint.
