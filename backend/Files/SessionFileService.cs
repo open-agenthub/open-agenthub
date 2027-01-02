@@ -80,11 +80,11 @@ public interface ISessionFileService
         bool allowRedirect = true,
         CancellationToken ct = default) =>
         OpenContentAsync(actor, fileId, allowRedirect, ct);
-    /// <summary>Destroys a completed file: its record, its bytes and its Office preview.</summary>
     Task<IReadOnlyList<FileDeletion>> DeletionsAsync(string sessionId, CancellationToken ct) =>
         throw new NotSupportedException();
     Task<FileRemovalResult> DeleteAgentFileAsync(SessionFileActor actor, string id, Guid batch, CancellationToken ct) =>
         throw new NotSupportedException();
+    /// <summary>Destroys a completed file: its record, its bytes and its Office preview.</summary>
     Task DeleteAsync(
         SessionFileActor actor,
         string fileId,
@@ -465,13 +465,6 @@ public sealed class SessionFileService : ISessionFileService
         await _registry.ClearPresentationIfFileAsync(file.SessionId, file.Id, "system", ct);
     }
 
-    /// <summary>
-    /// Deleting a file and cancelling an upload used to be one request that accepted any state.
-    /// Apart, each says what it may touch: this one only a Ready file, so a stale "cancel" from a
-    /// composer can never take a file that has since become part of the session by accident, and
-    /// a delete from the Files pane cannot pull the reservation out from under an upload another
-    /// collaborator — or the agent — still has in flight.
-    /// </summary>
     public Task<IReadOnlyList<FileDeletion>> DeletionsAsync(string sessionId, CancellationToken ct) =>
         _registry.DeletionsAsync(sessionId, ct);
 
@@ -484,6 +477,13 @@ public sealed class SessionFileService : ISessionFileService
         return new(id, result.Removed[0].Name, true, null);
     }
 
+    /// <summary>
+    /// Deleting a file and cancelling an upload used to be one request that accepted any state.
+    /// Apart, each says what it may touch: this one only a Ready file, so a stale "cancel" from a
+    /// composer can never take a file that has since become part of the session by accident, and
+    /// a delete from the Files pane cannot pull the reservation out from under an upload another
+    /// collaborator — or the agent — still has in flight.
+    /// </summary>
     public async Task DeleteAsync(
         SessionFileActor actor,
         string fileId,

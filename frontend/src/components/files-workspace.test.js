@@ -254,3 +254,23 @@ describe('files workspace', () => {
     })
   })
 })
+
+it('retires receipts from the conversation after a day but keeps them in Files', async () => {
+  const { provideFileDeletions } = await import('../lib/file-deletions.js')
+  const { default: Lines } = await import('./FileDeletionLines.vue')
+  vi.useFakeTimers()
+  const wrapper = mount({
+    components: { Lines },
+    setup() { return provideFileDeletions({ session: { id: 's1' } }) },
+    template: '<div><Lines recent-only /><Lines /></div>'
+  })
+  try {
+    mocks.deletions.mockResolvedValueOnce([{ batch: 'a', at: new Date().toISOString(), ids: ['f'], names: ['draft'] }])
+    await wrapper.vm.refresh()
+    await wrapper.vm.$nextTick()
+    expect(wrapper.findAll('.deletion-lines')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(86400000)
+    expect(wrapper.findAll('.deletion-lines')).toHaveLength(1)
+    expect(wrapper.text()).toContain('draft')
+  } finally { wrapper.unmount(); vi.useRealTimers() }
+})

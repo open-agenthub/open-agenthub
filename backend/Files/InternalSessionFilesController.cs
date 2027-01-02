@@ -75,7 +75,7 @@ public sealed class InternalSessionFilesController(
             return BadRequest(new FileApiError("invalid_file_ids", "Name between 1 and 50 files."));
         var batch = Guid.NewGuid();
         var results = new List<FileRemovalResult>();
-        foreach (var fileId in request.FileIds)
+        foreach (var fileId in request.FileIds.Distinct(StringComparer.Ordinal))
         {
             if (string.IsNullOrWhiteSpace(fileId))
                 results.Add(new("", null, false, "Missing file id."));

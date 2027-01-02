@@ -12,7 +12,7 @@ const earlierFailed = computed(() => rows.value.slice(1).every(row => ['failed',
 </script>
 
 <template>
-  <FileDeletionLines />
+  <FileDeletionLines recent-only />
   <section v-if="selections.length" class="downloads" aria-label="Browser uploads">
     <details v-if="selections.length > 1">
       <summary>{{ selections.length - 1 }} earlier {{ selections.length === 2 ? 'upload' : 'uploads' }}</summary>

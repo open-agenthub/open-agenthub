@@ -105,7 +105,7 @@ session's file read permissions. Removing the session ends access. Account purge
 removes the rows. The event stream is only a wake-up signal, so it cannot serve
 as the history. A second table would need separate access and cleanup rules.
 
-The conversation and Files use the same receipt. Only the first ten shortened
+The conversation shows each receipt for 24 hours so it does not follow every new turn. Files keeps the full history. Only the first ten shortened
 names are displayed as text, with control and formatting characters removed.
 The remaining ids let old attachment cards indicate deletion. The conversation
 itself and previously delivered chat messages are not rewritten.

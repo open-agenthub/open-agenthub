@@ -7,8 +7,8 @@ const session = { id: 'proof', title: 'Reports', phase: 'Running', mode: 'Intera
   uiMode: 'terminal', agent: 'Codex', accessRole: 'Owner' }
 const entries = [{ role: 'user', text: 'Keep the final report and remove the drafts.' },
   { role: 'assistant', text: 'The final report is in Files.' }]
-const rows = [{ batch: 'first', at: '2027-01-02T09:30:00Z', ids: ['a', 'b'], names: ['draft.txt', 'notes.txt'] },
-  { batch: 'previous', at: '2027-01-01T10:00:00Z', ids: Array.from({ length: 12 }, (_, i) => String(i)),
+const rows = [{ batch: 'first', at: new Date().toISOString(), ids: ['a', 'b'], names: ['draft.txt', 'notes.txt'] },
+  { batch: 'previous', at: new Date(Date.now() - 3600000).toISOString(), ids: Array.from({ length: 12 }, (_, i) => String(i)),
     names: ['<b>notes</b>.txt', ...Array.from({ length: 9 }, (_, i) => 'report-' + i + '.txt')] }]
 try {
   for (const width of [390, 1440]) for (const theme of ['light', 'dark']) {

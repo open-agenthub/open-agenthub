@@ -49,7 +49,7 @@ public sealed class SessionFileDeleteHttpPostgresTests
         using var complete = await rig.Send(null, HttpMethod.Post, $"{root}/{id}/complete", null, "callback-s1");
         complete.EnsureSuccessStatusCode();
         var locator = rig.Locator(id);
-        var batch = new { fileIds = new[] { human, id } };
+        var batch = new { fileIds = new[] { human, id, id } };
         Assert.Equal(HttpStatusCode.Unauthorized, await rig.SendAsync("alice", HttpMethod.Post, root + "/delete", batch));
         using var oversized = await rig.Send(null, HttpMethod.Post, root + "/delete",
             new { fileIds = Enumerable.Repeat(id, 51) }, "callback-s1");
@@ -57,6 +57,7 @@ public sealed class SessionFileDeleteHttpPostgresTests
         using var answer = await rig.Send(null, HttpMethod.Post, root + "/delete", batch, "callback-s1");
         answer.EnsureSuccessStatusCode();
         var results = (await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results");
+        Assert.Equal(2, results.GetArrayLength());
         Assert.False(results[0].GetProperty("deleted").GetBoolean());
         Assert.True(results[1].GetProperty("deleted").GetBoolean());
         Assert.False(rig.Artifacts.Objects.ContainsKey(locator));
