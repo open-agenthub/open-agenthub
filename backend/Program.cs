@@ -141,6 +141,7 @@ builder.Services.AddKeyedSingleton<AgentHub.Api.Chat.ChatDeliveries>(SharedChatR
 builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredKeyedService<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries));
 builder.Services.AddSingleton<ISharedChat, SharedTelegramChat>();
 builder.Services.AddSingleton<ISharedChat, SharedSlackChat>();
+builder.Services.AddSingleton<ISharedChat, SharedSignalChat>();
 builder.Services.AddSingleton<SharedChatRelay>();
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
 builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedChatRelay>());

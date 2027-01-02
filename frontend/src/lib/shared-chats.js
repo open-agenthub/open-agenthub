@@ -3,6 +3,7 @@
 const NAMES = { telegram: 'Telegram', slack: 'Slack', signal: 'Signal' }
 const CHOICES = {
   unlinked: 'no private chat is linked. Link one in Settings → Notifications.',
+  unverified: 'no number is confirmed. Add one in Settings → Notifications.',
   off: 'it is off in Settings → Notifications.'
 }
 const REASONS = {
@@ -21,7 +22,7 @@ export function sharedChatLines(chats) {
   // A chat somebody does not use is no news while another one works.
   const told = chats.filter(c => c.problem && (REASONS[c.problem] || !ready.length))
   return [
-    ...(ready.length ? [`Messages arrive in ${ready.join(' and ')}.`] : []),
+    ...(ready.length ? [`Messages arrive in ${new Intl.ListFormat('en').format(ready)}.`] : []),
     ...told.map(c => `${name(c.chat)}: no messages, because ${REASONS[c.problem] || CHOICES[c.problem] || 'it is not ready.'}`)
   ]
 }

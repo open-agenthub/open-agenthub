@@ -45,6 +45,11 @@ public static class AgentTerminal
             ct.ThrowIfCancellationRequested();
             if (pod.Report is not { } before) throw new AgentDialogOpenException(AgentDialogOpenException.Reply.Unknown);
             if (AgentDialog.KeysFor(agent, before.Open, text) is not { } keys) throw Refused(before.Open);
+            // Nothing but keys: its Enter would submit what the person has in the prompt.
+            if (string.IsNullOrWhiteSpace(TypedText.Clean(keys.Text))) throw Refused(before.Open);
+            // OpenCode reads plain keys one by one, which is slow for long texts and not safe for every character.
+            // The others keep plain keys: in an open question a number has to be one.
+            keys = keys with { Text = agent == AgentKind.OpenCode && keys.Enter ? TypedText.Paste(keys.Text) : TypedText.Keys(keys.Text) };
             // Only a live question can take a reserved reply. Ordinary messages also work at an idle prompt.
             if (beforeWrite is not null)
             {

@@ -21,7 +21,7 @@ public sealed partial class SharedChatStore(IConfiguration configuration, ISessi
     internal static bool EmailsManaged(IConfiguration configuration) => configuration.GetValue("Oidc:EmailsManaged", false);
 
     // Where the person in the app_users row `u` can get copies now. A receipt keeps link_id, so it ends with the link:
-    // in Telegram with the connected chat, in Slack with the address. Slack's conversation is not stored with the
+    // in Telegram with the connected chat, in Slack with the address, in Signal with the number. Slack's conversation is not stored with the
     // person; the chat is asked for it by the address (SharedSlackChat).
     private static string Chats(bool managed) => $"""
         LATERAL (
@@ -30,6 +30,9 @@ public sealed partial class SharedChatStore(IConfiguration configuration, ISessi
             UNION ALL
             SELECT 'slack', left(encode(sha256(convert_to(lower(u.email), 'UTF8')), 'hex'), 32)::uuid, NULL, u.email
             WHERE u.slack_enabled AND {UserDirectory.OwnAddressSql("u", managed)}
+            UNION ALL
+            SELECT 'signal', left(encode(sha256(convert_to(u.signal_number, 'UTF8')), 'hex'), 32)::uuid, u.signal_number, NULL
+            WHERE u.signal_enabled AND u.signal_verified AND u.signal_number IS NOT NULL
         ) c
         """;
 
@@ -132,6 +135,22 @@ public sealed partial class SharedChatStore(IConfiguration configuration, ISessi
         cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)decision ?? DBNull.Value);
         cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)question ?? DBNull.Value);
         await cmd.ExecuteNonQueryAsync(ct);
+    }
+
+    /// <summary>True for the first caller who tells this person in this chat what became of the question.</summary>
+    public async Task<bool> TellAsync(SharedReceipt copy, CancellationToken ct)
+    {
+        await using var cmd = _db.CreateCommand("""
+            UPDATE shared_chat_receipts r SET told=true
+            WHERE r.chat_id=$1 AND r.platform=$2 AND (r.decision_id=$3 OR r.question_id=$4) AND NOT r.told
+              AND NOT EXISTS (SELECT FROM shared_chat_receipts t WHERE t.chat_id=$1 AND t.platform=$2
+                  AND (t.decision_id=$3 OR t.question_id=$4) AND t.told)
+            """);
+        cmd.Parameters.AddWithValue(copy.Target.Chat);
+        cmd.Parameters.AddWithValue(copy.Target.Platform);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)copy.Decision ?? DBNull.Value);
+        cmd.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Uuid, (object?)copy.Question ?? DBNull.Value);
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
     }
 
     // A grant can change after the service's access check. Test the actual delivery

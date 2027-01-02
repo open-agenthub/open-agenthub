@@ -221,6 +221,8 @@ module.exports = {
   credentialPath, validCredential, installCredential,
   // The policy plugin reports chat.message and session.idle to /agenthub/turn (next-turn.mjs).
   turnHooks: true,
+  // It reads plain keys one by one, which is slow for long texts and not safe for every character.
+  pastesReplies: true,
   // 1.18.35 stops a working turn on the second Escape only, and only with a pause between them.
   // With one, an interrupting message was queued behind a 30 s turn instead (#224).
   interruptKeys: ['\x1b', '\x1b']

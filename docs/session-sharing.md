@@ -421,7 +421,8 @@ input's blur would close the list before the click landed.
 ## Private chat copies for direct Collaborators (#949)
 
 A direct Collaborator gets questions, decisions, results and failures of the session in their own chats: the
-private Telegram chat linked to the account and the bot's direct message in Slack. With both, they get both.
+private Telegram chat linked to the account, the bot's direct message in Slack and their verified Signal number.
+With several, they get the messages in each.
 Existing and new direct shares start on. One switch, **Send me messages**, turns all chats off for one session
 without changing its owner's notifications. Rejected: a switch for each chat. Somebody who wants quiet would have
 to find each one.
@@ -438,7 +439,7 @@ arrive and why not in the others. Without that line a missing message would look
 
 The first message in each chat explains the share and offers a way to turn messages off.
 Copies name the owner. Results and failures are informational. A decision can
-be answered by a button or a reply to that exact copy, in Slack in its thread. A command approval
+be answered by a button or a reply to that exact copy, in Slack in its thread, in Signal by quoting it. A command approval
 only identifies who must act. A message sent before removal stays in the chat,
 but its buttons and replies stop working. Sharing again creates a fresh grant.
 
@@ -451,3 +452,25 @@ account link, preference and effective access again before sending, editing or
 accepting input. If the check fails, stop. A stored receipt alone grants nothing.
 Use the same conditional decision update as the web app, since two replicas
 cannot coordinate through an in-memory lock.
+
+## Choosing server blocks in Share (#934)
+
+The sharing form leads with the recipient and role. Terminal access has consequences
+for the whole session, so its warning stays visible even when the lookup help is closed.
+
+The saved policy is authoritative. Configured names from inline settings, selected
+library ids and the project are suggestions, alongside the built-ins. The startup
+filter matches the configured name before runtime name translation. The choice
+applies to the session, regardless of who submitted a turn. A built-in may be
+unavailable in a particular image or disabled by the administrator.
+
+Listing only known servers would silently withdraw rules when a server was
+removed or a lookup failed. Saved names therefore remain individual rows until
+explicitly unchecked. A separate input covers future names. Unlike a text-only
+editor, the checkboxes keep saved names intact even when they contain a comma.
+
+Refreshing the shares and saving the policy both replay local additions and
+removals onto the latest server and tool lists. If the read before Save fails,
+nothing is sent. A change made between that read and the write can still be
+overwritten. A versioned conditional write would close that gap but needs an
+API change beyond the dialog.

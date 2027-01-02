@@ -337,7 +337,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
             using var request = new HttpRequestMessage(HttpMethod.Post,
                 new UriBuilder("http", ip, cfg.GetValue("AgentHub:AgentPort", 7681), "agenthub/messages").Uri);
             request.Headers.Add("X-Agent-Token", current.CallbackToken);
-            request.Content = JsonContent.Create(new { body = text, chatReply = true, priority = true });
+            request.Content = JsonContent.Create(new { body = TypedText.Clean(text), chatReply = true, priority = true });
             ct.ThrowIfCancellationRequested();
             // A timeout after submission is ambiguous. Only an explicit pre-input refusal can safely be retried without
             // entering the message twice. A shutdown lets it finish for the same reason.
