@@ -100,6 +100,20 @@ public class ModelDiscoveryTests
         Assert.Equal("high", Assert.Single(pod.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_EFFORT").Value);
     }
 
+    [Fact]
+    public void OnlyFreshAccountEvidenceDropsAnUnavailableLevel()
+    {
+        var record = Record(AgentKind.Codex, AgentAuthMode.ApiKey, "model-x");
+        record.ModelEffort = "high";
+        var now = DateTimeOffset.UtcNow;
+        var stored = new StoredModelCatalog(Catalog("other"), now);
+        Assert.True(ModelSwitchPolicy.DropEffort(record, stored, now));
+        Assert.False(ModelSwitchPolicy.DropEffort(record, null, now));
+        Assert.False(ModelSwitchPolicy.DropEffort(record, stored, now.AddDays(2)));
+        var model = new CatalogModel { Id = "model-x", Capabilities = new() { ReasoningEfforts = ["high"] } };
+        Assert.False(ModelSwitchPolicy.DropEffort(record, new(Catalog() with { Models = [model] }, now), now));
+    }
+
     // ---------- keys and owners ----------
 
     [Fact]

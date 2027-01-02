@@ -176,7 +176,12 @@ back out of recognised menus only. For the live label use only the current foote
 If it disappears, omit the level. Manual changes are local to the CLI.
 
 Store the confirmed pair in one update. A subsequent model choice clears the saved
-level. On replacement check the current catalog before passing the saved level to
-the CLI. If that check fails, omit the argument and tell the person. The requested
+level. Choosing effort on the default pins a named model for future starts.
+A fresh stored account list can rule a level out. With missing or stale evidence,
+pass the saved level. Both tested CLIs start even with an unsupported level.
+Waiting for discovery before spawn would leave stop and account changes without
+a live process to signal. Drop the level on an in-place account switch and tell
+the person. Below 44 columns or 24 rows refuse before typing because compact
+pickers can omit the session-only shortcut. The requested
 level never supplies the live label. See tests/ModelEffortProof for the terminal and
 page checks. No effort is offered on older images or for other agents.

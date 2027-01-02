@@ -3609,6 +3609,11 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             checkpoint.Validate();
             context = context with { RepositoryCheckpoint = checkpoint };
         }
+        if (rec.ModelEffort is not null && _switchCatalogs is not null)
+        {
+            var storedCatalog = await _switchCatalogs.GetAsync(ModelCatalogKey.ForSession(rec), ct);
+            context = context with { EffortDropped = ModelSwitchPolicy.DropEffort(rec, storedCatalog, DateTimeOffset.UtcNow) };
+        }
         var podSpec = AgentPodSpecFactory.Build(rec, req, context);
         if (requireArchive)
         {

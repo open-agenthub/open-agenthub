@@ -50,7 +50,12 @@ const listed = computed(() => models.value.find(m => m.id === shown.value) ||
 const highlighted = computed(() => listed.value?.id || shown.value)
 const label = computed(() => listed.value?.label || shown.value || 'CLI default')
 const levelNames = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' }
-const effortModel = computed(() => listed.value || (!shown.value && models.value.find(row => row.isDefault)))
+const effortModel = computed(() => {
+  const active = listed.value || (!shown.value && models.value.find(row => row.isDefault))
+  // The picker's "default" is not a startup model id.
+  if (active?.id !== 'default') return active
+  return active.resolvedId && models.value.find(row => !row.isDefault && row.resolvedId === active.resolvedId)
+})
 const levels = computed(() => {
   if (!view.value?.canSwitchEffort || props.effort === undefined || mode.value !== 'live'
     || !['Claude', 'Codex'].includes(props.session.agent)) return []
@@ -246,6 +251,7 @@ onBeforeUnmount(() => {
             </optgroup>
           </select>
         </label>
+        <p v-if="!view?.selected" class="note">Choosing a level also saves {{ effortModel.id }} for future starts of this session.</p>
         <p class="note">Higher levels take longer and use more of your allowance.</p>
       </div>
       <!-- Above the list, which scrolls: further down the entry could be out of sight. -->

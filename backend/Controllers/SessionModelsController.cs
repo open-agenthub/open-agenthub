@@ -59,8 +59,13 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
     /// for the next start. Owners and collaborators only — collaborators already type into the
     /// terminal, where the CLI's own /model does the same. Viewers read the current model.
     /// </summary>
-    [HttpPost("~/api/sessions/{id}/model")]
     [HttpPost("~/api/sessions/{id}/model/effort")]
+    public Task<IActionResult> SwitchEffort(string id, [FromBody] ModelSwitchRequest request, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(request?.Effort)
+            ? Task.FromResult<IActionResult>(BadRequest(new { error = "invalid_effort" }))
+            : Switch(id, request, ct);
+
+    [HttpPost("~/api/sessions/{id}/model")]
     public async Task<IActionResult> Switch(string id, [FromBody] ModelSwitchRequest request, CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";

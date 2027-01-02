@@ -166,6 +166,7 @@ public class ModelSwitchTests
         var controller = new SessionModelsController(new Access { Resolved = new(session, level, null) }, SessionList(session),
             new NoProbes(), new CatalogStore(), switcher) { ControllerContext = UserContext("someone") };
 
+        Assert.IsType<BadRequestObjectResult>(await controller.SwitchEffort(session.Id, new ModelSwitchRequest("gpt-6-luna"), default));
         var result = await controller.Switch(session.Id, new ModelSwitchRequest("gpt-6-luna"), default);
 
         Assert.Equal(status, result is OkObjectResult ? 200 : Assert.IsType<ObjectResult>(result).StatusCode);

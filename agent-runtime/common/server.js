@@ -7,8 +7,8 @@ const { listSlashCommands } = require('./slash-commands');
 const { createModelCatalog, MODEL_ID } = require('./model-catalog');
 const { detectMenu } = require('./cli-menu');
 const { openDialog } = require('./input-guard');
-const { switchEffort, effortFrame, supportsSavedEffort } = require('./model-effort');
-const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
+const { switchEffort, effortFrame } = require('./model-effort');
+const { switchModel, renderLines, logicalRows, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
 const { slimRecord } = require('./transcript-records');
 
 const { loadDriver, validateDriver } = require('./driver-contract');
@@ -765,8 +765,9 @@ function createCommonServer(options = {}) {
   // window no longer reaches back to a full draw after a few minutes. The fragment it renders
   // then differs at every check, which read as progress, so a stalled turn was never reported.
   let terminalScreen = null;
-  function terminalRows() {
+  function terminalRows(joinWrapped = false) {
     const buffer = terminalScreen.buffer.active;
+    if (joinWrapped) return logicalRows(buffer, buffer.viewportY, terminalScreen.rows);
     const rows = [];
     for (let i = 0; i < terminalScreen.rows; i++) rows.push(buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? '');
     return rows;
@@ -905,7 +906,7 @@ function createCommonServer(options = {}) {
     const stalled = stallWatch && stallBusy() ? stallWatch.stalled() : null;
     return JSON.stringify({ type: 'agenthub', subtype: 'activity', state, source, ready, guard: questionNumber, launch: env.AGENTHUB_MODEL_LAUNCH, ...(reason ? { reason } : {}), ...(questions ? { questions } : {}),
       ...(details && effortDropped ? { effortDropped: true } : {}),
-      ...(ready && details && terminalScreen && driver.modelSwitch ? effortFrame(driver.name, terminalRows()) : {}),
+      ...(ready && details && terminalScreen && driver.modelSwitch ? effortFrame(driver.name, terminalRows(true)) : {}),
       ...(reason === 'approval' && hubAway() ? { hubAway: true } : {}),
       ...(approval ? { approval } : {}), ...(approvals.length ? { approvals } : {}),
       ...(stalled ? { stalled } : {}) });
@@ -1667,7 +1668,8 @@ function createCommonServer(options = {}) {
       retriedFresh = false;
       remember(message);
       broadcast(message);
-      startAgent(true, flushDeferredMessages);
+      startAgent(true);
+      flushDeferredMessages();
       return;
     }
 
@@ -1830,32 +1832,14 @@ function createCommonServer(options = {}) {
   }
 
   let waitingForFiles = env.AGENTHUB_WAIT_FOR_FILES === '1';
-  let effortDropped = false;
-  function startAgent(allowResume, after) {
+  let effortDropped = env.AGENTHUB_EFFORT_DROPPED === '1';
+  function startAgent(allowResume) {
     if (waitingForFiles) return;
-    function launch() {
-      spawnAgent(allowResume);
-      after?.();
+    if (effortDropped) {
+      const line = '\r\n[agent] The saved thinking effort may not be available on this account. Using the CLI default.\r\n';
+      remember(line);
+      broadcast(line);
     }
-    if (!env.AGENTHUB_MODEL_EFFORT) return launch();
-    // An account change can remove a level. The saved preference must never
-    // prevent the CLI from resuming, even if discovery itself is unavailable.
-    agentReady = false;
-    void supportsSavedEffort(env, modelCatalog).catch(() => false).then(supported => {
-      if (shuttingDown) return;
-      effortDropped = !supported;
-      if (!supported) {
-        delete env.AGENTHUB_MODEL_EFFORT;
-        delete agentEnv.AGENTHUB_MODEL_EFFORT;
-        const line = '\r\n[agent] Could not verify the saved thinking effort. Using the CLI default.\r\n';
-        remember(line);
-        broadcast(line);
-      }
-      launch();
-    }).catch(() => handleAgentExit(1));
-  }
-
-  function spawnAgent(allowResume) {
     if (modNextTurn) {
       // A replacement CLI must establish its own liveness before we promise a next turn.
       lastModHeartbeat = Number.NEGATIVE_INFINITY;
@@ -2220,6 +2204,13 @@ function createCommonServer(options = {}) {
       console.log('[agent] Provider credential refreshed by the hub.');
       sendJson(response, 200, { installed: true, restarting: false });
       return;
+    }
+    // A new login can have a different catalog. A token refresh above keeps
+    // the same account and does not invalidate its confirmed choice.
+    if (env.AGENTHUB_MODEL_EFFORT) {
+      delete env.AGENTHUB_MODEL_EFFORT;
+      delete agentEnv.AGENTHUB_MODEL_EFFORT;
+      effortDropped = true;
     }
     // A reason from the hub (the automatic failover says why) replaces the generic line and
     // names the event, so a person reading the scrollback or the chat sees the switch happen.
@@ -2755,10 +2746,10 @@ function createCommonServer(options = {}) {
     const tools = {
       type: async text => { assertTarget(); if (!await injectTerminalInput(target, text, { wait, guard: noDialog })) throw new ModelSwitchError('menu_open'); },
       keys: async data => { assertTarget(); target.write(data); },
-      before: () => renderLines(base, size, Terminal),
-      lines: () => renderLines(base + added, size, Terminal),
-      screen: () => renderScreen(base + added, size, Terminal),
-      catalog: () => modelCatalog.get(),
+      before: () => renderLines(base, size, Terminal, effort !== undefined),
+      lines: () => renderLines(base + added, size, Terminal, effort !== undefined),
+      screen: () => renderScreen(base + added, size, Terminal, effort !== undefined),
+      size, catalog: () => modelCatalog.get(),
       env, home, fs
     };
     outputTaps.add(tap);

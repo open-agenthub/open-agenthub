@@ -55,6 +55,9 @@ try {
     assert.ok((await choice.boundingBox()).height >= (phone ? 44 : 24))
     await choice.selectOption('high')
     await page.waitForFunction(() => document.querySelector('[data-model-effort]')?.value === 'high')
+    effort = 'medium'
+    socket.send(activity())
+    await page.waitForFunction(() => document.querySelector('[data-model-effort]')?.value === 'medium')
     await page.keyboard.press('Escape')
     await picker.waitFor({ state: 'hidden' })
     console.log(width, theme, box)

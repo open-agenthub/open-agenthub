@@ -38,16 +38,12 @@ function escapeRegExp(text) {
 }
 
 /** Every line of a terminal that printed `output`, scrollback included, top to bottom. */
-function renderLines(output, size, Terminal) {
+function renderLines(output, size, Terminal, joinWrapped = false) {
   return new Promise(resolve => {
     const terminal = new Terminal({ cols: size.cols, rows: size.rows, allowProposedApi: true, scrollback: 5000 });
     terminal.write(output, () => {
       const buffer = terminal.buffer.active;
-      const lines = [];
-      for (let i = 0; i < buffer.length; i++) {
-        const line = buffer.getLine(i);
-        lines.push(line ? line.translateToString(true) : '');
-      }
+      const lines = logicalRows(buffer, 0, buffer.length, joinWrapped);
       terminal.dispose();
       resolve(lines);
     });
@@ -103,6 +99,20 @@ async function switchModel(plan, model, tools, timing) {
   return runCommandPlan(plan, model, tools, timing);
 }
 
+// Keep the full width before an xterm continuation, including a final space.
+function logicalRows(buffer, start, count, joinWrapped = true) {
+  const lines = [];
+  for (let i = start; i < start + count; i++) {
+    const line = buffer.getLine(i);
+    const continues = joinWrapped && buffer.getLine(i + 1)?.isWrapped;
+    const text = line ? line.translateToString(!continues) : '';
+    if (joinWrapped && line?.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  return lines;
+}
+
 module.exports = {
+  logicalRows,
   CONFIRM_TIMEOUT_MS, POLL_MS, RENDER_BYTES, ModelSwitchError, escapeRegExp, renderLines, runCommandPlan, switchModel, validateModel
 };

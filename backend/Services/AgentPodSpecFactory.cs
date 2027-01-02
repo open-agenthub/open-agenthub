@@ -43,6 +43,7 @@ public sealed record AgentPodRuntimeSettings
 /// <summary>Non-secret inputs used to construct an agent pod.</summary>
 public sealed record PodBuildContext
 {
+    public bool EffortDropped { get; init; }
     public SessionWorkspace? Workspace { get; init; }
     public RepositoryCheckpoint? RepositoryCheckpoint { get; init; }
     public string? ProviderSwitchRequestId { get; init; }
@@ -378,7 +379,9 @@ public static class AgentPodSpecFactory
         if (record.AuthMode != AgentAuthMode.CustomEndpoint && !string.IsNullOrEmpty(record.ModelName))
             env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_NAME", Value = record.ModelName });
 
-        if (record.ModelEffort is { } effort && ModelSwitchPolicy.SupportsEffort(record, effort))
+        if (context.EffortDropped)
+            env.Add(new V1EnvVar { Name = "AGENTHUB_EFFORT_DROPPED", Value = "1" });
+        else if (record.ModelEffort is { } effort && ModelSwitchPolicy.SupportsEffort(record, effort))
             env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_EFFORT", Value = effort });
 
         if (hasMcp)

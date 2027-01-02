@@ -44,8 +44,8 @@ const args = extra.includes('--resume') ? extra : [...prepared.args, ...extra]
 fs.writeFileSync(path.join(out, 'home'), home)
 fs.writeFileSync(path.join(out, 'work'), work)
 
-const cols = 120
-const rows = 40
+const cols = Number(process.env.PROOF_COLS || 120)
+const rows = Number(process.env.PROOF_ROWS || 40)
 const term = new Terminal({ cols, rows, allowProposedApi: true })
 const p = pty.spawn(prepared.cmd, args, { name: 'xterm-256color', cols, rows, cwd: work, env })
 p.onData(d => term.write(d))
@@ -57,7 +57,7 @@ const screen = () => {
   const b = term.buffer.active
   const lines = []
   for (let y = 0; y < term.rows; y++) lines.push(b.getLine(b.viewportY + y)?.translateToString(true) ?? '')
-  return lines.join('\n')
+  return lines.join("\n")
 }
 const dump = name => {
   fs.writeFileSync(path.join(out, name + '.txt'), screen())
@@ -69,7 +69,7 @@ const shows = alternatives => alternatives.split('|').some(text => screen().incl
 for (const step of steps) {
   if (step.efforts) {
     const { verify } = await import('../ModelEffortProof/verify.mjs')
-    await verify({ agent, home, screen, wait, write: data => p.write(data), step })
+    await verify({ cols, rows, agent, home, screen, wait, write: data => p.write(data), step })
   } else if (step.ready) {
     const end = Date.now() + (step.ms || 90000)
     while (!shows(step.ready) && Date.now() < end && !exited) await wait(250)

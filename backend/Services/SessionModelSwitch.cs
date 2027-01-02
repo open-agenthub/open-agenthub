@@ -17,6 +17,13 @@ public static class ModelSwitchPolicy
     public const string Restart = "restart";
     public const string Unsupported = "unsupported";
 
+    // A missing or stale catalog is no reason to delay a resume for discovery.
+    public static bool DropEffort(SessionRecord session, StoredModelCatalog? stored, DateTimeOffset now) =>
+        session.ModelEffort is { } level && stored is { Catalog.State: "ok" } &&
+        now - stored.FetchedAt < ModelCatalogSanitizer.FreshFor &&
+        !stored.Catalog.Models.Any(row => row.Id == session.ModelName &&
+            row.Capabilities?.ReasoningEfforts?.Contains(level) == true);
+
     public static bool SupportsEffort(SessionRecord session, string effort) =>
         ModeFor(session) == Live && session.AuthMode != AgentAuthMode.CustomEndpoint &&
         session.Agent is AgentKind.Claude or AgentKind.Codex &&

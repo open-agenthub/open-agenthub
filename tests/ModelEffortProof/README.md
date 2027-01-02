@@ -9,6 +9,10 @@ START_MODEL=opus EXTRA_ARGS='["--effort","low"]' node tests/ModelSwitchProof/cli
 START_MODEL=gpt-6-sol EXTRA_ARGS='["--model","gpt-6-sol","-c","model_reasoning_effort=\"low\""]' node tests/ModelSwitchProof/cli-switch.mjs codex '[{"wait":3400},{"efforts":["medium","high","xhigh","max","ultra","low"]}]' "$HOME/proof-codex"
 ```
 
+Repeat with PROOF_COLS=44 and PROOF_ROWS=24, then with 120 by 24. With 14 rows
+the request must fail before any key reaches either CLI. The advanced levels in
+Codex briefly animate in place of the footer, so check the label after it settles.
+
 The test drives the production picker with a fixed catalog and the real CLI screen. Each
 selection needs a new session-only confirmation. Claude's settings must be byte-identical
 after every selection. The fixture supplies a local provider and no real credentials.
