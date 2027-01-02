@@ -58,13 +58,10 @@ AGENTHUB_OPENCLAW_SYSTEM_CONTEXT="$(node "$RUNTIME/openclaw/session-prompt.mjs" 
 export AGENTHUB_OPENCLAW_SYSTEM_CONTEXT
 node "$RUNTIME/openclaw/update-policy.js" "$OPENCLAW_CONFIG_PATH"
 
-# The session's auto-approve flag and command policy, as OpenClaw's exec policy. Runs after
-# mcp-config.js because both write openclaw.json, and before the state restore below is trusted:
-# the approvals file is rewritten from the session every start so an allow-list entry from an
-# earlier incarnation cannot grant a permission the hub never did.
-EXEC_POLICY_SUMMARY="$(node "$RUNTIME/openclaw/exec-policy.js" \
-  "$OPENCLAW_CONFIG_PATH" "$OPENCLAW_STATE_DIR/exec-approvals.json")"
-echo "[entrypoint] OpenClaw exec policy: $EXEC_POLICY_SUMMARY"
+# What this session may do, before the first `openclaw` below: it loads plugins for every command, also for a list of models.
+# start.sh does it again before every start of the CLI, and asks OpenClaw whether it is so.
+source "$RUNTIME/openclaw/no-foreign-code.sh"
+node "$RUNTIME/openclaw/session-rules.js" limit
 
 # State restore always precedes authentication, and archived credentials are never trusted.
 # Scrub AgentHub root auth file and every nested agent-store credential path.

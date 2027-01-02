@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { convertEach, refuse, saveReport, serversOf } = require('../common/mcp-entries');
+const { put, readConfig } = require('./config-file');
 
 /**
  * Writes the session's MCP servers into OpenClaw's own config — `mcp.servers` in
@@ -325,14 +326,6 @@ function writeEnvFile(envFile, values) {
   fs.chmodSync(envFile, 0o600);
 }
 
-function readJson(file) {
-  if (!file || !fs.existsSync(file)) return {};
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-  } catch { return {}; }
-}
-
 /**
  * Rewrites `mcp.servers` from the session's effective MCP document plus the enabled builtins.
  *
@@ -349,9 +342,8 @@ function writeConfig(configPath, userMcpPath, reservedServers = [], env = proces
   const { servers: userServers, values } = externalizeValues(converted);
   if (envFile) writeEnvFile(envFile, values);
   else if (Object.keys(values).length) throw new Error('MCP values need an env file outside the state directory');
-  const merged = mergeServers(readJson(configPath), { ...userServers, ...builtinServers(env) });
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  fs.writeFileSync(configPath, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+  const merged = mergeServers(readConfig(configPath), { ...userServers, ...builtinServers(env) });
+  put(configPath, `${JSON.stringify(merged, null, 2)}\n`);
   return configPath;
 }
 

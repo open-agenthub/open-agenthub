@@ -84,6 +84,8 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
             CREATE INDEX IF NOT EXISTS shared_question_copies ON shared_chat_receipts(question_id);
             -- The default is for a hub of the version before, which writes only Telegram copies.
             ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT 'telegram';
+            -- A chat without edits: the person was told in a line of its own what became of the question.
+            ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS told boolean NOT NULL DEFAULT false;
 
             CREATE TABLE IF NOT EXISTS session_share_links (
                 id            TEXT PRIMARY KEY,

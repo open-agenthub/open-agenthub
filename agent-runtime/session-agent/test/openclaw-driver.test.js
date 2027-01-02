@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
+const START = require('node:path').join(__dirname, '..', '..', 'openclaw', 'start.sh');
 const runtimeDir = path.join(__dirname, '..', '..');
 const driver = require('../../openclaw/driver');
 
@@ -42,11 +43,11 @@ test('OpenClaw driver exposes the provider state contract', () => {
 
 test('OpenClaw interactive starts local TUI without resume flags', () => {
   assert.deepEqual(driver.buildCommand(environment(), true), {
-    cmd: 'openclaw', args: ['tui', '--local']
+    cmd: 'bash', args: [START, 'tui', '--local'], startsCli: true
   });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1'
-  }), false), { cmd: 'openclaw', args: ['tui', '--local'] });
+  }), false), { cmd: 'bash', args: [START, 'tui', '--local'], startsCli: true });
 });
 
 function saved(t, rows = { main: { sessionId: 'native', updatedAt: 1 } }) {
@@ -95,7 +96,7 @@ test('a pause before the first chat opens a terminal without resending the task'
   for (const remove of [false, true]) {
     if (remove) fs.unlinkSync(path.join(root, 'agents/main/sessions/sessions.json'));
     const command = driver.buildCommand(env, true);
-    assert.deepEqual(command.args, ['tui', '--local']);
+    assert.deepEqual(command.args, [START, 'tui', '--local']);
     assert.match(command.notice, /no saved chat yet/);
   }
   env.OPENCLAW_STATE_DIR = saved(t, { 'über uns:mai': { sessionId: 'other', updatedAt: 2 } });
@@ -110,7 +111,7 @@ test('OpenClaw interactive session starts on its prompt, except when resuming', 
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build'
   }), true), {
-    cmd: 'openclaw', args: ['tui', '--local', '--message', 'triage the failing build']
+    cmd: 'bash', args: [START, 'tui', '--local', '--message', 'triage the failing build'], startsCli: true
   });
 
   // The restored session already holds the task; sending it again would restart the work.
@@ -118,14 +119,14 @@ test('OpenClaw interactive session starts on its prompt, except when resuming', 
     AGENTHUB_PROMPT: 'triage the failing build',
     OPENCLAW_STATE_DIR, AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_CLAUDE_SESSION_ID: 'sess-1'
-  }), true), { cmd: 'openclaw', args: ['tui', '--local', '--session', 'agent:main:main'] });
+  }), true), { cmd: 'bash', args: [START, 'tui', '--local', '--session', 'agent:main:main'], startsCli: true });
 
   // A resume that was asked for but has no restored state is a fresh start, so the prompt applies.
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build',
     AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '0',
     AGENTHUB_CLAUDE_SESSION_ID: 'sess-1'
-  }), true).args, ['tui', '--local', '--message', 'triage the failing build']);
+  }), true).args, [START, 'tui', '--local', '--message', 'triage the failing build']);
 
   const loginSh = path.join(runtimeDir, 'openclaw', 'login.sh');
   assert.deepEqual(driver.buildCommand(environment({
@@ -135,7 +136,7 @@ test('OpenClaw interactive session starts on its prompt, except when resuming', 
   });
   // --message must not be mistaken for a resume: that would skip the fresh-start path entirely.
   assert.equal(driver.isResumeCommand({
-    cmd: 'openclaw', args: ['tui', '--local', '--message', 'triage the failing build']
+    cmd: 'bash', args: [START, 'tui', '--local', '--message', 'triage the failing build']
   }), false);
 });
 
@@ -172,7 +173,7 @@ test('OpenClaw subscription login runs inside the agent PTY before the interacti
     '[\\s\\S]*?apply_default_model' +
     '[\\s\\S]*?\\nfi'));
   assert.match(script, /sync-auth-profiles\.js" export/);
-  assert.match(script, /^exec openclaw "\$@"$/m);
+  assert.match(script, /^exec bash "\$SCRIPT_DIR\/start\.sh" "\$@"$/m);
   const entrypoint = fs.readFileSync(path.join(runtimeDir, 'openclaw', 'entrypoint.sh'), 'utf8');
   assert.match(entrypoint, /export AGENTHUB_OPENCLAW_LOGIN=1/);
   assert.doesNotMatch(entrypoint, /^\s*openclaw models auth add\s*$/m);
@@ -185,16 +186,16 @@ test('OpenClaw interactive resume uses the saved key with either hub ID', t => {
     OPENCLAW_STATE_DIR, AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_CLAUDE_SESSION_ID: 'sess-1'
   }), true), {
-    cmd: 'openclaw',
-    args: ['tui', '--local', '--session', 'agent:main:main']
+    cmd: 'bash',
+    args: [START, 'tui', '--local', '--session', 'agent:main:main'], startsCli: true
   });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_RESUME: '1',
     OPENCLAW_STATE_DIR, AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_OPENCLAW_SESSION_ID: 'oc-9'
   }), true), {
-    cmd: 'openclaw',
-    args: ['tui', '--local', '--session', 'agent:main:main']
+    cmd: 'bash',
+    args: [START, 'tui', '--local', '--session', 'agent:main:main'], startsCli: true
   });
 });
 
@@ -202,16 +203,16 @@ test('OpenClaw autonomous and scheduled use local agent with message', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it'
   }), true), {
-    cmd: 'openclaw',
-    args: ['agent', '--local', '--agent', 'main', '--message', 'fix it']
+    cmd: 'bash',
+    args: [START, 'agent', '--local', '--agent', 'main', '--message', 'fix it'], startsCli: true
   });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'scheduled',
     AGENTHUB_PROMPT: 'report',
     AGENTHUB_OPENCLAW_AGENT_ID: 'ops'
   }), true), {
-    cmd: 'openclaw',
-    args: ['agent', '--local', '--agent', 'ops', '--message', 'report']
+    cmd: 'bash',
+    args: [START, 'agent', '--local', '--agent', 'ops', '--message', 'report'], startsCli: true
   });
 });
 
@@ -223,22 +224,22 @@ test('OpenClaw autonomous resume keeps --session-id before --message', () => {
     AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_CLAUDE_SESSION_ID: 'sess-9'
   }), true), {
-    cmd: 'openclaw',
-    args: [
+    cmd: 'bash',
+    args: [START,
       'agent', '--local', '--agent', 'main',
       '--session-id', 'sess-9', '--message', 'continue'
-    ]
+    ], startsCli: true
   });
 });
 
 test('OpenClaw resume recognition rejects fresh and merely resume-like commands', () => {
   const loginSh = path.join(runtimeDir, 'openclaw', 'login.sh');
   assert.equal(driver.isResumeCommand({
-    cmd: 'openclaw', args: ['tui', '--local', '--session', 'sess-1']
+    cmd: 'bash', args: [START, 'tui', '--local', '--session', 'sess-1']
   }), true);
   assert.equal(driver.isResumeCommand({
-    cmd: 'openclaw',
-    args: ['agent', '--local', '--agent', 'main', '--session-id', 'sess-1', '--message', 'p']
+    cmd: 'bash',
+    args: [START, 'agent', '--local', '--agent', 'main', '--session-id', 'sess-1', '--message', 'p']
   }), true);
   assert.equal(driver.isResumeCommand({
     cmd: 'bash', args: [loginSh, 'tui', '--local', '--session', 'sess-1']
@@ -247,10 +248,10 @@ test('OpenClaw resume recognition rejects fresh and merely resume-like commands'
     cmd: 'bash', args: [loginSh, 'tui', '--local']
   }), false);
   assert.equal(driver.isResumeCommand({
-    cmd: 'openclaw', args: ['tui', '--local']
+    cmd: 'bash', args: [START, 'tui', '--local']
   }), false);
   assert.equal(driver.isResumeCommand({
-    cmd: 'openclaw', args: ['agent', '--local', '--agent', 'main', '--session-id']
+    cmd: 'bash', args: [START, 'agent', '--local', '--agent', 'main', '--session-id']
   }), false);
   assert.equal(driver.isResumeCommand({
     cmd: 'other', args: ['--session-id', 'x']

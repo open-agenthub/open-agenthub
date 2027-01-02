@@ -62,11 +62,12 @@ const chats = key => ({ '.openclaw/agents/main/sessions/sessions.json': JSON.str
   '.openclaw/agents/main/sessions/native.jsonl': '{}\n' });
 
 test('the name a person gave a chat is a text too', t => {
+  const start = `bash ${path.join(__dirname, '../../openclaw/start.sh')}`;
   for (const name of ['über uns:mai', 'unique-name', '11111111-1111-4111-8111-111111111111', 'main2']) {
     const key = `agent:main:${name}`;
-    assert.equal(resumedLine('openclaw', savedHome(t, chats(key))), `openclaw tui --local --session <${key.length} characters>`);
+    assert.equal(resumedLine('openclaw', savedHome(t, chats(key))), `${start} tui --local --session <${key.length} characters>`);
   }
-  assert.equal(resumedLine('openclaw', savedHome(t, chats('agent:main:main'))), 'openclaw tui --local --session agent:main:main');
+  assert.equal(resumedLine('openclaw', savedHome(t, chats('agent:main:main'))), `${start} tui --local --session agent:main:main`);
   // The name of the agent comes from a variable of the session.
   assert.equal(startLine({ cmd: 'openclaw', args: ['agent', '--local', '--agent', 'unique-agent'] }), 'openclaw agent --local --agent <12 characters>');
 });

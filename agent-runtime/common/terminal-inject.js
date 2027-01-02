@@ -1,5 +1,7 @@
 'use strict';
 
+const { typedKeys } = require('./typed-text');
+
 // The pauses the hub's AgentTerminal.SendInputAsync uses, and for the same reason: Claude Code's
 // TUI treats a fast multi-character burst as a paste, and a "\r" inside that burst becomes a
 // newline in the input box instead of submitting it. Enter goes out as its own write after a
@@ -19,6 +21,7 @@ const ESCAPE = String.fromCharCode(27);
 async function injectTerminalInput(term, text, options = {}) {
   const wait = options.wait || (ms => new Promise(resolve => setTimeout(resolve, ms)));
   const guard = options.guard || (() => true);
+  text = typedKeys(text);
   if (options.interrupt) {
     for (const key of options.interruptKeys || [ESCAPE]) {
       if (!await guard('')) return false;

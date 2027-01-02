@@ -44,7 +44,9 @@ test('startup preserves other plugins and removes legacy managed prompt content'
         env: { RUNTIME: runtime, AGENTHUB_SYSTEM_PROMPT: 'Owner rule.' },
         encoding: 'utf8'
       });
-    assert.equal(JSON.parse(output), 'Owner rule.');
+    assert.match(JSON.parse(output), /^Owner rule\.\n\nOnly commands on the list of this session run here\./);
+    const free = execFileSync(process.execPath, [path.join(runtime, 'openclaw/session-prompt.mjs'), configPath, dir], { env: { RUNTIME: runtime, AGENTHUB_SYSTEM_PROMPT: 'Owner rule.', AGENTHUB_AUTO_APPROVE: '1' }, encoding: 'utf8' });
+    assert.equal(JSON.parse(free), 'Owner rule.');
   }
 
   const { plugins } = JSON.parse(fs.readFileSync(configPath, 'utf8'));

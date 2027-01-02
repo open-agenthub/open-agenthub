@@ -7,7 +7,7 @@ namespace AgentHub.Api.Chat.Signal;
 /// our messages) or a reaction. Timestamps are Signal's message identifiers — kept as strings.</summary>
 public sealed record SignalEnvelope(
     string Sender, string Timestamp, string? Text,
-    string? QuotedTimestamp, string? ReactionEmoji, string? ReactionTargetTimestamp)
+    string? QuotedTimestamp, string? ReactionEmoji, string? ReactionTargetTimestamp, bool Files = false)
 {
     /// <summary>Parses one signal-cli-rest-api receive frame. Returns null for everything we ignore:
     /// receipts, typing/sync messages, reaction removals, empty data messages and invalid JSON.</summary>
@@ -43,15 +43,18 @@ public sealed record SignalEnvelope(
                 return null;
             }
 
-            if (data.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String &&
-                msg.GetString() is { Length: > 0 } text)
+            // Signal sends the rest of a long text as a file of its own type.
+            var files = data.TryGetProperty("attachments", out var list) && list.ValueKind == JsonValueKind.Array && list.EnumerateArray()
+                .Any(f => !(f.TryGetProperty("contentType", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "text/x-signal-plain"));
+            var text = data.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String ? msg.GetString() : null;
+            if (!string.IsNullOrEmpty(text) || files)
             {
                 string? quoted = null;
                 if (data.TryGetProperty("quote", out var quote) &&
                     quote.TryGetProperty("id", out var qid) && qid.TryGetInt64(out var quotedTs))
                     quoted = quotedTs.ToString(CultureInfo.InvariantCulture);
                 return new SignalEnvelope(sender, tsStr, text, quoted,
-                    ReactionEmoji: null, ReactionTargetTimestamp: null);
+                    ReactionEmoji: null, ReactionTargetTimestamp: null, files);
             }
 
             return null;
