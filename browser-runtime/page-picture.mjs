@@ -3,11 +3,18 @@
 // The values never go into the page: a page can replace the functions that would compare them there, and a frame of
 // another site would learn a value it was never given. Chromium hands over the text it has laid out, this process
 // compares, and the page's side only hears which characters of which nodes to cover.
+//
+// A page must not learn either whether something was found: it could write down guesses and watch. So every document
+// gets the same sheet at the same time, and whether there is a picture is decided after all sheets are gone.
+import { setImmediate as breathe } from 'node:timers/promises';
+
 const ATTEMPTS = 3;
 const FRAMES = ['frameattached', 'framedetached', 'framenavigated'];
 const UNCHECKED = 'browser_picture_unchecked';
 // A page that repeats a value without end is refused instead of searched for minutes.
 const MATCHES = 200;
+// For one search of all frames, so that a page with endless text keeps nobody waiting.
+const SEARCH_MS = 5000;
 
 const first = (low, high, holds) => {
   while (low < high) {
@@ -19,10 +26,13 @@ const first = (low, high, holds) => {
 
 /** The shortest stretches [from, to) of the text in which `contains` finds a value. Longer text never loses a match,
  * so both ends are found by halving, whatever spelling matched. `reach` is the longest spelling of a value. */
-export function stretches(text, contains, reach) {
+export async function stretches(text, contains, reach, until = Infinity) {
   const size = Math.max(4096, reach * 2);
   const found = [];
   for (let start = 0; start < text.length; start += size - reach) {
+    // The live view and the other calls go through this process as well.
+    await breathe();
+    if (performance.now() > until) throw new Error(UNCHECKED);
     const end = Math.min(text.length, start + size);
     let at = Math.max(start, (found.at(-1)?.[0] ?? -1) + 1);
     while (at < end && contains(text.slice(at, end))) {
@@ -40,58 +50,72 @@ export function stretches(text, contains, reach) {
 // Chromium lists what fields show apart from the text it has laid out.
 function shownIn({ nodes, layout }, strings) {
   const shown = [];
-  const laidOut = new Set(layout.nodeIndex);
+  const places = new Map(layout.nodeIndex.map((node, index) => [node, index]));
   const name = node => strings[nodes.nodeName[node]] ?? '';
   const add = (node, string, more) => { if (string) shown.push({ at: node, text: string, node: nodes.backendNodeId[node], ...more }); };
+
   layout.text.forEach((string, index) => {
     let node = layout.nodeIndex[index];
     const text = nodes.nodeType[node] === 3;
     // A script cannot hold generated content, so its element is covered.
     while (name(node).startsWith('::')) node = nodes.parentIndex[node];
-    add(node, strings[string], text && { value: strings[nodes.nodeValue[node]] });
+    add(node, strings[string], { index, ...text && { value: strings[nodes.nodeValue[node]] } });
   });
   for (const { index, value } of [nodes.inputValue, nodes.textValue])
-    index.forEach((node, position) => { if (laidOut.has(node)) add(node, strings[value[position]]); });
+    index.forEach((node, position) => { if (places.has(node)) add(node, strings[value[position]]); });
   nodes.attributes.forEach((attributes, node) => {
-    if (!laidOut.has(node)) return;
+    if (!places.has(node)) return;
     for (let at = 0; at < attributes.length; at += 2)
       if (['placeholder', 'alt'].includes(strings[attributes[at]])) add(node, strings[attributes[at + 1]]);
   });
   nodes.nodeName.forEach((_, node) => {
-    if (nodes.nodeType[node] !== 3 || laidOut.has(node)) return;
+    if (nodes.nodeType[node] !== 3 || places.has(node)) return;
     let parent = nodes.parentIndex[node];
     if (name(parent) !== 'OPTION') return;
     while (parent >= 0 && name(parent) !== 'SELECT') parent = nodes.parentIndex[parent];
-    if (laidOut.has(parent)) shown.push({ at: node, text: strings[nodes.nodeValue[node]], node: nodes.backendNodeId[parent] });
+    if (places.has(parent)) shown.push({ at: node, index: places.get(parent), text: strings[nodes.nodeValue[node]], node: nodes.backendNodeId[parent] });
   });
-  return shown.sort((a, b) => a.at - b.at);
+  return shown.map(item => ({ index: places.get(item.at), ...item })).sort((a, b) => a.at - b.at);
 }
 
 // Per document, and a frame of the same process is a document of its own.
-function pieces({ documents, strings }, contains, reach) {
-  return documents.map(document => {
+async function search({ documents, strings }, contains, reach, until) {
+  const result = [];
+  for (const document of documents) {
     let length = 0;
     const shown = shownIn(document, strings).map(item => ({ ...item, start: (length += item.text.length) - item.text.length }));
-    const covered = stretches(shown.map(({ text }) => text).join(''), contains, reach).flatMap(([from, to]) => shown
-      .filter(({ start, text }) => start < to && start + text.length > from)
-      .flatMap(({ start, text, node, value }) => {
+    const covered = [];
+    const { layout, textBoxes } = document;
+    const lines = index => textBoxes.layoutIndex.flatMap((at, box) => at === index
+      ? [textBoxes.bounds[box], textBoxes.start[box]] : []);
+    for (const [from, to] of await stretches(shown.map(({ text }) => text).join(''), contains, reach, until)) {
+      for (const { start, text, node, value, index } of shown) {
+        if (start >= to || start + text.length <= from) continue;
+        const where = JSON.stringify([layout.bounds[index], lines(index)]);
         // Chromium's text differs from the document's where spaces collapse or letters are transformed. Offsets count
         // in the latter: look again there, or cover the whole node.
-        if (text === value) return [{ node, from: Math.max(0, from - start), to: Math.min(text.length, to - start) }];
-        const again = value && from >= start && to <= start + text.length ? stretches(value, contains, reach) : [];
-        return again.length ? again.map(([from, to]) => ({ node, from, to })) : [{ node }];
-      }));
-    return { frameId: strings[document.frameId], covered };
-  }).filter(({ covered }) => covered.length);
+        if (text === value) covered.push({ node, where, from: Math.max(0, from - start), to: Math.min(text.length, to - start) });
+        else {
+          const again = value && from >= start && to <= start + text.length ? await stretches(value, contains, reach, until) : [];
+          covered.push(...again.length ? again.map(([from, to]) => ({ node, where, from, to })) : [{ node, where }]);
+        }
+      }
+    }
+    if (covered.length) result.push({ frameId: strings[document.frameId], covered });
+  }
+  return result;
 }
 
-// Runs in an isolated world of the frame. It covers the given characters, or with `check` tells whether all of them are
-// still under what was drawn before. Everything is measured, because a page can zoom or transform its root.
-function coverInPage(check, spots, ...nodes) {
+// The functions below run in an isolated world of a frame. `globalThis` there is not the page's.
+
+// Where the places are in the view now. Runs in every document, because measuring makes Chromium lay out a page earlier,
+// and what observers report can depend on that.
+function measureInPage(spots, ...nodes) {
+  document.documentElement?.getBoundingClientRect();
   // The value of a field, and a short element as a whole. In a large one only the lines: a page that is one grey
   // area helps nobody.
   const LARGE = 120;
-  const rects = spots.flatMap(({ from, to }, index) => {
+  globalThis.rects = spots.flatMap(({ from, to }, index) => {
     const node = nodes[index];
     if (!node?.isConnected) return [];
     const element = node.nodeType === 1 ? node : node.parentElement ?? node.getRootNode().host;
@@ -101,70 +125,91 @@ function coverInPage(check, spots, ...nodes) {
     range.setEnd(node, to ?? node.length);
     return [...range.getClientRects()];
   }).filter(({ width, height }) => width && height);
-  const state = globalThis;
-  const inside = (rect, other) => rect.left >= other.left - 1 && rect.top >= other.top - 1 &&
-    rect.right <= other.right + 1 && rect.bottom <= other.bottom + 1;
-  const drawn = () => state.cover?.isConnected && state.cover.matches(':popover-open')
-    ? state.boxes.map(box => box.getBoundingClientRect()) : [];
-  const allCovered = () => { const boxes = drawn(); return rects.every(rect => boxes.some(box => inside(rect, box))); };
-  if (check) return allCovered();
-  state.cover?.remove();
-  state.boxes = [];
-  if (!rects.length) return true;
-  const create = () => {
+}
+
+// Everything is measured, because a page can zoom or transform its root.
+function coverInPage() {
+  const create = styles => {
     const element = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
-    element.style.setProperty('all', 'initial', 'important');
+    for (const [name, value] of Object.entries({ all: 'initial', display: 'block', position: 'absolute', 'pointer-events': 'none', ...styles }))
+      element.style.setProperty(name, value, 'important');
     return element;
   };
-  const set = (element, styles) => {
-    for (const [name, value] of Object.entries(styles)) element.style.setProperty(name, value, 'important');
-  };
-  // On the top layer, above the page's own dialogs. A shadow root keeps the page's styles out.
-  state.cover = create();
-  state.cover.popover = 'manual';
-  set(state.cover, { display: 'block', position: 'absolute', left: '0', top: '0', width: '0', height: '0', 'pointer-events': 'none' });
-  const root = state.cover.attachShadow({ mode: 'closed' });
-  const probe = create();
-  set(probe, { display: 'block', position: 'absolute', left: '0', top: '0', width: '100px', height: '100px' });
-  root.append(probe);
-  document.documentElement.append(state.cover);
-  state.cover.showPopover();
-  const origin = probe.getBoundingClientRect();
-  probe.remove();
+  // On the top layer, above the page's own dialogs.
+  const host = create({ left: '0', top: '0', width: '0', height: '0' });
+  host.popover = 'manual';
+  // As large as the document, and it clips: the host's scroll size and what lies under it are the same with and without boxes.
+  const sheet = create({ left: '0', top: '0', width: '100px', height: '100px', overflow: 'clip' });
+  host.attachShadow({ mode: 'closed' }).append(sheet);
+  const root = document.scrollingElement ?? document.documentElement;
+  const size = { width: root.scrollWidth, height: root.scrollHeight };
+  const { direction, writingMode } = getComputedStyle(document.documentElement);
+  const leftwards = direction === 'rtl' || writingMode === 'vertical-rl';
+  const before = leftwards ? size.width - root.clientWidth : 0;
+  document.documentElement.append(host);
+  globalThis.cover = host;
+  host.showPopover();
+  const origin = sheet.getBoundingClientRect();
   const scale = { x: origin.width / 100, y: origin.height / 100 };
-  for (const rect of rects) {
-    const box = create();
-    set(box, {
-      display: 'block', position: 'absolute', background: '#808080',
-      left: `${(rect.left - origin.left) / scale.x}px`, top: `${(rect.top - origin.top) / scale.y}px`,
-      width: `${rect.width / scale.x}px`, height: `${rect.height / scale.y}px`
+  const place = (element, { left, top, width, height }) => {
+    for (const [name, value] of Object.entries({ left, top, width, height })) element.style.setProperty(name, value + 'px', 'important');
+  };
+  place(sheet, { left: -before, top: 0, ...size });
+  const range = sheet.getBoundingClientRect();
+  return globalThis.rects.every(rect => {
+    // Outside the document nothing can be scrolled to or pictured.
+    if (rect.right <= range.left || rect.bottom <= range.top || rect.left >= range.right || rect.top >= range.bottom) return true;
+    const box = create({ background: '#808080' });
+    place(box, {
+      left: (rect.left - origin.left) / scale.x + before, top: (rect.top - origin.top) / scale.y,
+      width: rect.width / scale.x, height: rect.height / scale.y
     });
-    root.append(box);
-    state.boxes.push(box);
-  }
-  return allCovered();
+    sheet.append(box);
+    const drawn = box.getBoundingClientRect();
+    return ['left', 'top', 'right', 'bottom'].every(side => Math.abs(drawn[side] - rect[side]) < 1);
+  });
 }
 
 function uncoverInPage() {
-  globalThis.cover?.remove();
-  globalThis.cover = globalThis.boxes = undefined;
+  const host = globalThis.cover;
+  const intact = !!host?.isConnected && host.matches(':popover-open');
+  host?.remove();
+  if (globalThis.style) document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter(sheet => sheet !== globalThis.style);
+  globalThis.cover = globalThis.style = undefined;
+  return intact;
+}
+
+// Chromium drops the scrollbar for a picture beyond the view. The page is wider then and its text can wrap elsewhere, so
+// it goes before anything is measured.
+function hideScrollbarInPage() {
+  globalThis.style = new CSSStyleSheet();
+  globalThis.style.replaceSync('html { scrollbar-width: none !important }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, globalThis.style];
 }
 
 // One process of the page: its main frame and the frames that live with it.
 class Part {
   worlds = new Map();
 
-  constructor(session) { this.session = session; }
+  // A world of its own for each picture: two at the same time must not remove each other's sheet.
+  constructor(session, world) { Object.assign(this, { session, world }); }
 
-  async pieces(contains, reach) {
-    return pieces(await this.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] }), contains, reach);
+  async capture() {
+    this.snapshot = await this.session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
+  }
+
+  async open() {
+    const { frameTree } = await this.session.send('Page.getFrameTree');
+    const add = async ({ frame, childFrames = [] }) => {
+      const { executionContextId } = await this.session.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: this.world });
+      this.main ??= frame.id;
+      this.worlds.set(frame.id, executionContextId);
+      for (const child of childFrames) await add(child);
+    };
+    await add(frameTree);
   }
 
   async call(frameId, functionToRun, args = []) {
-    if (!this.worlds.has(frameId)) {
-      const { executionContextId } = await this.session.send('Page.createIsolatedWorld', { frameId, worldName: 'agenthub-picture' });
-      this.worlds.set(frameId, executionContextId);
-    }
     const { result, exceptionDetails } = await this.session.send('Runtime.callFunctionOn', {
       functionDeclaration: functionToRun.toString(), executionContextId: this.worlds.get(frameId), returnByValue: true, arguments: args
     });
@@ -172,32 +217,45 @@ class Part {
     return result.value;
   }
 
-  async cover(found, check) {
-    for (const { frameId, covered } of found) {
-      await this.call(frameId, () => undefined);
+  /** Runs in all documents, and returns whether it worked where something was found. Another document, such as an SVG
+   * file, may be unable to have a sheet. */
+  async each(functionToRun) {
+    const worked = await Promise.all([...this.worlds.keys()].map(async frameId =>
+      await this.call(frameId, functionToRun).catch(() => false) || !this.found?.some(item => item.frameId === frameId)));
+    return worked.every(Boolean);
+  }
+
+  async find(pageText, until) {
+    this.found = await search(this.snapshot, pageText.contains, pageText.reach, until);
+  }
+
+  async measure() {
+    for (const frameId of this.worlds.keys()) {
+      const covered = this.found?.find(item => item.frameId === frameId)?.covered ?? [];
       const nodes = [];
       for (const { node } of covered) {
         const { object } = await this.session.send('DOM.resolveNode', { backendNodeId: node, executionContextId: this.worlds.get(frameId) });
         nodes.push({ objectId: object.objectId });
       }
-      const spots = covered.map(({ from, to }) => ({ from, to }));
-      if (!await this.call(frameId, coverInPage, [{ value: check }, { value: spots }, ...nodes])) return false;
+      await this.call(frameId, measureInPage, [{ value: covered.map(({ from, to }) => ({ from, to })) }, ...nodes]);
     }
-    return true;
   }
 
-  async uncover() {
-    // A frame that is gone took its cover with it.
-    for (const frameId of this.worlds.keys()) await this.call(frameId, uncoverInPage).catch(() => undefined);
+  // Each place with its text and position, as Chromium gave them.
+  places() {
+    return this.found.flatMap(({ frameId, covered }) => covered.map(place => JSON.stringify([frameId, place])));
   }
 }
 
+let pictures = 0;
+
 async function partsOf(page) {
+  const world = `agenthub-picture-${++pictures}`;
   const context = page.context();
-  const parts = [new Part(await context.newCDPSession(page))];
+  const parts = [new Part(await context.newCDPSession(page), world)];
   try {
     for (const frame of page.frames().slice(1)) {
-      try { parts.push(new Part(await context.newCDPSession(frame))); }
+      try { parts.push(new Part(await context.newCDPSession(frame), world)); }
       catch (error) {
         // The snapshot of the frame around it has it. Any other reason would leave a frame unseen.
         if (!/does not have a separate CDP session/.test(error.message)) throw error;
@@ -224,32 +282,51 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
       continue;
     }
     let parts = [];
+    let picture;
     let failure;
-    // Another document in a frame, or a frame that moves to another process, is not in `parts`.
+    let refused = false;
+    // Another document in a frame, or a frame that moves to another process, is not in `parts`. This and a new value are
+    // the only reasons to try again: trying again because something was found would tell the page so.
     let moved = false;
     const move = () => { moved = true; };
     for (const event of FRAMES) page.on(event, move);
+    // Until all sheets are gone, whatever goes wrong with the search only makes a note.
+    const search = step => step().catch(() => { refused = true; });
+    const all = async step => { if ((await Promise.all(parts.map(step))).includes(false)) refused = true; };
     try {
       parts = await partsOf(page);
-      // A picture of the whole page has no scrollbar, so the page is wider in it and its text can wrap elsewhere.
-      if (fullPage) await parts[0].session.send('Emulation.setScrollbarsHidden', { hidden: true });
-      let covered = true;
-      for (const part of parts) covered &&= await part.cover(await part.pieces(pageText.contains, pageText.reach), false);
-      if (!covered) continue;
-      const picture = await take().catch(error => { failure = error; throw error; });
-      if (revision !== pageText.revision || moved) continue;
-      for (const part of parts) covered &&= await part.cover(await part.pieces(pageText.contains, pageText.reach), true);
-      if (covered && !moved) return picture;
+      await all(part => part.open());
+      if (fullPage) await parts[0].call(parts[0].main, hideScrollbarInPage);
+      await all(part => part.capture());
+      let until = performance.now() + SEARCH_MS;
+      for (const part of parts) await search(() => part.find(pageText, until));
+      for (const part of parts) await search(() => part.measure());
+      await all(part => part.each(coverInPage));
+      picture = await take().catch(error => { failure = error; });
+      await all(part => part.capture());
+      await all(part => part.each(uncoverInPage));
+      // The page cannot notice any of this.
+      until = performance.now() + SEARCH_MS;
+      for (const part of refused ? [] : parts) {
+        const before = new Set(part.places());
+        await part.find(pageText, until);
+        refused ||= !part.places().every(place => before.has(place));
+      }
     } catch {
-      // No picture at all, such as after 20 seconds: trying again would only triple the wait.
-      if (failure) throw failure;
-      // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason.
+      // Not passed on: a message of the protocol can quote the page. A navigation is the usual reason, and its event can
+      // come after the error.
+      refused = true;
+      await new Promise(resolve => setTimeout(resolve, 100));
     } finally {
       for (const event of FRAMES) page.off(event, move);
-      for (const part of parts) await part.uncover();
-      if (fullPage) await parts[0]?.session.send('Emulation.setScrollbarsHidden', { hidden: false }).catch(() => undefined);
+      for (const part of parts) await part.each(uncoverInPage);
       await close(parts);
     }
+    // No picture at all, such as after 20 seconds: trying again would only triple the wait.
+    if (failure) throw failure;
+    if (moved || revision !== pageText.revision) continue;
+    if (refused) break;
+    return picture;
   }
   throw new Error(UNCHECKED);
 }

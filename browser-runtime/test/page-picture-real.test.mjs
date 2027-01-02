@@ -82,6 +82,7 @@ test('real browser: a picture covers a value the page shows as text', {
     ['as in an address', `<p id="it">?q=${encodeURIComponent(VALUE)}</p>`, '#it'],
     ['the page styles every element', `<style>div{display:none!important;opacity:0!important}</style><p id="it">${VALUE}</p>`, '#it'],
     ['zoomed', `<style>html{zoom:1.5}</style><p id="it">${VALUE}</p>`, null],
+    ['from right to left', `<p id="it" dir="rtl">${VALUE}</p><style>html{direction:rtl}</style>`, '#it'],
     ['turned', `<style>body{transform:translate(60px,40px)}</style><p id="it">${VALUE}</p>`, '#it'],
     ['text of an SVG', `<svg width="400" height="60"><text id="it" x="10" y="40">${VALUE}</text></svg>`, null],
   ]) {
@@ -162,14 +163,20 @@ test('real browser: a picture covers a value the page shows as text', {
     const result = await grey(whole, { ...rect, y: rect.y + await page.evaluate(() => scrollY) });
     assert.ok(result.height > 2400);
     assert.equal(result.share, 1);
-    // Without the scrollbar there is room for more words in a line.
-    const words = 'word '.repeat(1000);
-    await show(`<p id="it">${words}${VALUE} ${words}</p>`);
+    // Without the scrollbar more of these fit in a line, so the value is elsewhere.
+    await show(`<style>i{display:inline-block;width:10px;height:10px}</style>${'<i></i>'.repeat(6000)}<span id="it">${VALUE}</span>${'<i></i>'.repeat(6000)}`);
     // Chromium leaves the scrollbar hidden after a picture of the whole page, until the size changes.
     await page.setViewportSize({ width: 800, height: 601 });
     await page.setViewportSize({ width: 800, height: 600 });
     await page.waitForFunction(() => innerWidth > document.documentElement.clientWidth);
-    assert.ok((await grey(await session.screenshot('png', true))).all > 1000);
+    const before = await place('#it');
+    let during;
+    meanwhile = async () => { during = await place('#it'); };
+    const wrapped = await session.screenshot('png', true);
+    assert.notDeepEqual(during, before);
+    await isCovered(wrapped, during);
+    assert.equal(taken, 1);
+    assert.deepEqual(await place('#it'), before, 'the scrollbar is back');
     assert.ok((await grey(inView)).all < 50);
   });
 
@@ -180,16 +187,87 @@ test('real browser: a picture covers a value the page shows as text', {
   });
 
   await t.test('a page that changes during the picture', async () => {
-    await show('<p id="it">nothing yet</p>');
-    meanwhile = async count => { if (count === 1) await page.evaluate(value => { document.querySelector('#it').textContent = value; }, VALUE); };
-    await isCovered(await session.screenshot(), await place('#it'));
+    for (const change of ['the value appears', 'it moves']) {
+      await show(change === 'it moves' ? `<p id="it">${VALUE}</p>` : '<p id="it">nothing yet</p>');
+      meanwhile = async () => page.evaluate(value => {
+        document.querySelector('#it').textContent = value;
+        document.querySelector('#it').style.marginTop = '90px';
+      }, VALUE);
+      await assert.rejects(session.screenshot(), { message: 'browser_picture_unchecked' }, change);
+      assert.equal(taken, 1, 'a second try would tell the page that something was found');
+      assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+    }
+    // A frame that comes meanwhile was never searched, whatever is in it.
+    await show('<p id="it">a page</p>', `<p>${VALUE}</p>`);
+    meanwhile = async count => { if (count === 1) await page.evaluate(src => { const frame = document.createElement('iframe'); frame.src = src; document.body.append(frame); return new Promise(resolve => { frame.onload = resolve; }); }, OTHER); };
+    assert.ok((await grey(await session.screenshot())).all > 1000);
     assert.equal(taken, 2);
+  });
 
-    await show(`<p id="it">${VALUE}</p>`);
-    meanwhile = async count => page.evaluate(count => { document.querySelector('#it').style.marginTop = count * 90 + 'px'; }, count);
-    await assert.rejects(session.screenshot(), { message: 'browser_picture_unchecked' });
-    assert.equal(taken, 3);
-    assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+  await t.test('a page cannot tell whether one of its guesses is a value', async () => {
+    // What a page could watch, in a frame of another site. The list has a value, or one that differs by a letter.
+    const watch = guess => `<!doctype html><body style="margin:0;font:16px monospace"><div id="list"><p>first guess</p><p id="guess">${guess}</p><p>last guess</p></div>
+      <div style="position:absolute;left:0;top:0;width:10px;height:10px;overflow:clip"><p style="position:absolute;left:440px;top:300px;white-space:nowrap">${guess}</p></div>
+      <div style="height:900px"></div><script>
+      const seen = globalThis.seen = [];
+      const list = document.querySelector('#list');
+      const look = host => {
+        const places = [...document.querySelectorAll('p')].map(p => { const r = p.getBoundingClientRect(); return document.elementsFromPoint(r.x + 5, r.y + 5).map(e => e.tagName).join(); });
+        const sizes = host && [host.scrollWidth, host.scrollHeight, host.clientWidth, host.offsetWidth, JSON.stringify(host.getBoundingClientRect()), host.getClientRects().length];
+        const style = host?.isConnected && [...getComputedStyle(host)].map(name => getComputedStyle(host).getPropertyValue(name)).join(';');
+        return JSON.stringify([places, sizes, style, host?.outerHTML, host?.shadowRoot, document.documentElement.scrollWidth, document.documentElement.scrollHeight, document.activeElement.tagName, document.getSelection().rangeCount]);
+      };
+      new MutationObserver(records => { for (const { type, attributeName, addedNodes, removedNodes, target } of records) {
+        seen.push(['change', type, attributeName, target.tagName, addedNodes.length, removedNodes.length, look(addedNodes[0] ?? removedNodes[0])].join(' '));
+      } }).observe(document, { childList: true, subtree: true, attributes: true, characterData: true });
+      for (const type of ['beforetoggle', 'toggle', 'focus', 'blur', 'scroll', 'resize', 'selectionchange', 'slotchange', 'animationstart', 'transitionstart'])
+        addEventListener(type, event => seen.push(['event', type, event.oldState, event.newState, event.target.tagName].join(' ')), true);
+      const observer = new IntersectionObserver(entries => { for (const entry of entries) seen.push('visible ' + entry.target.textContent.length + entry.isVisible); }, { trackVisibility: true, delay: 100, threshold: [0, 1] });
+      for (const p of document.querySelectorAll('p')) observer.observe(p);
+      new ResizeObserver(() => seen.push('resize')).observe(document.documentElement);
+      new PerformanceObserver(all => { for (const entry of all.getEntries()) seen.push('performance ' + entry.entryType); }).observe({ type: 'layout-shift', buffered: false });
+      </script>`;
+    const different = VALUE.replace('1', '2');
+    const seen = async (guess, fullPage) => {
+      await show(`<p id="it">the page</p><iframe id="frame" src="${OTHER}" style="width:500px;height:300px"></iframe>`, watch(guess));
+      const frame = page.frames()[1];
+      await new Promise(resolve => setTimeout(resolve, 600));
+      await frame.evaluate(() => { globalThis.seen.length = 0; });
+      // Long enough for the observers with a delay.
+      meanwhile = () => new Promise(resolve => setTimeout(resolve, 400));
+      const picture = await session.screenshot('png', fullPage);
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return { records: await frame.evaluate(() => globalThis.seen), grey: (await grey(picture)).all };
+    };
+    for (const fullPage of [false, true]) {
+      const wrong = await seen(different, fullPage);
+      const right = await seen(VALUE, fullPage);
+      assert.ok(right.grey > 1000 && wrong.grey < 50, 'the two differ in the picture');
+      assert.ok(wrong.records.filter(record => record.startsWith('change')).length >= 2, 'the page does see the sheet');
+      if (!fullPage) t.diagnostic('a page sees: ' + wrong.records.map(record => record.slice(0, 40)).join(' | '));
+      // Before the sheet an observer can still report the one-pixel picture, or not, with and without a value.
+      const from = ({ records }) => records.slice(records.findIndex(record => record.startsWith('event beforetoggle')));
+      assert.deepEqual(from(right), from(wrong));
+    }
+    // Refusing must look the same, too.
+    const many = text => `${text} `.repeat(300);
+    assert.deepEqual(await seen(many(VALUE), false).catch(async error => {
+      assert.equal(error.message, 'browser_picture_unchecked');
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return page.frames()[1].evaluate(() => globalThis.seen);
+    }), (await seen(many(different), false)).records);
+  });
+
+  await t.test('the document keeps its size under the sheet', async () => {
+    for (const style of ['', 'zoom:1.5', 'zoom:0.7', 'direction:rtl', 'writing-mode:vertical-rl']) {
+      await show(`<style>html{${style}}</style><div style="width:1500px;height:1700px"><p>${VALUE}</p></div>`);
+      const size = () => page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.scrollHeight].join());
+      const before = await size();
+      let during;
+      meanwhile = async () => { during = await size(); };
+      await session.screenshot();
+      assert.equal(during, before, style);
+    }
   });
 
   await t.test('a picture that fails keeps its own error and is not tried again', async () => {
@@ -200,10 +278,16 @@ test('real browser: a picture covers a value the page shows as text', {
     assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
   });
 
+  await t.test('two pictures at the same time', async () => {
+    await show(`<p id="it">${VALUE}</p>`);
+    meanwhile = count => new Promise(resolve => setTimeout(resolve, count * 150));
+    for (const picture of await Promise.all([session.screenshot(), session.screenshot()])) await isCovered(picture, await place('#it'));
+    assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
+  });
+
   await t.test('a page that repeats the value without end is refused, and says nothing else', async () => {
     await show(`<p>${`${VALUE} `.repeat(300)}</p>`);
     await assert.rejects(session.screenshot(), error => error.message === 'browser_picture_unchecked' && !error.cause);
-    assert.equal(taken, 0);
   });
 
   await t.test('the page never gets the value', async () => {
@@ -226,5 +310,10 @@ test('real browser: a picture covers a value the page shows as text', {
     const plain = await measure(() => page.screenshot());
     const covered = await measure(() => session.screenshot());
     t.diagnostic(`20000 elements: ${plain} ms, with the search ${covered} ms`);
+    // 10 million letters: refused or done, but not for long.
+    await page.evaluate(() => { document.body.innerHTML = '<p>' + 'some words '.repeat(900_000) + '</p>'; });
+    const start = performance.now();
+    const answer = await session.screenshot().then(() => 'a picture', error => error.message);
+    t.diagnostic(`10 million letters: ${answer} after ${Math.round(performance.now() - start)} ms`);
   });
 });

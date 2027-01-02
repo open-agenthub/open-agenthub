@@ -110,17 +110,29 @@ is, with the cover for the moment of the picture, as the field had before.
 2. The supervisor looks for every value typed or restored in this browser, in every frame, with the comparison used for
    text. A value on a site it was not typed for is worse, not better. Text split over several elements counts, with or
    without spaces between them.
-3. An isolated part of the page draws grey boxes over the elements found, on the top layer. In an element higher than
-   120 pixels only the lines with the value are covered, because a picture that is one grey area helps nobody. On 25
-   pages of our guides a covered element of up to 120 pixels is at most 12% of the view, on a desktop and on a phone.
-4. After the picture the page is searched again. If something is there that was not covered, or a frame changed, the
-   picture is thrown away. After three attempts, or with more than 200 places in a frame, the agent gets
-   `browser_picture_unchecked`, which says what to do instead. The error and the log name neither a value nor a place.
+3. An isolated part of the page puts a transparent sheet on the top layer, with grey boxes over the elements found. In an
+   element higher than 120 pixels only the lines with the value are covered, because a picture that is one grey area
+   helps nobody. On 25 pages of our guides a covered element of up to 120 pixels is at most 12% of the view, on a
+   desktop and on a phone.
+4. After the picture Chromium is asked again. If a value is there that was not covered, or is somewhere else, there is no
+   picture. The agent gets `browser_picture_unchecked`, which says what to do instead. The same happens with more than
+   200 places in a frame, or when a search takes longer than five seconds. The error and the log name neither a value
+   nor a place.
 
-If no secret was typed, nothing is searched. With one, a page of 20,000 elements took about 0.4 instead of 0.05 seconds.
+A page must not learn whether something was found. It could write down guesses, and a cover would tell it which one is a
+value that was typed on another site. So once a secret was typed, **every** document gets the sheet for every picture,
+with or without boxes. The boxes cannot be reached from the page, and the sheet has the size of the document in both
+cases. Whether there is a picture is decided after all sheets are gone. Only a frame that came, went or navigated, or a
+secret typed meanwhile, leads to another attempt, at most three, never something that was found. A test watches with
+the observers and events a page has and expects the same records with and without the value. The page does see that a
+picture is taken. What remains is the time that drawing the boxes takes, which is not measured.
+
+If no secret was typed, nothing is searched and there is no sheet. With one, a page of 20,000 elements took about 0.45
+instead of 0.05 seconds, and one of 10 million letters about 1.7 seconds.
 
 - *Rejected: comparing inside the page.* The page can replace the functions that compare, and a frame of another site
   would learn the value.
+- *Rejected: the overlay of the debugging protocol.* The page could not see it, but it is not in the picture either.
 - *Rejected: a picture without the check when it fails.* It looks like a safe one.
 - *Rejected: painting over the finished picture.* Places would have to be converted from every frame, with its
   scrolling, zoom and transformations. Boxes in the frame itself need none of that, and are measured against the text
@@ -193,8 +205,10 @@ site, counts from the next request on. The session's messages are masked with th
 ## What this does not protect from
 
 - A site can put a value into a [download](browser-downloads.md) the agent can read. Text masking cannot protect file bytes.
-- A picture can still contain a value that is drawn: in a canvas, an image or a video, or by letters a style sheet
-  replaces or reorders. So can one in a spelling the comparison does not know. The web app says so.
+- A picture can still contain a value that is drawn: in a canvas, an image, a video, a PDF or other plug-in content, or by
+  letters a style sheet replaces or reorders. So can one in a spelling the comparison does not know. The web app says so.
+- The agent can write a guess into a page and see from the grey box, or from masked text, that it is the value. It has to
+  guess the whole value.
 - A value that is there only for a moment while the picture is taken, and gone when the page is searched again, is not noticed.
 - Only values typed by name are known. One that the person types in the browser pane is not, and is shown like any text.
 - An allowed site can echo input and let the agent compare what is shown. Use
