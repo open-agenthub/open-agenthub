@@ -15,6 +15,8 @@ chmod 700 "$CURSOR_CONFIG_DIR"
 # Copies of mcp.json from an archive written before #446 would hold the MCP servers' literal header
 # values; mcp.json itself is rewritten below.
 rm -f "$CURSOR_CONFIG_DIR"/mcp.json?*
+# The CLI adds the lists in this file to those of cli-config.json, which is written below from the session's own.
+rm -f "$CURSOR_CONFIG_DIR/permissions.json"
 umask 077
 
 # File-store auth path discovered from Cursor Agent CLI 2026.07.23-e383d2b:
