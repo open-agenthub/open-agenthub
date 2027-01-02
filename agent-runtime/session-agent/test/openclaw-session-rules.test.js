@@ -104,8 +104,8 @@ test('which files a tool may write, and which tools there are', async t => {
   fs.mkdirSync(path.join(work, 'deep'), { recursive: true }); for (const name of ['objects', 'refs']) fs.mkdirSync(path.join(work, 'bare', name), { recursive: true }); fs.writeFileSync(path.join(work, 'bare/HEAD'), 'ref: x'); fs.mkdirSync(path.join(state, 'workspace'), { recursive: true }); fs.mkdirSync(path.join(home, '.agenthub'));
   fs.symlinkSync(state, path.join(work, 'lnk')); fs.symlinkSync('../.openclaw/new.json', path.join(work, 'dangling')); fs.symlinkSync(path.join(state, 'workspace'), path.join(work, 'notes')); fs.symlinkSync('loop', path.join(work, 'loop')); fs.symlinkSync('/tmp/work/a/b/c', path.join(work, 'far'));
   let intact = true;
-  const here = { home, stateDir: state, work: [work, '/workspace', '/srv/notes'], servers: toolNames(['agenthub_files', 'skill-library', 'agenthub_sessions', 'mine', 'a', 'a__b', '-odd-', 'x'.repeat(40), 'x'.repeat(41)]), rulesIntact: () => intact, folders: () => [work] };
-  const no = (toolName, params) => refusal({ toolName, params }, here) !== '', patch = file => ({ input: `*** Begin Patch\n*** Add File: ok.txt\n+x\n*** Update File: ${file}\n*** End Patch` });
+  const here = { home, stateDir: state, agent: 'main', work: [work, '/workspace', '/srv/notes'], servers: toolNames(['agenthub_files', 'skill-library', 'agenthub_sessions', 'mine', 'a', 'a__b', '-odd-', 'x'.repeat(40), 'x'.repeat(41)]), rulesIntact: () => intact, folders: () => [work] };
+  const own = { sessionKey: 'agent:main:main' }, no = (toolName, params, session = own) => refusal({ toolName, params }, here, session) !== '', patch = file => ({ input: `*** Begin Patch\n*** Add File: ok.txt\n+x\n*** Update File: ${file}\n*** End Patch` });
   for (const file of [`${state}/exec-approvals.json`, '~/.openclaw/openclaw.json', '../.openclaw/x', 'lnk/extensions/a.js', 'lnk/../.openclaw/x', 'dangling', `${state}/workspace`, `${state}/workspace/.openclaw/extensions/a`, 'notes/.openclaw/x', 'notes/hooks/x', 'notes/../openclaw.json', 'loop', 'far/../../other', '',
     `file://${state}/x`, `file://${home}/%2Eopenclaw/x`, `@${state}/x`, '~.openclaw/x', 'with\u00a0space/x', 'a\u3000b', `${home}/.agenthub/credential-baseline`, home, '/opt/session-agent/openclaw/start.sh', '/tmp/agenthub-auth-watcher.pid', '/tmp/.state-restored', '/tmp/openclaw-1000/x', '/tmp/mine.txt', '/tmp/jiti/x.cjs', '/tmp/work', '~/other.txt', '~/node_modules/x/index.js', '~/package.json', '~/bin/node', `${work}/.openclaw/extensions/x/index.js`, `${work}/deep/.openclaw/hooks/x`,
     '~/.profile', '~/.bashrc', '~/.npmrc', '~/.gitconfig', '~/.config/x', '~/.local/bin/x', '~/.claude/settings.json', '~/.claude/skills', '/usr/bin/touch', '/usr/local/bin/node', '/etc/profile.d/x.sh', '/etc/ld.so.preload', '/bin/sh', '/', '/workspace',
@@ -127,7 +127,7 @@ test('which files a tool may write, and which tools there are', async t => {
   assert.ok(!files('skill-library__get_skill', { name: 's', out_dir: 'deep/skill' }) && !files('skill-library__get_skill', { name: 's' }) && !files('agenthub_files__upload_file', { path: 'a.txt' }));
   assert.ok(files('agenthub_files__brand_new', { a: [{ targetPath: 'x' }] }) && files('skill-library__get_skill', { outputDir: 'x' }) && !files('mine__x', { path: `${state}/x` }));
   for (const asked of [{ elevated: true }, { security: 'full' }, { ask: 'off' }, { host: 'node' }, { node: 'x' }]) assert.ok(no('exec', { command: 'x', ...asked }), JSON.stringify(asked));
-  assert.ok(!no('exec', { command: 'x', host: 'gateway', workdir: '/workspace', env: { A: '1' } }));
+  assert.ok(!no('exec', { command: 'x', host: 'gateway', workdir: '/workspace', env: {} })); assert.ok(no('exec', { command: 'x', env: { A: '1' } }));
   intact = false; assert.ok(no('exec', { command: 'git status' }));
   assert.equal(realTarget('deep/../lnk/../x', work, home), path.join(home, 'x'));
 });
@@ -180,6 +180,32 @@ test('a changed file with the rules is set again three times, not through a link
   }
   assert.equal(fs.readFileSync(victim, 'utf8'), 'untouched');
   assert.match(exec(), /paused and resumed/);
+});
+
+test('a relative path in a sub-agent is refused, a full one is checked as before', async t => {
+  const { home, env, apply } = place(t), { rules } = apply(), notes = path.join(home, 'notes'), own = 'agent:main:main';
+  const { default: register } = await import('../../openclaw/session-context/index.mjs'), before = process.env, handlers = {};
+  t.after(() => { process.env = before; });
+  fs.mkdirSync(notes); fs.symlinkSync(home, path.join(notes, 'link'));
+  const servers = [{ name: 'skill-library', tools: 'skill-library' }];
+  process.env = { ...env, AGENTHUB_WORKDIR: process.cwd(), AGENTHUB_OPENCLAW_RULES: JSON.stringify({ ...rules, servers, workspaces: [notes] }) };
+  register({ on: (name, handler) => { handlers[name] = handler; } });
+  const ask = (toolName, params, session) => handlers.before_tool_call({ toolName, params }, session)?.blockReason;
+  const tools = { write: file => ({ path: file }), edit: file => ({ path: file, edits: [] }), apply_patch: file => ({ input: `*** Begin Patch\n*** Add File: ${file}\n+x\n*** End Patch` }), 'skill-library__get_skill': file => ({ name: 's', out_dir: file }) };
+  for (const [tool, call] of Object.entries(tools)) {
+    for (const sessionKey of [own, 'agent:main:my-chat']) {
+      assert.equal(ask(tool, call('a.txt'), { sessionKey }), undefined, tool);
+      assert.match(ask(tool, call('link/a.txt'), { sessionKey }), /but not here/, tool);
+    }
+    for (const session of [...['agent:main:subagent:1', 'agent:main:subagent:1:subagent:2', 'Agent:Main:Subagent:1', 'agent:main:acp:1', 'agent:two:main', 5].map(sessionKey => ({ sessionKey })), {}, undefined, null]) {
+      for (const file of ['a.txt', 'deep/a.txt', '@a.txt']) assert.match(ask(tool, call(file), session), /full path starting with \//, `${tool} ${file} ${JSON.stringify(session)}`);
+      assert.equal(ask(tool, call(path.join(notes, 'a.txt')), session), undefined, tool); assert.match(ask(tool, call(path.join(home, 'a.txt')), session), /but not here/, tool);
+    }
+  }
+  for (const cwd of [home, ` ${home}`, '/', 5, null]) assert.ok(ask('sessions_spawn', { task: 'x', cwd }, { sessionKey: own }), String(cwd));
+  for (const cwd of [undefined, '', ' ', notes, ` ${notes} `]) assert.equal(ask('sessions_spawn', { task: 'x', cwd }, { sessionKey: own }), undefined, String(cwd));
+  const sub = { sessionKey: 'agent:main:subagent:1' };
+  assert.match(ask('sessions_spawn', { task: 'x', cwd: 'deep' }, sub), /full cwd starting with \//); assert.ok(ask('sessions_spawn', { task: 'x', cwd: home }, sub)); assert.equal(ask('sessions_spawn', { task: 'x', cwd: notes }, sub), undefined);
 });
 
 test('on, off and on again, also more than once: every plugin is there and nothing is lost', t => {
