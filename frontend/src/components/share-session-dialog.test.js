@@ -92,6 +92,29 @@ describe('ShareSessionDialog MCP policy', () => {
     expect(wrapper.get('[data-share-secrets-note]').element.closest('details')).toBeNull()
   })
 
+  it('keeps unsaved checks, removals and typed rules when adding a person', async () => {
+    apiMocks.api.listSessionShares.mockResolvedValueOnce({ mcpPolicy: { blockedServers: ['old'] } })
+      .mockResolvedValue({ mcpPolicy: { blockedServers: ['old', 'elsewhere'] } })
+    apiMocks.api.createShareUser.mockResolvedValue({})
+    const wrapper = mount(ShareSessionDialog, { props: { session } })
+    await flushPromises()
+    expect(wrapper.get('[data-share-secrets-note]').text()).toContain('Viewers can read the conversation and the live terminal')
+    await wrapper.get('input[value="old"]').setValue(false)
+    await wrapper.get('input[value="agenthub_files"]').setValue(true)
+    await wrapper.get('[data-blocked-servers]').setValue('extra')
+    await wrapper.get('[data-blocked-tools]').setValue('mcp__notes__write')
+    await wrapper.get('[role="combobox"]').setValue('alex')
+    await wrapper.findAll('button').find(b => b.text() === 'Add').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('input[value="old"]').element.checked).toBe(false)
+    expect(wrapper.get('input[value="agenthub_files"]').element.checked).toBe(true)
+    expect(wrapper.get('input[value="elsewhere"]').element.checked).toBe(true)
+    await wrapper.findAll('button').find(b => b.text() === 'Save MCP policy').trigger('click')
+    expect(apiMocks.api.updateMcpPolicy).toHaveBeenCalledWith('s1', {
+      blockedServers: ['elsewhere', 'agenthub_files', 'extra'], blockedTools: ['mcp__notes__write']
+    })
+  })
+
   it.each(['Cursor', 'OpenClaw'])('shows %s capabilities and preserves saved tool rules', async agent => {
     apiMocks.api.listSessionShares.mockResolvedValue({ users: [], links: [],
       mcpPolicy: { blockedServers: [], blockedTools: ['mcp__docs__write'] } })

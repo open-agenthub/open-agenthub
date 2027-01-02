@@ -49,6 +49,11 @@ try {
         rows.length === 9 && rows.every(r => r.offsetHeight >= min && r.offsetWidth >= min), phone ? 44 : 24))
       await shot('policy')
       await pop.locator('[data-blocked-servers]').fill('extra')
+      await field.fill('alex')
+      const refreshed = page.waitForResponse(r => r.url().endsWith('/proof/shares'))
+      await pop.getByRole('button', { name: 'Add', exact: true }).press('Enter')
+      await refreshed
+      assert.ok(await box('agenthub_files').isChecked())
       await pop.getByRole('button', { name: 'Save MCP policy' }).press('Enter')
       await box('extra').waitFor()
       assert.deepEqual(policy, { blockedServers: ['old', 'notes', 'catalog', 'reports', 'agenthub_files', 'extra'], blockedTools: ['mcp__notes__write'] })

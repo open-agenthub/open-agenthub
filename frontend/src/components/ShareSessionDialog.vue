@@ -117,20 +117,33 @@ const links = computed(() => data.value.links || [])
 const projectShares = computed(() => data.value.projectShares || [])
 const supportsToolRestrictions = computed(() => !['cursor', 'openclaw'].includes(String(props.session.agent).toLowerCase()))
 function list(value) { return value.split(/[\n,]/).map(item => item.trim()).filter(Boolean) }
-async function load() {
+function applyPolicy(policy, saved) {
+  const previous = data.value.mcpPolicy
+  const servers = new Set(policy?.blockedServers || [])
+  const tools = (policy?.blockedTools || []).join('\n')
+  if (!policyLoaded.value || saved) {
+    additionalServers.value = ''
+    blockedTools.value = tools
+  } else {
+    // Adding a person also refreshes the overview. Replay only the owner's unsaved choices.
+    const before = new Set(previous?.blockedServers || [])
+    for (const name of before) if (!checkedServers.value.includes(name)) servers.delete(name)
+    for (const name of checkedServers.value) if (!before.has(name)) servers.add(name)
+    if (blockedTools.value === (previous?.blockedTools || []).join('\n')) blockedTools.value = tools
+  }
+  checkedServers.value = [...servers]
+  policyLoaded.value = true
+}
+
+async function load(policySaved = false) {
   const generation = ++loadGeneration
   const sessionId = props.session.id
   try {
     const result = await api.listSessionShares(sessionId)
     if (generation !== loadGeneration || sessionId !== props.session.id) return
-    policyLoaded.value = true
+    applyPolicy(result.mcpPolicy, policySaved)
     data.value = result
     linkDrafts.value = Object.fromEntries((result.links || []).map(link => [link.id, { role: link.role, expiresAt: link.expiresAt ? link.expiresAt.slice(0, 16) : '' }]))
-    // The overview spells it mcpPolicy (SessionSharingOverview). Reading `policy` here meant the
-    // textareas came up empty on every open, and saving one restriction dropped the others.
-    checkedServers.value = [...(result.mcpPolicy?.blockedServers || [])]
-    additionalServers.value = ''
-    blockedTools.value = (result.mcpPolicy?.blockedTools || []).join('\n')
   } catch (e) {
     if (generation !== loadGeneration) return
     if (isLicenseError(e)) licenseLock.value = 'load'
@@ -139,9 +152,9 @@ async function load() {
 }
 // Every change goes through here: a 402 raises the gate, anything else lands in the error line.
 // Before, the handlers had no catch at all and a refused change surfaced only in the console.
-async function change(action) {
+async function change(action, { policySaved = false } = {}) {
   error.value = ''
-  try { await action(); await load() }
+  try { await action(); await load(policySaved) }
   catch (e) {
     if (isLicenseError(e)) licenseLock.value = licenseLock.value || 'save'
     else error.value = String(e.message || e)
@@ -196,7 +209,7 @@ async function savePolicy() {
   const names = new Set([...checkedServers.value, ...list(additionalServers.value)])
   await change(() => api.updateMcpPolicy(props.session.id, {
     blockedServers: [...names], blockedTools: list(blockedTools.value)
-  }))
+  }), { policySaved: true })
 }
 async function copyLink() { await navigator.clipboard?.writeText(oneTimeUrl.value) }
 onMounted(() => { load(); loadGit(); loadGroups() })
@@ -243,7 +256,7 @@ onUnmounted(() => { ++recipientGeneration; ++groupGeneration; clearTimeout(recip
           describedby="recipient-help" :open-on-focus="matchingGroups.length > 0" span-row @submit="addPerson" />
         <select v-model="personRole" class="fit" aria-label="Role for this person or group" data-person-role><option>Viewer</option><option>Collaborator</option></select><button @click="addPerson">Add</button>
       </div>
-      <p class="note" data-share-secrets-note>Viewers can read. Collaborators can type in the terminal and read secrets in
+      <p class="note" data-share-secrets-note>Viewers can read the conversation and the live terminal. Collaborators can also type and read every secret in
         <code>~/.secrets</code> and environment variables. The live terminal does not mask values.</p>
       <details>
         <summary>Learn more about sharing</summary>
