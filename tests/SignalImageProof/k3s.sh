@@ -36,12 +36,12 @@ echo "$(kubectl get node -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}
 
 # ---- the block, before any signal-cli starts. raw/PREROUTING comes before every rule that k3s adds later.
 reaches() { k exec look -- /bin/sh -c "$CERTIFICATE"; }
-check 'Java in a pod reaches the internet' "$(reaches)" 1
+check 'Java in a pod reaches the internet' "$(reaches)" yes
 sudo iptables -t raw -N PROOF
 for inside in 10.42.0.0/16 10.43.0.0/16; do sudo iptables -t raw -A PROOF -d $inside -j RETURN; done
 sudo iptables -t raw -A PROOF -j DROP; sudo iptables -t raw -I PREROUTING -s 10.42.0.0/16 -j PROOF
 sudo ip6tables -t raw -I PREROUTING -i cni0 -j DROP
-check 'and not after the block' "$(reaches)" 0
+check 'and not after the block' "$(reaches)" no
 check 'packets were dropped' "$(sudo iptables -t raw -L PROOF -vnx | awk '$3=="DROP"{print ($1>0)?"yes":"no"}')" yes
 check 'global IPv6 addresses in a pod' "$(k exec look -- sh -c "awk '\$4==\"00\"' /proc/net/if_inet6 2>/dev/null | wc -l")" 0
 [ $failed = 0 ] || { echo 'The block does not hold, so nothing else runs.'; exit 1; }

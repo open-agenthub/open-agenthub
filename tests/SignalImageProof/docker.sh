@@ -13,8 +13,8 @@ echo "new ${new%%@*}, old ${old%%@*}, $(uname -m)"
 
 # ---- the block, before any signal-cli starts
 for image in "$old" "$new"; do
-  check "${image%%@*}: Java reaches the internet with network" "$(docker run --rm --entrypoint /bin/sh "$image" -c "$CERTIFICATE")" 1
-  check "${image%%@*}: and not with --network none" "$(docker run --rm --network none --entrypoint /bin/sh "$image" -c "$CERTIFICATE")" 0
+  check "${image%%@*}: Java reaches the internet with network" "$(docker run --rm --entrypoint /bin/sh "$image" -c "$CERTIFICATE")" yes
+  check "${image%%@*}: and not with --network none" "$(docker run --rm --network none --entrypoint /bin/sh "$image" -c "$CERTIFICATE")" no
 done
 [ $failed = 0 ] || { echo 'The block does not hold, so nothing else runs.'; exit 1; }
 

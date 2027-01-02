@@ -15,4 +15,4 @@ shutil.rmtree(work)
 PY
 }
 # Java of the image itself asks for a certificate, so the check goes the way signal-cli would.
-CERTIFICATE='"$(dirname "$(readlink -f /usr/bin/java)")"/keytool -printcert -sslserver example.com:443 2>/dev/null | grep -c "^Owner" || true'
+CERTIFICATE='"$(dirname "$(readlink -f /usr/bin/java)")"/keytool -printcert -sslserver example.com:443 2>/dev/null | grep -q "^Owner" && echo yes || echo no'
