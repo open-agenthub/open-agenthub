@@ -747,10 +747,10 @@ function createCommonServer(options = {}) {
   function persistenceFrame() {
     return JSON.stringify({ type: 'agenthub', subtype: 'persistence', withheld: stateWithheld, ...(historyGap ? { historyGap: true } : {}) });
   }
-  function setStateWithheld(value) {
+  function setStateWithheld(value, why = 'sign-in data present or privacy scan incomplete') {
     if (stateWithheld === value) return;
     stateWithheld = value;
-    console.warn(value ? '[agent] State not saved: sign-in data present or privacy scan incomplete.' : '[agent] State saving resumed.');
+    console.warn(value ? '[agent] State not saved: ' + why + '.' : '[agent] State saving resumed.');
     for (const socket of activityClients) safeSend(socket, persistenceFrame());
   }
   // Leads the exit reason, so the failed session says why instead of showing the CLI's last
@@ -1000,7 +1000,9 @@ function createCommonServer(options = {}) {
       execFile(process.execPath, [driver.stateStage, 'stage', staged, names], { cwd: home, env, timeout: PERSIST_STEP_SECONDS * 1000 }, (error, stdout, stderr) => {
         if (error) {
           const reason = /^\[\w+\] (.{1,200})$/m.exec(String(stderr || ''))?.[1] || 'it took too long or ended early';
-          tellStateOnce('The conversation is not being saved: ' + reason + '. What was saved before stays. Do not pause the session before this is solved.');
+          tellStateOnce('The conversation is not being saved: ' + reason + '. What was saved before stays.');
+          // Nobody may be looking at the terminal. The page shows this and asks before a pause.
+          setStateWithheld(true, 'it could not be prepared');
           return finish(new Error('state could not be prepared'));
         }
         for (const name of String(stdout || '').split('\n').filter(Boolean)) {

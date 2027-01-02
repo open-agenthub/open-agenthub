@@ -20,20 +20,32 @@ const LEFT_OUT = [
 const AGENT_SAVED = [/^sessions$/];
 const AGENT_LEFT_OUT = [/^agent$/, /^session-sqlite-import-archive$/];
 const DATABASE = 'openclaw-agent.sqlite';
-const STORE_LEFT_OUT = [/^openclaw-agent\.sqlite(?:-wal|-shm|-journal|\.trajectories|\..*\.bak)?$/, /^auth/, /^models\.json$/, /^\./];
+const UNREADABLE = DATABASE + '.unreadable';
+const STORE_LEFT_OUT = [/^openclaw-agent\.sqlite(?:-wal|-shm|-journal|\.trajectories|\.unreadable(?:-wal)?|\..*\.bak)?$/, /^auth/, /^models\.json$/, /^\./];
 // For sign-ins of one agent alone. They have been empty in every run, but this file is the one that is saved.
 const SIGN_IN_TABLES = ['auth_profile_store', 'auth_profile_state'];
 
 const list = dir => { try { return fs.readdirSync(dir).sort(); } catch { return []; } };
 const on = (rules, name) => rules.some(rule => rule.test(name));
 
+const SQLITE_FULL = 13;
+/** Room for the copy and, if it has to be made twice, for the second one, before a large file is half written. */
+function needRoom(from, dir, statfs = fs.statfsSync) {
+  const size = ['', '-wal'].reduce((sum, suffix) => sum + (fs.statSync(from + suffix, { throwIfNoEntry: false })?.size ?? 0), 0);
+  const { bavail, bsize } = statfs(dir);
+  if (bavail * bsize < 2 * size) throw new Error(`not enough space in /tmp for a copy of the conversations (${Math.ceil(2 * size / 2 ** 20)} MB needed, ${Math.floor(bavail * bsize / 2 ** 20)} MB free)`);
+}
+
 /** A consistent copy while OpenClaw writes, without free pages: nothing deleted is left in it. Throws if a sign-in would be. */
 function copyDatabase(from, to) {
   const { DatabaseSync } = require('node:sqlite');
   fs.mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
+  needRoom(from, path.dirname(to));
   const copy = (source, target) => {
     const db = new DatabaseSync(source, { readOnly: true, timeout: 10_000 });
-    try { db.prepare('VACUUM INTO ?').run(target); } finally { db.close(); }
+    try { db.prepare('VACUUM INTO ?').run(target); } catch (error) {
+      throw error.errcode === SQLITE_FULL ? new Error('not enough space in /tmp for a copy of the conversations') : error;
+    } finally { db.close(); }
     fs.chmodSync(target, 0o600);
   };
   const rows = file => {
@@ -84,7 +96,8 @@ function stage(staged, env = process.env) {
 /**
  * A container that ends without a word starts again in the same pod, and the databases there are newer than the saved ones.
  * Unpacked over them, the saved ones would meet a -wal file that belongs to others. So they step aside first, and come
- * back afterwards if they can be read.
+ * back afterwards if they can be read. One that cannot is kept beside it, the last one only: somebody may still save a
+ * conversation from it.
  */
 function aside(env = process.env) {
   const { stateDir } = resolvePaths(env), moved = [];
@@ -106,7 +119,7 @@ function aside(env = process.env) {
 }
 
 function back(env = process.env) {
-  const { stateDir } = resolvePaths(env), from = path.join(stateDir, '.agenthub-aside'), kept = [];
+  const { stateDir } = resolvePaths(env), from = path.join(stateDir, '.agenthub-aside'), kept = [], unreadable = [];
   for (const id of list(from)) {
     const file = path.join(from, id, DATABASE), dir = path.join(stateDir, 'agents', id, 'agent');
     let good = false;
@@ -114,8 +127,16 @@ function back(env = process.env) {
       const db = new (require('node:sqlite').DatabaseSync)(file, { timeout: 10_000 }); // takes in its -wal
       try { good = db.prepare('PRAGMA quick_check').get()?.quick_check === 'ok' && db.prepare('SELECT count(*) AS n FROM sqlite_master').get().n > 0; } finally { db.close(); }
     } catch { /* then the saved one */ }
-    if (!good) continue;
+    if (!fs.existsSync(file)) continue;
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (!good) {
+      for (const suffix of ['', '-wal']) {
+        fs.rmSync(path.join(dir, UNREADABLE + suffix), { force: true });
+        if (fs.existsSync(file + suffix)) fs.renameSync(file + suffix, path.join(dir, UNREADABLE + suffix));
+      }
+      unreadable.push({ id, saved: fs.existsSync(path.join(dir, DATABASE)) });
+      continue;
+    }
     for (const suffix of ['', '-wal', '-shm', '-journal']) {
       fs.rmSync(path.join(dir, DATABASE + suffix), { force: true });
       if (fs.existsSync(file + suffix)) fs.renameSync(file + suffix, path.join(dir, DATABASE + suffix));
@@ -123,13 +144,18 @@ function back(env = process.env) {
     kept.push(id);
   }
   fs.rmSync(from, { recursive: true, force: true });
-  return kept;
+  return { kept, unreadable };
 }
 
 function main(command, staged, listFile) {
   if (command === 'aside') return void aside();
   if (command === 'back') {
-    if (back().length) console.log('[entrypoint] OpenClaw conversations in this pod are newer than the saved ones and stay.');
+    const { kept, unreadable } = back();
+    if (kept.length) console.error('[entrypoint] OpenClaw conversations in this pod are newer than the saved ones and stay.');
+    // For the person in the session: the entrypoint hands it to the driver.
+    if (unreadable.length) process.stdout.write('The conversations in this pod cannot be read after it ended unexpectedly. ' +
+      (unreadable.every(item => item.saved) ? 'The session goes on from the last save. What came after it is missing.' : 'There is no saved one, so the session starts without them.') +
+      ` The damaged file is kept as ${UNREADABLE} beside the new one, until the session is paused.`);
     return;
   }
   if (command !== 'stage' || !staged || !listFile) throw new Error('Usage: state.js <stage <folder> <list file>|aside|back>');
@@ -143,4 +169,4 @@ if (require.main === module) {
   try { main(...process.argv.slice(2)); } catch (error) { console.error('[openclaw] ' + error.message); process.exit(1); }
 }
 
-module.exports = { aside, back, copyDatabase, stage };
+module.exports = { aside, back, copyDatabase, needRoom, stage };

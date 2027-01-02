@@ -32,6 +32,14 @@ test('OpenClaw driver exposes the provider state contract', () => {
   assert.equal(typeof driver.prepare, 'function');
 });
 
+test('what the entrypoint has to say is told once, and not lost in the look before a start', () => {
+  const { assertTaskIsText } = require('../../common/prompt-argument');
+  const env = environment({ AGENTHUB_OPENCLAW_NOTICE: 'The conversations cannot be read.' });
+  assertTaskIsText(driver, env, true);
+  assert.equal(driver.buildCommand(env, true).notice, 'The conversations cannot be read.');
+  assert.equal(driver.buildCommand(env, true).notice, undefined);
+});
+
 test('OpenClaw interactive starts local TUI without resume flags', () => {
   assert.deepEqual(driver.buildCommand(environment(), true), {
     cmd: 'openclaw', args: ['tui', '--local']
@@ -293,7 +301,7 @@ test('OpenClaw entrypoint owns state dir, auth mode, watcher, and stale-auth ord
   assert.match(entrypoint, /OPENCLAW_AUTH_FILE=.*auth-profiles\.json/);
   assert.match(entrypoint, /rm -f "\$OPENCLAW_AUTH_FILE"/);
   assert.doesNotMatch(entrypoint, /rm [^\n]*(?:\\\n[^\n]*)*openclaw-agent\.sqlite/);
-  assert.match(entrypoint, /state\.js" aside\nsource "\$COMMON_ENTRYPOINT"\nnode "\$OPENCLAW_RUNTIME\/state\.js" back/);
+  assert.match(entrypoint, /state\.js" aside\nsource "\$COMMON_ENTRYPOINT"\nAGENTHUB_OPENCLAW_NOTICE="\$\(node "\$OPENCLAW_RUNTIME\/state\.js" back\)"\nexport AGENTHUB_OPENCLAW_NOTICE/);
   assert.match(entrypoint, /\/secrets\/openclaw\/auth-profiles\.json/);
   assert.match(entrypoint, /sign-in\.js" prepare \/secrets\/openclaw\/auth-profiles\.json/);
   assert.match(entrypoint, /auth-watcher\.js" &\n.*\n\s*echo "\$!" > \/tmp\/agenthub-auth-watcher\.pid/);

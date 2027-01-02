@@ -379,7 +379,9 @@ test('a driver that prepares its state itself: nothing is uploaded when that fai
   assert.deepEqual(harness.commands.at(-1).args, ['/opt/x/state.js', 'stage', '/tmp/agenthub-state-proof/staged', '/tmp/agenthub-state-proof/names']);
   assert.equal(harness.commands.at(-1).options.cwd, '/home/agent');
   harness.pendingExec.shift()(new Error('exit 1'), '', 'trace with a value\n[openclaw] database disk image is malformed\n');
-  const before = harness.commands.length;
+  const page = new FakeSocket(); harness.runtime.webSocketServer.connect(page, '/'); page.handlers.message(JSON.stringify({ type: 'subscribe', channel: 'activity' }));
+  const before = harness.commands.length, withheld = () => page.sent.map(data => { try { return JSON.parse(data); } catch { return null; } }).filter(frame => frame?.subtype === 'persistence').at(-1).withheld;
+  assert.equal(withheld(), true, 'the page shows it, and a pause asks');
   await run();
   harness.pendingExec.shift()(new Error('exit 1'), '', '[openclaw] database disk image is malformed\n');
   assert.equal(harness.commands.length, before + 2);
@@ -393,6 +395,9 @@ test('a driver that prepares its state itself: nothing is uploaded when that fai
   assert.deepEqual(harness.commands.at(-1).args.slice(2), ['sh', '/tmp/agenthub-state-proof/state.tgz', '/home/agent', '/tmp/agenthub-state-proof/names', '/tmp/agenthub-state-proof/staged']);
   harness.pendingExec.shift()();
   assert.equal(harness.commands.at(-1).file, 'curl');
+  assert.equal(withheld(), true);
+  harness.pendingExec.shift()();
+  assert.equal(withheld(), false);
 });
 
 test('common transport keeps the last archive unless tar finished, accepting files changed while read', () => {

@@ -10,7 +10,7 @@ const test = require('node:test');
 const zlib = require('node:zlib');
 const { stagedArchiveScript, signatureScript } = require('../../common/state-archive');
 const driver = require('../../openclaw/driver');
-const { aside, back } = require('../../openclaw/state');
+const { aside, back, needRoom } = require('../../openclaw/state');
 
 const STATE = path.join(__dirname, '../../openclaw/state.js');
 const TOKEN = 'refresh-SECRET-0123456789';
@@ -86,6 +86,13 @@ test('a database that cannot be copied saves nothing', t => {
   assert.equal(fs.existsSync(saved.file), false);
 });
 
+test('without room for the copy the reason can be understood, and nothing is begun', t => {
+  const { home, open, say } = place(t), db = open(); say(db, 'x'.repeat(3e6)); db.close();
+  const from = path.join(home, DB), room = free => () => ({ bavail: free / 4096, bsize: 4096 });
+  assert.throws(() => needRoom(from, home, room(2 * 2 ** 20)), /^Error: not enough space in \/tmp for a copy of the conversations \(6 MB needed, 2 MB free\)$/);
+  needRoom(from, home, room(100 * 2 ** 20));
+});
+
 test('an idle session looks unchanged, and a new turn does not', t => {
   const { home, put, open, say } = place(t), look = () => execFileSync('/bin/sh', ['-c', signatureScript(driver)], { cwd: home, encoding: 'utf8' });
   const db = open(); say(db, 'a');
@@ -119,10 +126,20 @@ test('after a container that ended without a word the conversation in the pod st
   assert.deepEqual(events(file), ['saved', 'later', 'latest']);
   // One that cannot be read gives way to the saved one, without its -wal.
   fs.writeFileSync(file, 'broken'.repeat(1000)); fs.writeFileSync(file + '-wal', 'x');
-  aside(env); restore(archive, home); back(env);
+  aside(env); restore(archive, home);
+  assert.deepEqual(back(env), { kept: [], unreadable: [{ id: 'main', saved: true }] });
   assert.deepEqual(events(file), ['saved']);
   assert.equal(fs.existsSync(file + '-wal'), false);
+  assert.match(fs.readFileSync(file + '.unreadable', 'utf8'), /^broken/);
+  const after = save();
+  assert.ok(after.stdout === '' && !after.raw.includes('brokenbroken'), 'kept in the pod only');
+  // The next one replaces it. And without a saved one the person is told so.
+  fs.writeFileSync(file, 'second'.repeat(1000)); aside(env);
+  const said = spawnSync(process.execPath, [STATE, 'back'], { env, encoding: 'utf8' }).stdout;
+  assert.match(said, /cannot be read.*There is no saved one/);
+  assert.match(fs.readFileSync(file + '.unreadable', 'utf8'), /^second/);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['openclaw-agent.sqlite.unreadable']);
   // A new pod has none.
-  fs.rmSync(path.join(home, '.openclaw'), { recursive: true }); aside(env); restore(archive, home); assert.deepEqual(back(env), []);
+  fs.rmSync(path.join(home, '.openclaw'), { recursive: true }); aside(env); restore(archive, home); assert.deepEqual(back(env), { kept: [], unreadable: [] });
   assert.deepEqual(events(file), ['saved']);
 });

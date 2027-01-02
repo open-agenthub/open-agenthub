@@ -1359,7 +1359,7 @@ function interruptWorkspaceAgent() {
         </div>
         <div v-if="stateWithheld" class="menu-info" data-state-withheld>
           <strong>State not saved</strong>
-          The privacy check found sign-in data or could not finish. Wait for the next successful save before restarting.
+          The last try to save found sign-in data or could not finish. The agent terminal can say more. Wait for the next successful save before restarting.
         </div>
         <div v-if="replacementPending" class="menu-info">
           <strong>Provider replacement pending</strong>

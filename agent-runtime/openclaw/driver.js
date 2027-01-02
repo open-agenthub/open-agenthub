@@ -100,7 +100,14 @@ function savedChat(env) {
   throw new Error(message);
 }
 
+// Something the entrypoint has to tell the person. Once, with the first start of the CLI.
 function buildCommand(env, allowResume) {
+  const built = command(env, allowResume), told = env.AGENTHUB_OPENCLAW_NOTICE;
+  delete env.AGENTHUB_OPENCLAW_NOTICE;
+  return told ? { ...built, notice: [told, built.notice].filter(Boolean).join(' ') } : built;
+}
+
+function command(env, allowResume) {
   const mode = (env.AGENTHUB_MODE || 'interactive').toLowerCase();
   const prompt = env.AGENTHUB_PROMPT || '';
   const sid = sessionId(env);
@@ -220,7 +227,7 @@ module.exports = {
     '.openclaw/agents/*/agent/auth-profiles.json.*',
     // Not on the list of state.js either. Here they keep an idle session from looking changed.
     '.openclaw/state', '.openclaw/client', '.openclaw/control', '.openclaw/logs', '.openclaw/tmp', '.openclaw/cache', '.openclaw/locks',
-    '.openclaw/agents/*/agent/openclaw-agent.sqlite-shm',
+    '.openclaw/agents/*/agent/openclaw-agent.sqlite-shm', '.openclaw/agents/*/agent/openclaw-agent.sqlite.unreadable*',
     // Copies of session files (terminalAttachmentPath); the originals stay in session storage.
     '.openclaw/media/agenthub',
     // OpenClaw rotates up to five copies of openclaw.json on every config write. Copies written

@@ -28,7 +28,7 @@ defineExpose({ ask })
     @cancel.prevent="finish(false)" @keydown="trapKeydown($event, dialog, () => finish(false))" @pointerdown.stop>
     <h3 id="progress-title">{{ action ? 'Recent progress may not be saved' : 'The session was not paused' }}</h3>
     <p v-if="reason" id="progress-detail">{{ reason }}</p>
-    <p v-else id="progress-detail">The latest work is not saved yet: the check before saving found sign-in data or did not finish. Wait a moment and try again. If you go on now, you may lose the work since the last save.</p>
+    <p v-else id="progress-detail">The latest work is not saved yet: the last try to save found sign-in data or did not finish. Wait a moment and try again. If you go on now, you may lose the work since the last save.</p>
     <div class="actions">
       <button autofocus @click="finish(false)">{{ !action ? 'Close' : action === 'Convert' ? 'Not now' : 'Keep running' }}</button>
       <button v-if="action" class="primary" @click="finish(true)">{{ action }} anyway</button>

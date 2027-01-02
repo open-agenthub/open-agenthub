@@ -10,7 +10,8 @@ fi
 OPENCLAW_RUNTIME="$(dirname "$(dirname "$COMMON_ENTRYPOINT")")/openclaw"
 node "$OPENCLAW_RUNTIME/state.js" aside
 source "$COMMON_ENTRYPOINT"
-node "$OPENCLAW_RUNTIME/state.js" back
+AGENTHUB_OPENCLAW_NOTICE="$(node "$OPENCLAW_RUNTIME/state.js" back)"
+export AGENTHUB_OPENCLAW_NOTICE
 
 # OpenClaw state lives under ~/.openclaw (or $OPENCLAW_STATE_DIR).
 export OPENCLAW_STATE_DIR="${OPENCLAW_STATE_DIR:-$HOME/.openclaw}"
