@@ -37,10 +37,10 @@ public sealed partial class SharedChatStore
         Guid? next = null;
         if (question is not null)
         {
-            await using var create = new NpgsqlCommand("""
+            await using var create = new NpgsqlCommand($"""
                 INSERT INTO shared_questions(id,session_id,owner,generation,launch,run_id,state,dialog_number)
                 SELECT chat_question,id,owner,execution_generation,model_launch,run_uid,$2,$3 FROM sessions WHERE id=$1
-                  AND EXISTS(SELECT FROM session_shares WHERE session_id=$1 AND role='Collaborator' AND send_messages)
+                  AND EXISTS(SELECT FROM {Subscriptions} d WHERE d.session_id=$1)
                 ON CONFLICT DO NOTHING RETURNING id
                 """, conn, tx);
             create.Parameters.AddWithValue(session.Id);
@@ -167,12 +167,11 @@ public sealed partial class SharedChatStore
                 deadline=clock_timestamp()+interval '60 seconds'
             FROM sessions s WHERE q.id=@id AND q.current_question AND q.copied AND q.state='open' AND {SameRun}
               AND (@chat IS NULL OR EXISTS (
-                SELECT FROM shared_chat_receipts r JOIN session_shares d USING(session_id,recipient_owner,message_grant)
-                JOIN app_users u ON u.owner=d.recipient_owner
+                SELECT FROM shared_chat_receipts r JOIN {Subscriptions} d USING(session_id,session_owner,recipient_owner,message_grant)
+                JOIN app_users u ON u.owner=r.recipient_owner
                 {Linked(_managed)}
                 WHERE r.question_id=q.id AND r.session_id=q.session_id AND r.session_owner=q.owner
-                  AND r.recipient_owner=@actor AND r.chat_id=@chat AND r.message_id=@message
-                  AND d.role='Collaborator' AND d.send_messages))
+                  AND r.recipient_owner=@actor AND r.chat_id=@chat AND r.message_id=@message))
             """);
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("actor", actor);

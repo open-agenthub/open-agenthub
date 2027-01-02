@@ -100,6 +100,10 @@ describe('sidebar mark and line (#783)', () => {
     expect(sessionLine({ phase: 'Running', questionPending: true }, now)).toBe('Your turn')
     expect(sessionLine({ phase: 'Running', questionPending: true, accessRole: 'Viewer' }, now)).toBe('Waiting for an answer')
     expect(sessionLine({ phase: 'Running', questionPending: true }, now, true)).toBe('Waiting for your answer')
+    const viewer = { phase: 'Running', accessRole: 'Viewer', approvalPending: true }
+    expect(sessionLine(viewer, now)).toBe('Waiting for owner approval')
+    expect(sessionLine({ ...viewer, phase: 'Paused' }, now)).toBe('Paused')
+    expect(sessionLine({ ...viewer, accessRole: 'Collaborator' }, now)).toBe('Running')
     expect(sessionLine({ phase: 'Running' }, now)).toBe('Running')
     expect(sessionLine({ phase: 'Running', agent: 'Claude' }, now)).toBe('Running')
     expect(sessionLine({ phase: 'Paused', agent: 'Claude' }, now)).toBe('Paused')

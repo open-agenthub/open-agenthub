@@ -29,10 +29,17 @@ function setup(dictation = 'hub') {
       this.onstop()
     }
   })
-  vi.stubGlobal('confirm', vi.fn(() => true))
+
   const send = vi.fn()
   wrapper = mount(WorkspaceComposer, { props: { sessionId: 'one', queueable: true, dictation, send } })
-  const click = () => wrapper.get('.voice-input').trigger('click')
+  const click = async (accept = true) => {
+    await wrapper.get('.voice-input').trigger('click')
+    const dialog = document.querySelector('dialog[open]')
+    const notice = dialog?.textContent
+    dialog?.querySelector(accept ? '[type=submit]' : '[type=button]').click()
+    await flushPromises()
+    return notice
+  }
   return { send, click, stop, getUserMedia }
 }
 
@@ -40,8 +47,7 @@ it('hides the recorder by default and requires consent before microphone permiss
   const { click, getUserMedia } = setup('off')
   expect(wrapper.find('.voice-input').exists()).toBe(false)
   await wrapper.setProps({ dictation: 'hub' })
-  window.confirm.mockReturnValue(false)
-  await click()
+  await click(false)
   expect(getUserMedia).not.toHaveBeenCalled()
 })
 
@@ -97,9 +103,7 @@ it('requires browser-specific consent, uses the browser locale and ignores late 
   vi.stubGlobal('isSecureContext', true)
   const { click, getUserMedia, send } = setup('browser')
   Object.assign(navigator, { language: 'de-DE' })
-  window.confirm.mockReturnValueOnce(false)
-  await click()
-  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("browser's speech service"))
+  expect(await click(false)).toContain("browser's speech service")
   expect(recognition).toBeUndefined()
   await click()
   expect(recognition.lang).toBe('de-DE')
@@ -180,5 +184,5 @@ it('explains missing recognition before asking for consent', () => {
   setup('browser')
   expect(wrapper.get('.voice-input').element.disabled).toBe(true)
   expect(wrapper.text()).toContain('does not support speech recognition')
-  expect(window.confirm).not.toHaveBeenCalled()
+  expect(document.querySelector('dialog[open]')).toBeNull()
 })

@@ -94,7 +94,7 @@ public sealed class OwnerHandoverStore
         "sessions", "browser_leases", "projects", "project_shares", "skills", "mcp_servers", "webhook_triggers",
         "session_files", "session_executions", "session_usage", "usage_monthly", "session_messages",
         "secret_requests", "decision_requests", "permission_requests", "session_sidebar_order", "ephemeral_api_mcp",
-        "session_transfer_tickets", "session_shares", "library_shares", "api_tokens",
+        "session_transfer_tickets", "session_shares", "session_message_choices", "project_message_choices", "shared_chat_receipts", "library_shares", "api_tokens",
         "chat_session_bindings", "chat_messages", "chat_pins", "slack_threads", "usage_limits", "session_interruptions",
     ];
 
@@ -274,6 +274,14 @@ public sealed class OwnerHandoverStore
               AND project_id IN (SELECT id FROM projects WHERE owner = @f)
             """, ct: ct);
         await step.RunAsync("session_shares", "DELETE FROM session_shares WHERE recipient_owner = @t AND session_id = ANY(@ids)", ct: ct);
+        // Which messages somebody wants is their own choice: the target decides for itself. The copies went to the chats of
+        // the source and can no longer be answered.
+        await step.RunAsync("session_message_choices", "DELETE FROM session_message_choices WHERE recipient_owner = @f OR (recipient_owner = @t AND session_id = ANY(@ids))", ct: ct);
+        await step.RunAsync("project_message_choices", """
+            DELETE FROM project_message_choices WHERE recipient_owner = @f
+              OR (recipient_owner = @t AND project_id IN (SELECT id FROM projects WHERE owner = @f))
+            """, ct: ct);
+        await step.RunAsync("shared_chat_receipts", "DELETE FROM shared_chat_receipts WHERE recipient_owner = @f OR (recipient_owner = @t AND session_id = ANY(@ids))", ct: ct);
         await step.RunAsync("library_shares", """
             DELETE FROM library_shares WHERE subject_type = 'user' AND subject = @t AND (
                 (item_type = 'skill' AND item_id IN (SELECT id FROM skills WHERE owner = @f)) OR

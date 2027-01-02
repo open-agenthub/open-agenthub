@@ -14,6 +14,7 @@ import { openSessionEvents } from '../lib/live.js'
 import DownloadButton from './DownloadButton.vue'
 import BrowserUploadSites from './BrowserUploadSites.vue'
 import BrowserUploadCard from './BrowserUploadCard.vue'
+import { provideFileDeletions } from '../lib/file-deletions.js'
 import { provideDownloads } from '../lib/browser-downloads.js'
 import BrowserPane from './BrowserPane.vue'
 import FilesPane from './FilesPane.vue'
@@ -73,6 +74,9 @@ function rememberFiles(choice) {
 // Mounted: an upload keeps running while the person looks at another pane.
 const filesOpened = ref(false)
 const files = ref([])
+const fileUsage = ref(null)
+const deletions = provideFileDeletions(props)
+let lastDeletionRead = 0
 const selectedId = ref(null)
 const fileCapabilities = ref({})
 const presentation = ref(null)
@@ -92,7 +96,7 @@ function capabilitiesRequest() {
   return props.sharedToken ? getSharedFileCapabilities(props.sharedToken) : api.sessionFileCapabilities(props.session.id)
 }
 function listRequest() {
-  return props.sharedToken ? listSharedSessionFiles(props.sharedToken) : api.listSessionFiles(props.session.id)
+  return props.sharedToken ? listSharedSessionFiles(props.sharedToken, true) : api.listSessionFiles(props.session.id, true)
 }
 function presentationRequest() {
   return props.sharedToken ? getSharedFilePresentation(props.sharedToken) : api.getFilePresentation(props.session.id)
@@ -100,7 +104,11 @@ function presentationRequest() {
 async function refreshFiles(generation = loadGeneration) {
   try {
     const listed = await listRequest()
-    if (generation === loadGeneration) files.value = Array.isArray(listed) ? newestFirst(listed) : []
+    if (generation !== loadGeneration) return
+    // Older hubs ignore includeUsage and still return the array.
+    const ready = Array.isArray(listed) ? listed : listed?.files
+    files.value = Array.isArray(ready) ? newestFirst(ready) : []
+    fileUsage.value = listed?.limit > 0 ? { count: listed.count, limit: listed.limit } : null
   } catch {
     // Keep the last listing. Emptying it dropped the selected file, so the preview fell back
     // to "Select a file" and the next successful read handed the same file back as a new
@@ -138,6 +146,10 @@ function schedulePresentationPoll(generation) {
   clearTimeout(presentationTimer)
   presentationTimer = setTimeout(async () => {
     if (generation !== loadGeneration) return
+    if (Date.now() - lastDeletionRead >= LIVE_FALLBACK_POLL_MS) {
+      lastDeletionRead = Date.now()
+      void deletions.refresh()
+    }
     if (filesOpened.value) await refreshFiles(generation)
     await refreshPresentation(generation)
     if (generation === loadGeneration) schedulePresentationPoll(generation)
@@ -152,7 +164,10 @@ function openEventStream(generation) {
   eventStream?.close()
   eventStream = openSessionEvents(
     () => props.sharedToken ? sharedSessionEventsUrl(props.sharedToken) : sessionEventsUrl(props.session.id),
-    () => { void onSessionEvent(generation) },
+    kind => {
+      if (generation === loadGeneration && kind === 'files') void deletions.refresh()
+      void onSessionEvent(generation)
+    },
     connected => {
       if (generation !== loadGeneration) return
       liveConnected.value = connected
@@ -167,6 +182,9 @@ async function initializeFiles() {
   // The terminal a person prefers wins over Files; a running browser is what the agent works in now.
   if (props.initialView === 'chat' && filesOpened.value) view.value = 'files'
   const generation = ++loadGeneration
+  deletions.reset()
+  lastDeletionRead = Date.now()
+  void deletions.refresh()
   clearTimeout(presentationTimer)
   eventStream?.close()
   eventStream = undefined
@@ -183,8 +201,9 @@ function selectFile(id) { selectedId.value = id; filesOpened.value = true; view.
 // The row goes at once rather than at the next listing, and the presentation is re-read because
 // the backend dismissed it if this was the file being presented.
 async function onFileDeleted(id) {
-  files.value = files.value.filter(file => file.id !== id)
-  if (selectedId.value === id) selectedId.value = null
+  const removed = new Set(Array.isArray(id) ? id : [id])
+  files.value = files.value.filter(file => !removed.has(file.id))
+  if (removed.has(selectedId.value)) selectedId.value = null
   await Promise.all([refreshFiles(), refreshPresentation()])
 }
 function closeFiles() {
@@ -294,7 +313,7 @@ function startDragging(event) {
 }
 onMounted(initializeFiles)
 watch(() => props.session.id, () => {
-  view.value = firstView(); files.value = []; selectedId.value = null; filesOpened.value = false; browserOpened.value = browserRunning.value
+  view.value = firstView(); files.value = []; fileUsage.value = null; selectedId.value = null; filesOpened.value = false; browserOpened.value = browserRunning.value
   presentation.value = null; presentationRevision = -1; void initializeFiles()
 })
 // A browser that starts is a new lease the agent wants seen, so an earlier "hide" does not carry
@@ -326,7 +345,7 @@ onBeforeUnmount(() => {
       <section v-show="view !== 'chat'" class="companion-side" tabindex="-1" :aria-label="PANE_NAMES[view]" data-session-pane @keydown="onPaneKey">
         <div class="companion-body">
           <FilesPane v-if="filesOpened" v-show="view === 'files'" :session-id="session.id" :files="files" :selected-id="selectedId"
-            :capabilities="fileCapabilities" :can-write="canWrite && !sharedToken" :shared-token="sharedToken"
+            :usage="fileUsage" :capabilities="fileCapabilities" :can-write="canWrite && !sharedToken" :shared-token="sharedToken"
             :presented="isPresented" :presented-id="presentation?.fileId || null" :in-project="inProject"
             @select="selectFile" @dismiss="dismissPresentation"
             @uploaded="refreshFiles()" @deleted="onFileDeleted" />

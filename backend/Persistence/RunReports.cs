@@ -77,7 +77,8 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
         var uploads = ends && !entry.Unrecorded && entry.Recorded is { } run
             ? await UploadReportAsync(conn, tx, session, run, ct) : null;
         foreach (var (platform, text) in ends && report.Notices is not null ? report.Notices : [])
-            await ChatCompletions.QueueAsync(conn, tx, session, platform, uploads is null ? text : $"{text}\n{uploads}", ct);
+            await ChatCompletions.QueueAsync(conn, tx, session, platform, uploads is null ? text : $"{text}\n{uploads}", ct,
+                new(Failed: report.Status == SessionStatus.Failed));
         await tx.CommitAsync(ct);
         return true;
     }

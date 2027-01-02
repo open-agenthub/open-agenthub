@@ -9,7 +9,12 @@ namespace AgentHub.Api.Chat;
 public sealed class ChatDeliveries(ILogger<ChatDeliveries> log, IHostApplicationLifetime? lifetime = null) : IHostedService
 {
     /// <summary>Waiting deliveries for one session and chat, and for all of them.</summary>
-    public const int MaxPerChat = 20, MaxTotal = 500;
+    public const int MaxPerChat = 20;
+    public int MaxTotal { get; init; } = 500;
+    /// <summary>For one chat that gets the messages of many sessions.</summary>
+    public const int MaxShared = 100;
+    /// <summary>Between two deliveries to such a chat, so that it has room for other messages.</summary>
+    public TimeSpan SharedPause { get; init; }
 
     // Together below the 30 seconds that Kubernetes and the host both leave for a shutdown.
     public TimeSpan FinishWithin { get; set; } = TimeSpan.FromSeconds(20);
@@ -17,29 +22,30 @@ public sealed class ChatDeliveries(ILogger<ChatDeliveries> log, IHostApplication
     // Twelve thousand characters are four parts. A chat that needs longer than this is not answering.
     public TimeSpan Limit { get; set; } = TimeSpan.FromMinutes(2);
 
-    private readonly Dictionary<(string Session, string Chat), Queue<Func<CancellationToken, Task>>> _waiting = [];
+    private readonly Dictionary<(string? Session, string Chat), Queue<(string Session, Func<CancellationToken, Task> Deliver)>> _waiting = [];
     private readonly HashSet<Task> _running = [];
-    private readonly CancellationTokenSource _stop = new();
+    private readonly CancellationTokenSource _stop = new(), _hurry = new();
     private int _total;
     private bool _stopping;
     private Task? _ending;
 
     /// <summary>False when the hub shuts down; the caller then delivers itself. A delivery over the bounds is dropped
     /// with a line in the log.</summary>
-    public bool Enqueue(string session, string chat, Func<CancellationToken, Task> deliver)
+    /// <param name="shared">One queue for the chat instead of one for each session.</param>
+    public bool Enqueue(string session, string chat, Func<CancellationToken, Task> deliver, bool shared = false)
     {
         lock (_waiting)
         {
             if (_stopping) return false;
-            var key = (session, chat);
+            var key = (shared ? null : session, chat);
             var busy = _waiting.TryGetValue(key, out var queue);
-            if (queue?.Count >= MaxPerChat || _total >= MaxTotal)
+            if (queue?.Count >= (shared ? MaxShared : MaxPerChat) || _total >= MaxTotal)
             {
                 log.LogWarning("A message of session {Session} to {Chat} was dropped: too many are waiting", session, chat);
                 return true;
             }
             queue ??= _waiting[key] = new();
-            queue.Enqueue(deliver);
+            queue.Enqueue((session, deliver));
             _total++;
             if (busy) return true;
             var task = Task.Run(() => RunAsync(key, queue));
@@ -49,26 +55,29 @@ public sealed class ChatDeliveries(ILogger<ChatDeliveries> log, IHostApplication
         }
     }
 
-    private async Task RunAsync((string Session, string Chat) key, Queue<Func<CancellationToken, Task>> queue)
+    private async Task RunAsync((string? Session, string Chat) key, Queue<(string Session, Func<CancellationToken, Task> Deliver)> queue)
     {
         while (true)
         {
+            string session;
             Func<CancellationToken, Task> deliver;
             lock (_waiting)
             {
                 if (queue.Count == 0) { _waiting.Remove(key); return; }
-                deliver = queue.Dequeue();
+                (session, deliver) = queue.Dequeue();
                 _total--;
             }
             if (_stop.IsCancellationRequested)
             {
-                log.LogWarning("A message of session {Session} to {Chat} was not sent: the hub shut down", key.Session, key.Chat);
+                log.LogWarning("A message of session {Session} to {Chat} was not sent: the hub shut down", session, key.Chat);
                 continue;
             }
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             limit.CancelAfter(Limit);
             try { await deliver(limit.Token); }
-            catch (Exception ex) { log.LogWarning(ex, "A message of session {Session} to {Chat} was not sent completely", key.Session, key.Chat); }
+            catch (Exception ex) { log.LogWarning(ex, "A message of session {Session} to {Chat} was not sent completely", session, key.Chat); }
+            if (key.Session is null && SharedPause > TimeSpan.Zero)
+                await Task.Delay(SharedPause, _hurry.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 
@@ -106,6 +115,7 @@ public sealed class ChatDeliveries(ILogger<ChatDeliveries> log, IHostApplication
 
     private async Task EndOnceAsync()
     {
+        await _hurry.CancelAsync();
         // Requests still come in while the web server stops. Theirs are taken as long as they can be finished.
         if (await EndsAsync(FinishWithin, last: false)) return;
         // The relays answer a cancelled delivery with a last message that a part may be missing.

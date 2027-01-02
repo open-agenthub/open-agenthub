@@ -39,7 +39,7 @@ beforeEach(() => {
   getUserMedia = vi.fn(() => new Promise(() => {}))
   vi.stubGlobal('navigator', { language: 'en-US', languages: ['en-US'], mediaDevices: { getUserMedia } })
   vi.stubGlobal('MediaRecorder', window.MediaRecorder = class { static isTypeSupported() { return true } })
-  vi.stubGlobal('confirm', window.confirm = () => true)
+  for (const mode of ['browser', 'hub']) sessionStorage.setItem('agenthub.dictationNotice.' + mode, 'accepted')
   window.webkitSpeechRecognition = class {
     start() {
       attempts += 1

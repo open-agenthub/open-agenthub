@@ -19,7 +19,7 @@ namespace AgentHub.Api.Ee.Sharing;
 [ApiController]
 [Authorize]
 [Route("api/ee/sessions/{sessionId}")]
-public sealed class SharingController(ISessionSharingService sharing) : ControllerBase
+public sealed class SharingController(ISessionSharingService sharing, Permissions.PermissionStore? permissions = null) : ControllerBase
 {
     private string Owner =>
         User.FindFirstValue("preferred_username")
@@ -38,6 +38,7 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
         try
         {
             var shared = await sharing.ListSharedWithAsync(Owner, ct);
+            shared = await shared.WithApprovalsAsync(permissions, ct);
             if (sessions is null) return Ok(shared);
             var schedules = await sessions.CheckSchedulesAsync(shared.Where(s => s.Mode == SessionMode.Scheduled).Select(s => s.Id).ToList(), ct);
             return Ok(shared.Select(s => s.WithSchedule(schedules.GetValueOrDefault(s.Id))).ToList());
@@ -57,6 +58,25 @@ public sealed class SharingController(ISessionSharingService sharing) : Controll
     public async Task<IActionResult> SetMessages(string sessionId, [FromBody] bool enabled,
         [FromServices] SharedChatStore messages, CancellationToken ct) =>
         await messages.SetAsync(Owner, sessionId, enabled, ct) ? NoContent() : NotFound();
+
+    /// <summary>The session follows its project again.</summary>
+    [HttpDelete("messages")]
+    public async Task<IActionResult> ResetMessages(string sessionId, [FromServices] SharedChatStore messages, CancellationToken ct)
+    {
+        await messages.ResetAsync(Owner, sessionId, ct);
+        return NoContent();
+    }
+
+    /// <summary>The projects whose sessions the signed-in person may write to, and whether they get messages from all of them.</summary>
+    [HttpGet("/api/sessions/shared/projects"), ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
+    public async Task<IReadOnlyList<SharedProjectMessages>> SharedProjects([FromServices] SharedChatStore messages,
+        [FromServices] AgentHub.Api.Licensing.IEnterpriseLicense license, CancellationToken ct) =>
+        license.Enabled ? await messages.ProjectsAsync(Owner, ct) : [];
+
+    [HttpPut("/api/ee/projects/{projectId}/messages")]
+    public async Task<IActionResult> SetProjectMessages(string projectId, [FromBody] bool enabled, [FromServices] SharedChatStore messages,
+        [FromServices] AgentHub.Api.Licensing.IEnterpriseLicense license, CancellationToken ct) =>
+        license.Enabled && await messages.SetProjectAsync(Owner, projectId, enabled, ct) ? NoContent() : NotFound();
 
     [HttpGet("shares")]
     public async Task<IActionResult> List(string sessionId, CancellationToken ct)

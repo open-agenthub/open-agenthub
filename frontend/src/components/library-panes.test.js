@@ -443,6 +443,20 @@ describe('SkillsPane', () => {
     mocks.api.restoreSkillVersion.mockResolvedValue({})
   })
 
+  it.each([
+    [SkillsPane, '[data-skill-delete]', mocks.api.deleteSkill, 'k1'],
+    [McpServersPane, '[data-mcp-delete]', mocks.api.deleteMcpServer, 'm1']
+  ])('deletes only the confirmed item (#%#)', async (pane, selector, remove, id) => {
+    mocks.api.mcpServers.mockResolvedValue(servers)
+    const wrapper = mount(pane, { props: { isAdmin: false } })
+    await flushPromises()
+    await wrapper.get(selector).trigger('click')
+    expect(remove).not.toHaveBeenCalled()
+    await wrapper.get('dialog form').trigger('submit')
+    expect(remove).toHaveBeenCalledWith(id)
+    wrapper.unmount()
+  })
+
   it('lists skills with shared rows read-only', async () => {
     const wrapper = mount(SkillsPane, { props: { isAdmin: false } })
     await flushPromises()

@@ -21,6 +21,7 @@ export class FilesBackendClient {
 
   capabilities() { return this.#json('GET', '/files/capabilities'); }
   list() { return this.#json('GET', '/files'); }
+  deleteFiles(fileIds) { return this.#json('POST', '/files/delete', { fileIds }); }
   materialize(fileIds) { return this.#json('POST', '/files/materialize', { fileIds }); }
   reserve(body) { return this.#json('POST', '/files/reserve', { ...body, source: 'agent' }, 'reserve'); }
   complete(fileId) { return this.#json('POST', `/files/${encodeURIComponent(fileId)}/complete`, undefined, 'complete'); }

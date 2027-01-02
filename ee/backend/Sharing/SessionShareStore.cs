@@ -54,9 +54,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
                 chat_id text NOT NULL,
                 message_id text NOT NULL,
                 decision_id text,
-                PRIMARY KEY (chat_id, message_id),
-                FOREIGN KEY (session_id, recipient_owner)
-                    REFERENCES session_shares(session_id, recipient_owner) ON DELETE CASCADE ON UPDATE CASCADE
+                PRIMARY KEY (chat_id, message_id)
             );
             CREATE INDEX IF NOT EXISTS shared_chat_decisions ON shared_chat_receipts(decision_id);
             CREATE INDEX IF NOT EXISTS shared_chat_recipient ON shared_chat_receipts(recipient_owner, session_id);
@@ -86,6 +84,38 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
             ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS platform text NOT NULL DEFAULT 'telegram';
             -- A chat without edits: the person was told in a line of its own what became of the question.
             ALTER TABLE shared_chat_receipts ADD COLUMN IF NOT EXISTS told boolean NOT NULL DEFAULT false;
+
+            -- What a person chose for messages to their chats (docs/chat-relay.md). It gives no right: who may write is
+            -- asked from the shares each time. A grant names the copies sent under the choice, as in session_shares.
+            CREATE TABLE IF NOT EXISTS session_message_choices (
+                session_id      text NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                recipient_owner text NOT NULL,
+                enabled         boolean NOT NULL,
+                message_grant   uuid NOT NULL DEFAULT gen_random_uuid(),
+                PRIMARY KEY (session_id, recipient_owner)
+            );
+            CREATE TABLE IF NOT EXISTS project_message_choices (
+                project_id      text NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                recipient_owner text NOT NULL,
+                enabled         boolean NOT NULL,
+                message_grant   uuid NOT NULL DEFAULT gen_random_uuid(),
+                PRIMARY KEY (project_id, recipient_owner)
+            );
+            -- A copy can now belong to somebody without a direct share, so it goes with the session, not with the share.
+            DO $migration$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'shared_chat_receipts'::regclass
+                    AND conname = 'shared_chat_receipts_session_id_recipient_owner_fkey') THEN
+                    ALTER TABLE shared_chat_receipts DROP CONSTRAINT shared_chat_receipts_session_id_recipient_owner_fkey;
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'shared_chat_receipts'::regclass
+                    AND conname = 'shared_chat_receipts_session_fk') THEN
+                    LOCK TABLE shared_chat_receipts IN SHARE ROW EXCLUSIVE MODE;
+                    DELETE FROM shared_chat_receipts r WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = r.session_id);
+                    ALTER TABLE shared_chat_receipts ADD CONSTRAINT shared_chat_receipts_session_fk
+                        FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE;
+                END IF;
+            END $migration$;
 
             CREATE TABLE IF NOT EXISTS session_share_links (
                 id            TEXT PRIMARY KEY,
@@ -320,12 +350,17 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
                   AND (reach.project IS NULL OR child.project_id IS DISTINCT FROM reach.project)
             )
             SELECT {SessionColumns}, reach.role, reach.source, reach.depth, reach.project, reach.project_name,
-                   reach.via_group, direct.send_messages, projects.id AS current_project_id, projects.name AS current_project_name
+                   reach.via_group, CASE WHEN direct.session_id IS NOT NULL THEN direct.send_messages AND COALESCE(own.enabled, true) END AS direct_messages, own.enabled AS own_messages,
+                   EXISTS (SELECT FROM project_message_choices chosen JOIN ({ProjectGrants}) granted USING (project_id)
+                       WHERE chosen.project_id = projects.id AND chosen.recipient_owner = @principal AND chosen.enabled
+                         AND granted.role = 'Collaborator') AS project_messages,
+                   projects.id AS current_project_id, projects.name AS current_project_name
             FROM reach
             JOIN sessions ON sessions.id = reach.id
             LEFT JOIN projects ON projects.id = sessions.project_id AND projects.owner = sessions.owner
             LEFT JOIN session_shares direct ON direct.session_id = sessions.id
                 AND direct.recipient_owner = @principal AND direct.role = 'Collaborator'
+            LEFT JOIN session_message_choices own ON own.session_id = sessions.id AND own.recipient_owner = @principal
             ORDER BY sessions.created_at DESC, sessions.id, reach.depth
             """;
 
@@ -344,7 +379,11 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
                 grants[id] = [];
                 sessions[id] = new StoredSessionAccess(MapSession(reader), grants[id])
                 {
-                    SendMessages = reader["send_messages"] as bool?,
+                    // In the order of SharedChatStore.Subscriptions.
+                    Messages = (reader["direct_messages"] as bool? ?? reader["own_messages"] as bool?) is { } all
+                        ? all ? SharedMessages.All : SharedMessages.None
+                        : reader["project_messages"] is true ? SharedMessages.Questions : SharedMessages.None,
+                    ProjectMessages = reader["direct_messages"] is DBNull && reader["project_messages"] is true,
                     ProjectId = reader["current_project_id"] as string,
                     ProjectName = reader["current_project_name"] as string
                 };
@@ -413,12 +452,16 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
         await EnsureOwnerAsync(connection, transaction, owner, sessionId, ct);
 
         await using var command = new NpgsqlCommand(
-            "DELETE FROM session_shares WHERE session_id = @session AND recipient_owner = @recipient",
+            """
+            WITH gone AS (DELETE FROM session_shares WHERE session_id = @session AND recipient_owner = @recipient RETURNING 1),
+                copies AS (DELETE FROM shared_chat_receipts WHERE session_id = @session AND recipient_owner = @recipient AND EXISTS (SELECT FROM gone))
+            SELECT count(*) FROM gone
+            """,
             connection,
             transaction);
         command.Parameters.AddWithValue("session", sessionId);
         command.Parameters.AddWithValue("recipient", recipient);
-        if (await command.ExecuteNonQueryAsync(ct) == 0)
+        if (await command.ExecuteScalarAsync(ct) is not 1L)
             throw new KeyNotFoundException();
 
         await transaction.CommitAsync(ct);
@@ -566,7 +609,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
     /// must never flow into a session somebody else hung under a shared one. The bound is
     /// <see cref="SessionDescent.MaxHops"/>, which also ends a corrupt cycle.
     /// </summary>
-    private const string AncestorChain = """
+    internal const string AncestorChain = """
         chain(id, parent, owner, project, depth) AS (
             SELECT id, parent_session_id, owner, project_id, 0 FROM sessions WHERE id = @session
             UNION
@@ -588,7 +631,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
     /// owner is the project's owner: <c>project_id</c> on a session is whatever the creating
     /// request named, exactly like a parent id.
     /// </summary>
-    private const string ProjectGrants = """
+    internal const string ProjectGrants = """
         SELECT project_shares.project_id, project_shares.role, projects.name, projects.owner
         FROM project_shares
         JOIN projects ON projects.id = project_shares.project_id
@@ -604,7 +647,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
     /// the session on their next request, leaving an identity-provider group at the next sync, and
     /// IdP groups that went stale past <c>MaxStaleMinutes</c> are no longer in the view at all.
     /// </summary>
-    private const string GroupGrants = """
+    internal const string GroupGrants = """
         SELECT session_group_shares.session_id, session_group_shares.role, session_group_shares.group_name
         FROM session_group_shares
         WHERE session_group_shares.group_name IN (

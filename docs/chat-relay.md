@@ -222,16 +222,68 @@ service's interface promises it, and the failure is silent for the person.
 From 0.101 the service answers with a list of such objects, one for each kind of recipient. We send to one recipient at a
 time, so the list has one entry. `SignalClient` reads both forms, because an installation can run an image of its own.
 
-A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. The version in the chart
-(0.94) answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
-ignores it and sends a message without text. Rejected here: a newer image, which can change the stored account data
-and needs a check of its own.
+A message is removed with `DELETE /v1/remote-delete/{number}`, which exists from 0.95. An older service
+answers 404, and "working…" stays in the chat. Rejected: `remote_delete_timestamp` in `/v2/send`. The service
+ignores it and sends a message without text.
 
 That route has the sender's number in its path, and the default log lines of .NET's HTTP client contain the whole
 address. `SignalClient` therefore has an HTTP client without them, as the one for Telegram has.
 
 `tests/SignalServiceProof` runs the hub against the real service program, because a stand-in that answered with a
 number had hidden this.
+
+## Updating the Signal service, and the way back (#1166)
+
+signal-cli 0.14.8 and later raise the account files when they open them (account file 10 to 11, database 27 to 32 with the
+version in image 0.102). An older one then refuses the account: "Config file was created by a more recent version". A
+rollback of the chart alone would therefore end in a new registration of the number.
+
+So the init container `keep-account` (`helm/open-agenthub/files/keep-signal-account.sh`) copies `data` to
+`data-before-0.14.8` on the same volume before the newer version starts for the first time. It does so only if there is
+an account in the older format and the image holds a signal-cli that would raise it. It never overwrites a copy, and a
+copy counts only once it is complete and on the disk. The copy holds the keys of the account, with the same owner and
+rights as the original.
+
+If the copy fails, or something without an account is in its place, the service does not start and the log of `keep-account` names the reason; the account is unchanged.
+With too little room, enlarge the volume (`chat.signal.storage`) or go back to the image before.
+
+The way back:
+
+1. Scale `agenthub-signal-cli` to 0. Two versions must never use the account at the same time.
+2. On the volume, first check that `data-before-0.14.8` holds `accounts.json` and an account file. Then rename `data` to a
+   name that is still free, such as `data-after-1`, and `data-before-0.14.8` to `data`. With a name that exists, `mv`
+   would put the folder inside it.
+3. Roll back the chart, or set `chat.signal.image` to the image before. The second only works until the release after this
+   one.
+
+The copy is a way back only for accounts that were in the older format when it was made. An account that an image of one's
+own had raised before is in it as it was, raised.
+
+Messages since the update have moved the encryption keys on, so some chats may be unreadable for a while after going back
+to an old copy. This was not tried with a registered number. Delete `data-before-0.14.8` once the new version has worked
+for some days: its use falls with every message, and it holds keys.
+
+The image starts as its own user and its start program needs a `/run` that belongs to that user. As root it would take it
+over itself, but the chart does not let it gain rights. `keep-account` therefore prepares the folder in an `emptyDir`.
+It also removes `jsonrpc2.yml` if an image up to 0.100 left it behind: that image wrote it as root, and the newer one
+could not replace it and never got ready. Found only with a volume that the old image had used
+(`tests/SignalImageProof`); a new installation starts without it.
+
+### Messages while no backend listens
+
+The chart sets `JSON_RPC_RECEIVE_MODE=manual`. signal-cli then fetches messages only while a backend is connected; until
+then they stay on Signal's server. Before, signal-cli fetched them at once and the service dropped them, so every restart
+of the backend could lose answers. In `tests/SignalServiceProof/receiving.mjs`, 5 of 5 messages sent meanwhile arrive
+afterwards, and 0 of 5 without the setting. That the server keeps them is the statement of the service's README; it was
+not tried with a registered number. Two backends share one subscription and both get every message, as before.
+
+The price: if signal-cli alone restarts inside the container, the service connects to it again but does not renew the
+subscription. The backend notices nothing and hears nothing until its next connection, at most 15 minutes after the last
+message. These messages come late and are not lost. Accepted, because a backend restarts with every update and signal-cli
+alone rarely does. A shorter limit was rejected: every idle installation would reconnect more often.
+
+Rejected for the copy: only a warning in the release notes, which most people would read after the rollback has failed. A copy at
+every start was rejected too, because it would replace the one from before the update with files already raised.
 
 ## Completion delivery (#656)
 
@@ -370,10 +422,11 @@ messages, with the owner's secret store.
 - *Rejected: the copies of each session, as for messages.* A list of 15 sessions would take 45 reads, and a
   deleted session has none.
 
-## Copies for direct Collaborators
+## Copies for Collaborators
 
 On Enterprise, a private Telegram chat, the bot's direct message in Slack or a verified Signal number can receive results, failures
-and decisions from a session shared directly with its account as Collaborator.
+and decisions from a session shared directly with its account as Collaborator. People with access through a group, a project or
+a parent session get them when they [switch them on](session-sharing.md#messages-for-access-through-a-group-a-project-or-a-parent-session-949).
 A command approval notice names the owner and offers no approval action.
 See [session sharing](session-sharing.md#private-chat-copies-for-direct-collaborators-949) for eligibility and removal.
 
@@ -388,9 +441,21 @@ can give up after three seconds, less than the time a chat needs for a long
 answer. Sharing the request deadline would lose copies or the owner's message.
 The copies use `ChatDeliveries` like the owner's messages, but an instance of their own. In a common one a session
 shared with many people could use up the room and the owner's message would be dropped. One queue for each
-session keeps its events in order. It hands over to one for each person and chat, so nobody waits for a slow chat of
-somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
+session keeps its events in order. It hands over to one for each person and chat, across all sessions, so nobody waits for
+a slow chat of somebody else. Access and the current chat are checked again for each part, retry and edit. Decision replies use a
 delivery receipt and the same conditional update as a web answer.
+
+Somebody can switch on a project with many sessions, and their own sessions write to the same conversation. Telegram and
+Slack take about one message a second there. So the copies go out two seconds apart. When a chat refuses a message, the
+person's own ones come first: they are repeated up to three times within 30 seconds, as soon as the chat allows. A
+copy waits two seconds longer and is repeated until the two minutes of its delivery are over. Rejected: one
+repetition for both. A copy could take the place again, and the person's own message was lost (`TelegramClient.Pause`).
+At most 100 copies wait for one person and chat; more are dropped with a line in the log.
+
+`chat_completions.failed` marks a waiting notice as a failure, for people who get failures but no results. A hub of the
+version before does not write it. Without the mark the notice counts as a result, and people who chose failures only do not get it.
+There is one exception to what they chose: a result and a failure reported within the same three seconds become one
+notice. It counts as a failure, so they get the text of the result with it. Dropping the notice would lose the failure.
 
 In Slack the parts of a long message follow in the thread of the first one. Only the first has buttons and a receipt:
 a reply in the thread names no part. Parts beside each other would leave open which one a reply belongs to.

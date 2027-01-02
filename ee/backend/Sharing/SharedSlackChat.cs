@@ -69,7 +69,7 @@ public sealed class SharedSlackChat(SlackOptions options, SlackClient slack, Use
     public async Task<string?> SendAsync(SharedTarget target, string text, int? options, string? first, Func<Task<bool>> current, CancellationToken ct)
     {
         if (!await current()) return null;
-        if (options is not { } count) return await slack.PostMessageAsync(target.Chat, text, first, ct);
+        if (options is not { } count) return await slack.PostMessageAsync(target.Chat, text, first, ct, current);
         static object Button(string label, string action) => new
         {
             type = "button", text = new { type = "plain_text", text = label }, action_id = SharedChatRelay.Action + action
@@ -84,12 +84,12 @@ public sealed class SharedSlackChat(SlackOptions options, SlackClient slack, Use
                     .Append(Button("Turn off messages", SharedChatRelay.Off)).ToArray()
             }
         ];
-        return await slack.PostBlocksAsync(target.Chat, text, blocks, null, ct);
+        return await slack.PostBlocksAsync(target.Chat, text, blocks, null, ct, current);
     }
 
     public async Task EditAsync(SharedTarget target, string message, string text, Func<Task<bool>> current, CancellationToken ct)
     {
-        if (await current()) await slack.UpdateMessageAsync(target.Chat, message, text, null, ct);
+        if (await current()) await slack.UpdateMessageAsync(target.Chat, message, text, null, ct, current);
     }
 
     public async Task<string?> ProblemAsync(string person, CancellationToken ct)

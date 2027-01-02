@@ -121,7 +121,7 @@ public sealed class SessionFilesController(
     }
 
     [HttpGet]
-    public async Task<IActionResult> List(string id, CancellationToken ct)
+    public async Task<IActionResult> List(string id, CancellationToken ct, [FromQuery] bool includeUsage = false)
     {
         var resolved = await ResolveAsync(id, ct);
         if (resolved is null) return NotFound();
@@ -129,8 +129,16 @@ public sealed class SessionFilesController(
         var actor = SessionFileApi.Actor(resolved, Principal);
 
         var listed = await files.ListAsync(actor, ct);
-        return Ok(listed.Where(file => file.State == SessionFileState.Ready)
-            .Select(SessionFileApi.Response).ToArray());
+        return Ok(SessionFileApi.ListResponse(listed, options, includeUsage));
+    }
+
+    [HttpGet("deletions")]
+    public async Task<IActionResult> Deletions(string id, CancellationToken ct)
+    {
+        var resolved = await ResolveAsync(id, ct);
+        if (resolved is null) return NotFound();
+        if (!SessionAccessRules.CanReadFiles(resolved.Level)) return Forbid();
+        return Ok(await files.DeletionsAsync(id, ct));
     }
 
     [HttpGet("{fileId}/content")]
@@ -305,6 +313,13 @@ public sealed class SessionFilesController(
 
 public static class SessionFileApi
 {
+    // Pending uploads consume slots too, but only completed files have public metadata.
+    public static object ListResponse(IReadOnlyList<SessionFileRecord> listed, SessionFileOptions options, bool includeUsage)
+    {
+        var files = listed.Where(file => file.State == SessionFileState.Ready).Select(Response).ToArray();
+        return includeUsage ? new { files, count = listed.Count, limit = options.MaxSessionFiles } : files;
+    }
+
     private static readonly string[] DirectPreviewMimeTypes =
     [
         "image/svg+xml", "image/png", "image/jpeg", "image/webp", "image/gif",

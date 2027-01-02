@@ -44,19 +44,22 @@ it('keeps the only source even when it cannot work, so that its reason is shown'
 })
 
 const dictate = async sources => {
+  sessionStorage.clear()
   setup(sources)
-  const confirm = vi.fn(() => true)
-  vi.stubGlobal('confirm', confirm); window.confirm = confirm
   const wrapper = mount({ components: { WorkspaceComposer }, setup: () => ({ speechSources }),
     template: '<WorkspaceComposer session-id="one" enabled :dictation="speechSources[0] || \'off\'" />' }, { attachTo: document.body })
   wrapper.get('.voice-input').element.focus()
   await wrapper.get('.voice-input').trigger('click')
-  return { wrapper, confirm }
+  const dialog = document.querySelector('dialog[open]')
+  const notice = dialog.textContent
+  dialog.querySelector('[type=submit]').click()
+  await flushPromises()
+  return { wrapper, notice }
 }
 
 it('moves dictation to the hub when the browser\u2019s service fails; the notice named both, once', async () => {
-  const { wrapper, confirm } = await dictate(['browser', 'hub'])
-  expect(confirm.mock.calls[0][0]).toMatch(/browser vendor.*through this hub to the transcription service/s)
+  const { wrapper, notice } = await dictate(['browser', 'hub'])
+  expect(notice).toMatch(/browser vendor.*through this hub to the transcription service/s)
   recognition.onstart()
   recognition.onerror({ error: 'network' })
   await flushPromises()
@@ -67,7 +70,7 @@ it('moves dictation to the hub when the browser\u2019s service fails; the notice
   expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
   await wrapper.get('.voice-input').trigger('click')
   expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
-  expect(confirm).toHaveBeenCalledOnce()
+  expect(document.querySelector('dialog[open]')).toBeNull()
   wrapper.unmount()
 })
 
