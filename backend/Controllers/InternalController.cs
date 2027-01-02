@@ -299,6 +299,7 @@ public sealed class InternalController : AgentResponseController
             && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
             await _browsers.StopLeaseAsync(rec.Id, lease.LeaseId, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+            body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
             body.Status == "Succeeded" ? "Task completed." : blocked ?? "Session failed.", CancellationToken.None, skipChat: _completions is not null);
         return Answer();
     }

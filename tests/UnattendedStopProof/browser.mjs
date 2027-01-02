@@ -17,12 +17,16 @@ try {
     await page.route('**/api/**', route => {
       const path = new URL(route.request().url()).pathname
       if (path.endsWith('/stop-run')) {
-        const target = { launch: 'job', pod: 'pod' }
+        const target = { launch: 'job-' + stops, pod: 'pod-' + stops }
         if (route.request().method() === 'GET') return route.fulfill({ json: target })
         assert.deepEqual(route.request().postDataJSON(), target)
         stops++
-        session.stoppedBy = 'Alex'
-        session.phase = 'Succeeded'
+        // Skip the first run's end, as when a background tab wakes up after the next start.
+        if (stops === 1) session.title = 'Next occurrence'
+        else {
+          session.stoppedBy = 'Alex'
+          session.phase = 'Succeeded'
+        }
         return route.fulfill({ status: 204 })
       }
       return route.fulfill({ json: {
@@ -61,8 +65,13 @@ try {
       assert.equal(stops, 0)
       await stop.click()
       await dialog.getByRole('button', { name: 'Stop run' }).click()
-      await page.getByText('Stopped by Alex', { exact: true }).first().waitFor()
+      await page.getByText('Next occurrence', { exact: true }).filter({ visible: true }).first().waitFor()
+      await stop.waitFor()
       assert.equal(stops, 1)
+      await stop.click()
+      await dialog.getByRole('button', { name: 'Stop run' }).click()
+      await page.getByText('Stopped by Alex', { exact: true }).first().waitFor()
+      assert.equal(stops, 2)
     }
     console.log(width, theme, stops)
     await page.close()

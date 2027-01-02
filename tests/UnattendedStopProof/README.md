@@ -8,7 +8,7 @@ Run `node tests/UnattendedStopProof/browser.mjs --before` against the base check
 then omit `--before` against this branch. ORIGIN defaults to http://127.0.0.1:5173.
 The script uses a fixture API and WebSocket to show a Collaborator in a routine.
 It checks the phone and desktop button, keyboard cancellation and focus return,
-the exact run and pod on confirmation, one submission, and the final notice.
+the exact run and pod on confirmation, one submission per confirmation, a missed end between runs, and the final notice.
 It writes screenshots under OUT in both themes. Do not commit the screenshots.
 
 The HTTP fixtures do not stop a real process. Run the runtime tests in

@@ -53,7 +53,7 @@ public sealed class RunStopController(ISessionAccessService access, IAgentPodIde
             }
             using var response = await pods.SendAsync(id, request, HttpCompletionOption.ResponseContentRead, TimeSpan.FromSeconds(5), ct);
             if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed)
-                return Ok(new { updateRuntime = true });
+                return Ok(new { updateRuntime = true, target.Launch, target.Pod });
             if (response.StatusCode == HttpStatusCode.Conflict) return Conflict("run_changed");
             response.EnsureSuccessStatusCode();
             var answer = await response.Content.ReadFromJsonAsync<Answer>(ct);

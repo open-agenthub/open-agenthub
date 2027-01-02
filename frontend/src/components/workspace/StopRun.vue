@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api } from '../../api.js'
 import ActionDialog from '../ActionDialog.vue'
 
@@ -8,8 +8,29 @@ const emit = defineEmits(['refresh'])
 const dialog = ref(null)
 const busy = ref(false)
 const notice = ref('')
-const old = ref(false)
-const stopping = ref(false)
+const pending = shallowRef(null)
+let deadline
+function follow(target) {
+  clearTimeout(deadline)
+  pending.value = target
+  if (target && !target.updateRuntime) {
+    deadline = setTimeout(() => {
+      pending.value = null
+      notice.value = 'Could not confirm the stop. Check the run and try again.'
+    }, 60_000)
+  }
+}
+onBeforeUnmount(() => clearTimeout(deadline))
+
+// A sleeping tab can miss the end of one routine run and wake up in the next.
+watch(() => props.session, async session => {
+  const prior = pending.value
+  if (!prior) return
+  try {
+    const current = await api.checkRunStop(session.id)
+    if (pending.value === prior && (current.launch !== prior.launch || current.pod !== prior.pod)) follow(null)
+  } catch { /* The pod can disappear before the session list shows its end. */ }
+})
 const explain = error => error.status === 409
   ? 'This run has changed or ended. Check the conversation before trying again.'
   : 'Could not confirm the stop. Check the run and try again.'
@@ -22,7 +43,7 @@ async function confirmStop() {
   try {
     const target = await api.checkRunStop(id)
     if (!dialog.value) return
-    if (target.updateRuntime) { old.value = true; return }
+    if (target.updateRuntime) { follow(target); return }
     await dialog.value.open({
       title: 'Stop ' + (title || 'this run') + '?',
       message: 'You cannot continue from this point. Files and the conversation so far are kept, but the last output may be missing.' +
@@ -31,8 +52,7 @@ async function confirmStop() {
       run: async () => {
         try {
           const result = await api.stopRun(id, target)
-          if (result?.updateRuntime) old.value = true
-          else stopping.value = true
+          if (dialog.value) follow(result?.updateRuntime ? result : target)
           emit('refresh')
         } catch (error) { throw new Error(explain(error)) }
       }
@@ -43,8 +63,8 @@ async function confirmStop() {
 </script>
 
 <template>
-  <span v-if="old" role="status">Update the session runtime to stop a run here. You can still use Ctrl+C in Terminal.</span>
-  <span v-else-if="stopping" role="status">Stopping and saving…</span>
+  <span v-if="pending?.updateRuntime" role="status">Update the session runtime to stop a run here. You can still use Ctrl+C in Terminal.</span>
+  <span v-else-if="pending" role="status">Stopping and saving…</span>
   <template v-else>
     <span v-if="notice" role="alert">{{ notice }}</span>
     <button type="button" class="danger stop" :aria-disabled="busy" @click="confirmStop">Stop run</button>

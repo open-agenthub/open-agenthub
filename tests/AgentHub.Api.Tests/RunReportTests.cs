@@ -54,6 +54,7 @@ public class RunReportTests
         var done = (await db.Sessions.GetByIdAsync("s1"))!;
         Assert.Equal("Succeeded", done.Status);
         Assert.Equal("bob", done.RunStop?.StoppedBy);
+        Assert.Equal(["Stopped by bob"], other.Webhook.Messages);
         await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
         var notices = new ChatCompletions(db.Configuration);
         Assert.Contains("Stopped by bob", (await notices.ClaimAsync(default))?.Text);
@@ -780,7 +781,13 @@ public class RunReportTests
     private sealed class Plain : AgentHub.Api.Notifications.INotifier
     {
         public readonly List<string> Events = [];
-        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default) { Events.Add(eventType); return Task.CompletedTask; }
+        public readonly List<string> Messages = [];
+        public Task NotifyAsync(SessionRecord s, string eventType, string message, CancellationToken ct = default)
+        {
+            Events.Add(eventType);
+            Messages.Add(message);
+            return Task.CompletedTask;
+        }
     }
 
     private sealed class Chat : ICompletionObserver
