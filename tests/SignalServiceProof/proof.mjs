@@ -8,9 +8,9 @@ import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
-const [dll, service] = process.argv.slice(2)
+const [dll, service, licenceKey] = process.argv.slice(2)
 const { PROOF_DB, PSQL } = process.env
-if (!service || !PROOF_DB || !PSQL) { console.error('usage: PROOF_DB=… PSQL="psql …" node proof.mjs <hub dll> <signal-cli-rest-api>'); process.exit(2) }
+if (!service || !PROOF_DB || !PSQL) { console.error('usage: PROOF_DB=… PSQL="psql …" node proof.mjs <hub dll> <signal-cli-rest-api> [<licence-key.pem>]'); process.exit(2) }
 const BOT = '+15550000000', ALICE = '+15550000001'
 const wait = ms => new Promise(ok => setTimeout(ok, ms))
 const listen = (server, port) => new Promise(ok => server.listen(port, '127.0.0.1', ok))
@@ -33,8 +33,8 @@ await listen(net.createServer(s => {
     }
   })
 }), 9601)
-const receive = dataMessage => { const timestamp = ++clock; socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'receive', params: { account: BOT,
-  envelope: { source: ALICE, sourceNumber: ALICE, sourceUuid: crypto.randomUUID(), sourceName: 'Alice', sourceDevice: 1, timestamp, dataMessage: { timestamp, message: null, ...dataMessage } } } }) + '\n') }
+const receive = (dataMessage, from = ALICE) => { const timestamp = ++clock; socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'receive', params: { account: BOT,
+  envelope: { source: from, sourceNumber: from, sourceUuid: crypto.randomUUID(), sourceName: 'Alice', sourceDevice: 1, timestamp, dataMessage: { timestamp, message: null, ...dataMessage } } } }) + '\n') }
 const sent = from => requests.slice(from).map(r => r.params.message)
 
 // ------------------------------------------------------------------ the real service and a cluster with nothing in it
@@ -66,8 +66,8 @@ current-context: none
 
 // ------------------------------------------------------------------ the hub
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=proof', '-keyout', file('key.pem'), '-out', file('cert.pem')], { stdio: 'ignore' })
-const api = 'http://127.0.0.1:9604', callback = 'callback-token-of-the-session'
-const hub = run('hub', 'dotnet', [dll], { ASPNETCORE_ENVIRONMENT: 'Production', ASPNETCORE_URLS: api, KUBECONFIG: file('.kube/config'), Auth__ApiKey: 'made-up-key-of-this-proof-0123456789', Auth__ApiKeyOwner: 'alice',
+const api = 'http://127.0.0.1:9604', callback = 'callback-token-of-the-session', key = 'made-up-key-of-this-proof-0123456789'
+const hub = run('hub', 'dotnet', [dll], { ASPNETCORE_ENVIRONMENT: 'Production', ASPNETCORE_URLS: api, KUBECONFIG: file('.kube/config'), Auth__ApiKey: key, Auth__ApiKeyOwner: 'alice', Ee__Admins: 'alice',
   ConnectionStrings__Postgres: PROOF_DB, AgentHub__CallbackBaseUrl: api, Browser__Enabled: 'false', FrontendOrigin: 'https://hub.example.com', AgentHub__ClaudeAgentImage: 'registry.example.com/a:proof', AgentHub__AgentImage: 'registry.example.com/a:proof',
   DataProtection__CertificatePem: fs.readFileSync(file('cert.pem'), 'utf8'), DataProtection__PrivateKeyPem: fs.readFileSync(file('key.pem'), 'utf8'),
   Chat__Signal__Enabled: 'true', Chat__Signal__ApiUrl: 'http://127.0.0.1:9602', Chat__Signal__Number: BOT, HTTPS_PROXY: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9', NO_PROXY: '127.0.0.1,localhost' })
@@ -104,6 +104,53 @@ await agent('POST', 'notify', { event: 'question', message: 'Anything else?' });
 same('no message without text', requests.slice(mark).map(r => [r.method, Boolean(r.params.message)]).filter(([m, text]) => m === 'send' && !text), [])
 // 0.94 answers 404 here. From 0.95 signal-cli is asked to delete.
 same('the service was asked to delete it', fs.readFileSync(file('service.log'), 'utf8').split('\n').filter(l => l.includes('DELETE') && l.includes(`/v1/remote-delete/${BOT}`)).length, 1)
+
+// ------------------------------------------------------------------ copies for Collaborators (Enterprise)
+const BOB = '+15550000002', CAROL = '+15550000003', VERA = '+15550000004'
+if (licenceKey) {
+  const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
+  const text = `${encode({ alg: 'ES256', typ: 'JWT' })}.${encode({ lid: crypto.randomUUID(), org: 'Example', email: 'billing@example.com', seats: 50, plan: 'subscription', validUntil: new Date(Date.now() + 864e5).toISOString() })}`
+  const token = `${text}.${crypto.sign('SHA256', Buffer.from(text), { key: fs.readFileSync(licenceKey, 'utf8'), dsaEncoding: 'ieee-p1363' }).toString('base64url')}`
+  const call = (method, route, body) => fetch(api + route, { method, headers: { 'x-api-key': key, 'content-type': 'application/json' }, body: body && JSON.stringify(body) }).then(r => r.status)
+  same('licence', await call('POST', '/api/admin/license', { token }), 200)
+  sql([['bob', BOB, 'Collaborator'], ['carol', CAROL, 'Collaborator'], ['vera', VERA, 'Viewer']].map(([name, number, role]) =>
+    `INSERT INTO app_users (owner, signal_number, signal_verified) VALUES ('${name}','${number}',true); INSERT INTO session_shares (session_id, recipient_owner, role) VALUES ('aaaa1111','${name}','${role}');`).join('\n'))
+  const to = (from, number) => requests.slice(from).filter(r => JSON.stringify(r.params).includes(number)).map(r => ({ text: r.params.message, id: r.timestamp }))
+  const quote = (number, message, id) => receive({ message, quote: { id, author: BOT, authorNumber: BOT, text: '' } }, number)
+  const decide = async (question, more) => { mark = requests.length; const { id } = await agent('POST', 'decisions', { question, options: ['Red', 'Blue'], allowText: true, ...more }); await quiet(); return id }
+  const state = id => sql(`SELECT status || ' ' || COALESCE(answer, '') || ' ' || COALESCE(answered_by, '') || ' ' || COALESCE(answered_via, '') FROM decision_requests WHERE id='${id}'`).trim()
+
+  let asked = await decide(`Paint with ${callback}?`)
+  same('who gets a copy', [BOB, CAROL, VERA].map(n => to(mark, n).length), [1, 1, 0])
+  const [bob] = to(mark, BOB), [carol] = to(mark, CAROL)
+  same('the copy explains itself and hides the secret', [bob.text.includes('alice shared this session with you. Quote a message with !off'), bob.text.includes('1. Red\n2. Blue'), bob.text.includes(callback)], [true, true, false])
+  mark = requests.length
+  receive({ reaction: { emoji: '👍', targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: bob.id, isRemove: false } }, BOB); await quiet()
+  quote(VERA, '1', bob.id); await quiet()
+  same('a reaction and somebody else decide nothing', [state(asked), to(mark, BOB).length], ['pending', 0])
+  quote(CAROL, 'Green', carol.id); quote(BOB, '2', bob.id); await quiet()
+  const winner = state(asked).includes(' carol ') ? CAROL : BOB, other = winner === BOB ? CAROL : BOB
+  same('the first answer counts', ['answered Green carol signal', 'answered Blue bob signal'].includes(state(asked)), true)
+  same('the winner hears it once', to(mark, winner).map(m => m.text), ['Answer accepted.'])
+  same('the other hears who answered', to(mark, other).every(m => /(answered by|by) (bob|carol)/.test(m.text)) && to(mark, other).length, 2)
+
+  mark = requests.length
+  const waiting = await agent('POST', 'permission', { tool: 'Bash', input: 'rm -r build' }); await quiet()
+  const notice = to(mark, BOB)[0]
+  same('a command: the notice for a Collaborator', notice.text.endsWith('An approval is waiting for alice.'), true)
+  for (const id of [notice.id, to(mark, ALICE)[0].id]) for (const emoji of ['👍', '👎']) receive({ reaction: { emoji, targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: id, isRemove: false } }, BOB)
+  quote(BOB, 'always', notice.id); await quiet()
+  same('a Collaborator cannot decide it', (await agent('GET', `permission/${waiting.id}`)).decision, 'pending')
+  receive({ reaction: { emoji: '👍', targetAuthor: BOT, targetAuthorNumber: BOT, targetSentTimestamp: to(mark, ALICE)[0].id, isRemove: false } }); await quiet()
+  same('the owner can', (await agent('GET', `permission/${waiting.id}`)).decision, 'allow')
+
+  asked = await decide('On or off?'); const last = to(mark, BOB)[0]
+  quote(BOB, 'off', last.id); await quiet(); same('"off" is an answer', state(asked), 'answered off bob signal')
+  mark = requests.length; quote(BOB, '!off', last.id); await quiet(); same('"!off" is the switch', to(mark, BOB).map(m => m.text), ['Messages turned off.'])
+  asked = await decide('And now?'); same('quiet for one, not for the other', [to(mark, BOB).length, to(mark, CAROL).length], [0, 1])
+  const open = to(mark, CAROL)[0]; same('share removed', await call('DELETE', '/api/ee/sessions/aaaa1111/shares/users/carol'), 204)
+  mark = requests.length; quote(CAROL, '1', open.id); await quiet(); same('her copy is closed', [state(asked), to(mark, CAROL).map(m => m.text)], ['pending', ['This message is no longer valid.']])
+}
 const hubLog = fs.readFileSync(file('hub.log'), 'utf8')
-same('no phone number in the log of the hub', [BOT, ALICE].filter(n => hubLog.includes(n.slice(1))), [])
+same('no phone number in the log of the hub', [BOT, ALICE, BOB, CAROL, VERA].filter(n => hubLog.includes(n.slice(1))), [])
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)

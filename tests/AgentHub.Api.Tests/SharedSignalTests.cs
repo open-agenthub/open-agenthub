@@ -178,6 +178,62 @@ public partial class SharedTelegramTests
         Assert.Equal(sent, signal.Sent.Count);
     }
 
+    // A command may be allowed by the owner alone. A Collaborator sees that one waits, and can do nothing about it.
+    [PostgreSqlFact]
+    public async Task OnlyTheOwnerDecidesAboutACommand()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        await db.Shares.DeleteDirectAsync("owner", "s", "two");
+        const string numberOwner = "+15550000008";
+        var users = new UserDirectory(db.Configuration);
+        await users.RecordLoginAsync("owner", null, null);
+        await users.SetSignalNumberAsync("owner", numberOwner);
+        await users.SetSignalVerifiedAsync("owner", true);
+        var a = With(db, signal);
+        var permissions = new PermissionStore(db.Configuration);
+        Assert.True(await permissions.CreateAsync(new() { Id = "p1", SessionId = "s", Owner = "owner", Tool = "Bash" }));
+        await permissions.SetPromptMessageAsync("p1", "signal", numberOwner, "1752900000777");
+        await a.Relay.ApprovalAsync((await db.Sessions.GetByIdAsync("s"))!, Ct);
+        await a.Drain();
+
+        var copy = Assert.Single(signal.Sent);
+        Assert.Equal(NumberOne, copy.To);
+        Assert.EndsWith("An approval is waiting for owner.", copy.Text);
+        foreach (var message in new[] { copy.Id, "1752900000777" }) // the copy, and the owner's own prompt
+        foreach (var emoji in new[] { "👍", "👎" })
+            await a.ReactInSignal(NumberOne, emoji, message);
+        Assert.Single(signal.Sent);
+        foreach (var text in new[] { "always", "1", "yes" })
+        {
+            await a.HandleSignal(NumberOne, text, copy.Id);
+            Assert.Equal("This message does not accept replies.", signal.Sent.Last().Text);
+        }
+        await a.HandleSignal(NumberOne, "always", "1752900000777");
+        Assert.Equal(Invalid, signal.Sent.Last().Text);
+        Assert.Null(await permissions.GetDecisionAsync("p1"));
+
+        await a.ReactInSignal(numberOwner, "👍", "1752900000777");
+        Assert.Equal("allow", await permissions.GetDecisionAsync("p1"));
+    }
+
+    // 👍 is an answer to a command only. On a copy of a decision it must not choose the first option.
+    [PostgreSqlFact]
+    public async Task AReactionNeverAnswersADecision()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        var a = With(db, signal);
+        var request = await a.Ask();
+        var count = signal.Sent.Count;
+        foreach (var emoji in new[] { "👍", "👎" }) await a.ReactInSignal(NumberOne, emoji, signal.To(NumberOne).Single().Id);
+        // And nobody answers with a copy that was sent to somebody else.
+        await a.HandleSignal(NumberReader, "1", signal.To(NumberOne).Single().Id);
+        await a.HandleSignal(NumberTwo, "1", signal.To(NumberOne).Single().Id);
+        Assert.Equal("pending", (await a.Requests.GetAsync(request.Id))!.Status);
+        Assert.Equal([Invalid, Invalid], signal.Sent.Skip(count).Select(m => m.Text));
+    }
+
     [PostgreSqlFact]
     public async Task ALongQuestionIsClosedWithOneShortLine()
     {

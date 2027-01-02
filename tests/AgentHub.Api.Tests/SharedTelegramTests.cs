@@ -437,6 +437,11 @@ public partial class SharedTelegramTests
                 .Invoke(_signal, [SignalEnvelope.Parse(json)!, Ct])!;
         }
 
+        public Task ReactInSignal(string number, string emoji, string message) =>
+            (Task)typeof(SignalReceiveService).GetMethod("DispatchAsync", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_signal, [SignalEnvelope.Parse(JsonSerializer.Serialize(new { envelope = new { sourceNumber = number, timestamp = 1,
+                    dataMessage = new { reaction = new { emoji, targetSentTimestamp = long.Parse(message) } } } }))!, Ct])!;
+
         /// <summary>A press in Slack, or with text a reply in the thread of the copy.</summary>
         public Task HandleSlack(SharedReceipt receipt, string sender, string? text = null, string button = "0", string? thread = null)
         {
