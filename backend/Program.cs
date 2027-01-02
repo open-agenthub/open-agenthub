@@ -290,6 +290,7 @@ builder.Services.AddSingleton<AgentHub.Api.Services.IScheduledRuns>(_ => new Age
     new k8s.Kubernetes(k8s.KubernetesClientConfiguration.IsInCluster() ? k8s.KubernetesClientConfiguration.InClusterConfig() : k8s.KubernetesClientConfiguration.BuildConfigFromConfigFile()),
     builder.Configuration["AgentHub:Namespace"] ?? "agenthub-sessions"));
 builder.Services.AddSingleton<AgentHub.Api.Persistence.RunReports>();
+builder.Services.AddSingleton<AgentHub.Api.Persistence.RunStops>();
 // Both the request path and redirect targets can contain bot credentials.
 builder.Services.AddHttpClient(AgentHub.Api.Chat.ChatFiles.ClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
@@ -312,6 +313,7 @@ builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramClient>();
 builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpClientName);
 var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Api.Chat.Signal.SignalOptions>() ?? new();
 builder.Services.AddSingleton(signalOpts);
+builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalNotices>();
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
 AgentHub.Api.Chat.Signal.SignalClient.AddHttpClient(builder.Services);
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatLinkCodeStore>();
@@ -683,6 +685,7 @@ await AgentHub.Api.Persistence.SchemaMigrationLock.RunAsync(app.Configuration, a
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Ee.Slack.SlackThreadStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Chat.ChatLinkCodeStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Persistence.UserDirectory>().InitializeAsync();
+        await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Chat.Signal.SignalNotices>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Permissions.PermissionStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Persistence.ISecretRequestStore>().InitializeAsync();
         await scope.ServiceProvider.GetRequiredService<AgentHub.Api.Persistence.IDecisionRequestStore>().InitializeAsync();

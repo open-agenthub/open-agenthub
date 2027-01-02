@@ -860,6 +860,9 @@ public sealed record SpawnedSessionInfo : SessionInfo
 public record SessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignalNotice { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public StartProblem? StartProblem
     {
         get => Interruption is { State: "gaveUp" } stopped && Phase == Services.SessionStatus.Paused
@@ -906,6 +909,7 @@ public record SessionInfo
     public string? SaveWarning { get; init; }
     public DateTime? WarningSaveTime { get; init; }
     public bool MaintenanceInProgress { get; init; }
+    public string? StoppedBy { get; init; }
     public required string Phase { get; init; }       // Pending | Running | Paused | Succeeded | Failed | Scheduled
     public string? PodIp { get; init; }
     public DateTime CreatedAt { get; init; }

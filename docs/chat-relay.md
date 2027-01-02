@@ -253,8 +253,8 @@ The way back:
 2. On the volume, first check that `data-before-0.14.8` holds `accounts.json` and an account file. Then rename `data` to a
    name that is still free, such as `data-after-1`, and `data-before-0.14.8` to `data`. With a name that exists, `mv`
    would put the folder inside it.
-3. Roll back the chart, or set `chat.signal.image` to the image before. The second only works until the release after this
-   one.
+3. Roll back the chart to the release that had the image before. Setting only `chat.signal.image` to an image up to 0.100
+   does not work any more, see [below](#the-rights-of-the-signal-service-1201).
 
 The copy is a way back only for accounts that were in the older format when it was made. An account that an image of one's
 own had raised before is in it as it was, raised.
@@ -268,6 +268,25 @@ over itself, but the chart does not let it gain rights. `keep-account` therefore
 It also removes `jsonrpc2.yml` if an image up to 0.100 left it behind: that image wrote it as root, and the newer one
 could not replace it and never got ready. Found only with a volume that the old image had used
 (`tests/SignalImageProof`); a new installation starts without it.
+
+### The rights of the Signal service (#1201)
+
+The service runs as user 1000, without capabilities, with a read-only root filesystem and without a service account
+token, which it does not use. It writes only to its volume, `/run` and `/tmp`. signal-cli unpacks a library into `/tmp`
+and loads it from there, so both folders are in an `emptyDir` that `keep-account` prepares.
+
+An image up to 0.100 starts as root and needs eight capabilities for that. The chart gave them until the release that
+brought image 0.102, for installations with an image of their own. Such an image no longer starts: `keep-account` sees its
+start program (`/entrypoint.sh`), stops before it changes anything and says what to set. The file is only a sign: an image
+of one's own that runs without root but has a file at that path is stopped as well. It starts once the file has another
+path.
+
+- *Rejected: a setting that gives the rights back.* It would keep images with an old Java in use.
+- *Rejected: refusing by the version in `helm`.* In a mirror the tag can have another name or be missing.
+- *Rejected: only the release note.* Most people would read it after Signal is silent.
+
+`JAVA_OPTS` stays. Image 0.101 starts without root and so still works, but its Java is from before the fix for
+CVE-2026-114938.
 
 ### Messages while no backend listens
 
@@ -623,3 +642,29 @@ We rejected a single check in the hub because another dialog can appear during
 delivery. Matching labels by substring or picking the first match also fails for
 overlapping or repeated labels. The raw terminal remains available to the person
 operating the session.
+
+## Signal delivery notices (#1193)
+
+A timestamp identifies a send. From 0.101 the service can also report recipient errors alongside it.
+With the chart’s 0.102 service all five failure kinds supplied by the local proof returned HTTP 201
+and a timestamp. Check errors first. Older timestamp-only replies stay usable, with no way to detect
+an unreported failure. Follow a question for plain replies only after its first part has a receipt.
+
+Each notification goes to one person. Retry once only for an explicit network failure naming that
+private number, after checking the target again. A timeout may follow acceptance, so repeating it
+could deliver twice. Rate limits need time, and an identity or registration problem may need a person.
+A failed message does not disable a connection. Sending the warning through the same chat could loop.
+
+The session shows the latest Signal outcome to its recipient only, including a Collaborator receiving
+copies. A question warning belongs to the exact pending question. Remember its ID when clearing the
+pending flag so another request cannot bring back the warning. Clearing the chat question itself
+would take away the ability to answer it from chat when someone opens the session. A fallback after a missing part is
+not another delivery. Use the send start time to order outcomes, assuming clocks on the hub replicas
+are in sync. Reading the database clock before each send would add a round trip to every part.
+
+A later successful notification replaces
+the warning and the page stops showing it after one hour in any case. A decision warning ends with
+that decision. If the optional lookup takes over 400 ms, return the session list without hints.
+Keep one row per recipient and
+session so that a different hub can serve the page. Store neither the address nor message content.
+Deleting the account or session removes the row. Other channels and other recipients keep their receipts.

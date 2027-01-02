@@ -168,10 +168,11 @@ public sealed partial class SharedChatRelay(SharedChatStore store, IEnumerable<I
         async Task<bool> AllowedAsync(CancellationToken token) => !closed && await CurrentAsync(target, token) &&
             (ordinary is null || await store.OpenAsync(ordinary.Value, token, includeNotice: true));
         var room = chat.MaxLength - chat.Encode(header + intro).Length;
-        await ChatFormatting.SendPartsAsync(Encoded(chat, body, room), AllowedAsync, async (i, part, token) =>
+        await ChatFormatting.SendPartsAsync(Encoded(chat, body, room), AllowedAsync, async (i, part, fallback, token) =>
         {
             var copy = i == 0 || !chat.OneThread;
-            var mid = await chat.SendAsync(target, chat.Encode(header + (i == 0 ? intro : "")) + part,
+            var mid = await chat.SendAsync(target with { QuestionId = ordinary, DecisionId = question?.Id, Fallback = fallback },
+                chat.Encode(header + (i == 0 ? intro : "")) + part,
                 copy ? question?.Options.Count ?? 0 : null, first, () => AllowedAsync(token), token);
             if (mid is null) return false;
             first ??= mid;

@@ -90,18 +90,5 @@
     ],
     "review": "2027-03-30",
     "reason": "Concerns the Gmail setup with gcloud, which the image does not contain. Closes with the next verified OpenClaw version."
-  },
-  {
-    "package": "domutils",
-    "path": "usr/local/lib/node_modules/openclaw/node_modules/domutils/package.json",
-    "images": [
-      "agent-runtime-openclaw"
-    ],
-    "advisories": [
-      "CVE-2026-145164",
-      "CVE-2026-145165"
-    ],
-    "review": "2027-03-30",
-    "reason": "Fixed only in a major version that css-select 5 excludes. Used only to make a fetched web page readable, inside the session that fetched it."
   }
 ]

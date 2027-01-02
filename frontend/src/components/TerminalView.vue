@@ -16,6 +16,7 @@ import ApprovalDetails from './workspace/ApprovalDetails.vue'
 import CliMenuNotice from './workspace/CliMenuNotice.vue'
 import CliSignInNotice from './workspace/CliSignInNotice.vue'
 import SessionStoppedNotice from './workspace/SessionStoppedNotice.vue'
+import StopRun from './workspace/StopRun.vue'
 import WorkspaceActivity from './workspace/WorkspaceActivity.vue'
 import { END_KEYS, PAGE_KEYS, withApproval } from '../lib/cli-approval.js'
 import { visibleText } from '../lib/visible-text.js'
@@ -210,6 +211,16 @@ const activityRepeated = computed(() => waitsForOthers.value || pendingPermissio
 // Only the hub can distinguish an owner approval from other waits without exposing the tool.
 // A finished turn also sets questionPending, so that flag alone cannot tell a Viewer to wait.
 const watching = computed(() => !capabilities.value.canWrite)
+const signalNotice = computed(() => {
+  if (props.sharedToken || watching.value) return ''
+  switch (props.session.signalNotice) {
+    case 'failed-question': return 'Signal couldn’t deliver this question to you. Answer here.'
+    case 'unknown-question': return 'Signal delivery of this question is unconfirmed. You can answer here.'
+    case 'failed': return 'Signal couldn’t deliver a message to you. Check the conversation here.'
+    case 'unknown': return 'Signal delivery is unconfirmed. Check the conversation here.'
+    default: return ''
+  }
+})
 const viewerApproval = computed(() => watching.value && props.session.phase === 'Running' && props.session.approvalPending === true)
 const waitsForOthers = computed(() => watching.value && isLive.value
   && (workspaceActivity.value.state === 'waiting' || (workspaceActivity.value.state === 'working' && Boolean(props.session.questionPending || props.session.questionOpen))))
@@ -456,6 +467,8 @@ const sendBusy = ref(false)
 const sendNote = ref('')
 const showSendMessage = computed(() => showMessages.value && isLive.value)
 const unattended = computed(() => isUnattended(props.session))
+const canStopRun = computed(() => unattended.value && props.session.phase === 'Running' && !props.session.stoppedBy &&
+  !props.session.waitingForFiles && !props.sharedToken && capabilities.value.canWrite)
 const canPush = computed(() => canPushMessage(props.session))
 watch(sendInterrupt, stop => { if (stop) sendPriority.value = true })
 watch(sendPriority, urgent => { if (!urgent) sendInterrupt.value = false })
@@ -464,17 +477,27 @@ async function sendMessage() {
   const body = sendText.value.trim()
   if (!body || sendBusy.value) return
   sendBusy.value = true
+  sendNote.value = ''
   try {
-    const result = await api.sendSessionMessage(props.session.id, {
-      body, priority: canPush.value && sendPriority.value, interrupt: canPush.value && sendInterrupt.value
-    })
+    const priority = canPush.value && sendPriority.value
+    const interrupt = canPush.value && sendInterrupt.value
+    const result = await api.sendSessionMessage(props.session.id, { body, priority, interrupt })
     sendText.value = ''
-    sendNote.value = result?.deliveredVia === 'injected' || result?.deliveredVia === 'mod'
-      ? 'Delivered to the agent.'
-      : result?.deliveredVia === 'next_turn'
-        ? 'The agent gets it as soon as its current turn ends.'
-        // The sentence above the button says already who sees it.
-        : result?.note || (canPush.value ? 'Waiting. The agent reads it when it next checks its messages.' : 'Sent.')
+    switch (result?.deliveredVia) {
+      case 'mod':
+        if (interrupt) sendNote.value = 'Interruption requested. The session has the message.'
+        else if (priority) sendNote.value = 'Sent to the session. The agent may finish a running tool first.'
+        else sendNote.value = 'Queued. The message can wait until the current turn ends. For urgent messages, choose priority.'
+        break
+      case 'injected':
+        sendNote.value = 'Sent to the running session.'
+        break
+      case 'next_turn':
+        sendNote.value = 'Waiting for the next turn or an inbox check.'
+        break
+      default:
+        sendNote.value = result?.note || (canPush.value ? 'Waiting. The agent reads it when it next checks its messages.' : 'Sent.')
+    }
     await refreshMessages()
   } catch (e) {
     sendNote.value = e?.message || 'The message could not be sent.'
@@ -1047,6 +1070,7 @@ function interruptWorkspaceAgent() {
       <template v-else><SessionMark :session="session" /><span class="title">{{ session.title }}</span></template>
       <span v-if="!capabilities.canWrite" class="head-role" data-head-role>{{ session.accessRole || 'Read-only' }}</span>
     </header>
+    <div role="status" data-signal-notice :class="{ perm: signalNotice }">{{ signalNotice }}</div>
     <div v-if="runtimeUpdating || session.maintenanceInProgress" class="perm" role="status">Updating…</div>
     <p v-if="runtimeUpdateError && !runtimeUpdateConfirmation" role="alert">{{ runtimeUpdateError }}</p>
     <div v-if="runtimeUpdateConfirmation && capabilities.canManage && !sharedToken" role="alertdialog" aria-label="Confirm runtime update" class="perm">
@@ -1133,10 +1157,10 @@ function interruptWorkspaceAgent() {
             <template v-if="canPause(session)">To stop it, pause or delete the session.</template>
           </p>
           <div v-if="canPush" class="send-flags">
-            <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — deliver into the running prompt now</label>
-            <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — stop the current work first</label>
+            <label><input type="checkbox" v-model="sendPriority" data-send-message-priority :disabled="sendBusy" /> priority — request delivery during the current turn</label>
+            <label><input type="checkbox" v-model="sendInterrupt" data-send-message-interrupt :disabled="sendBusy" /> interrupt — ask to stop the current work first</label>
           </div>
-          <span v-if="sendNote" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
+          <span role="status" class="perm-summary send-note" data-send-message-note>{{ sendNote }}</span>
         </div>
         <div class="perm-actions">
           <button class="bar-btn primary" data-send-message-submit :disabled="sendBusy || !sendText.trim()" @click="sendMessage">{{ sendBusy ? 'Sending…' : 'Send' }}</button>
@@ -1215,7 +1239,11 @@ function interruptWorkspaceAgent() {
             <SessionAccount v-if="showModelSwitch" v-bind="accountProps" @choose="chooseAccount" />
           </template>
         </WorkspaceStream>
-        <WorkspaceActivity v-if="!isChat && !viewerApproval" :class="{ 'said-below': activityRepeated }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn" />
+        <WorkspaceActivity v-if="!isChat && !viewerApproval" :class="{ 'said-below': activityRepeated && !canStopRun }" v-bind="workspaceActivity" :can-respond="capabilities.canWrite" :can-interrupt="canCompose" @interrupt="interruptStalledTurn">
+          <template v-if="canStopRun" #stop>
+            <StopRun :key="session.id" :session="session" @refresh="emit('runtime-updated')" />
+          </template>
+        </WorkspaceActivity>
         <CliSignInNotice v-if="!isChat && cliMenu?.kind === 'signin'" :menu="cliMenu" :agent="session.agent" :can-answer="capabilities.canWrite && isLive" :send="sendSignInCode"
           @retry="retrySignIn" @continue="retrySignIn" @cancel="cancelCliMenu" @open-terminal="show('agent')" />
         <CliMenuNotice v-else-if="!isChat && questionMenu" :menu="questionMenu" :auto-approve="autoApprove" :can-answer="capabilities.canWrite && isLive" :readonly="!capabilities.canWrite"
@@ -1648,6 +1676,7 @@ function interruptWorkspaceAgent() {
 .send-form { gap: 8px; }
 .send-form textarea { width: 100%; resize: vertical; font: 13px/1.5 var(--mono); }
 .send-flags { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; color: var(--muted); }
+.send-flags label, [data-send-message-close], [data-send-message-submit] { min-height: var(--composer-hit); min-width: var(--composer-hit); }
 .send-flags label { display: flex; align-items: center; gap: 6px; margin: 0; }
 .send-flags input { width: auto; margin: 0; }
 .send-note { margin: 0; white-space: normal; color: var(--muted); }
@@ -1707,6 +1736,7 @@ function interruptWorkspaceAgent() {
   .phone-head > .title { flex: 1; }
   .bars-hidden .show-bars { position: absolute; z-index: 3; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; place-items: center; width: 52px; height: 52px; padding: 0;
     border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); box-shadow: 0 4px 16px var(--shadow-md); }
+  .bars-hidden .terminal-stack:has(.stop) .show-bars { bottom: calc(72px + env(safe-area-inset-bottom, 0px)); }
   .bars-hidden .show-bars.worded { grid-auto-flow: column; gap: 6px; width: auto; height: 44px; padding: 0 16px; border-radius: 22px; font-size: 14px; }
   /* A question's sheet has its own field and stands where the composer was; "Later" brings that back. */
   .sheet-open .terminal-stack :deep(.message-composer) { display: none; }

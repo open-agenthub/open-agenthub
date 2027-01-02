@@ -20,6 +20,14 @@ if ([regex]::Matches($signal, 'name: JAVA_OPTS,').Count -ne 1 -or $signal -notma
 }
 # The start program of the image ends at once if /run belongs to somebody else and it may not gain rights.
 if ($signal -notmatch 'mkdir -p -m 0755 /scratch/run' -or $signal -notmatch '\{ name: scratch, mountPath: /run, subPath: run \}') { throw '/run must be prepared for the user of the Signal service' }
+# What is left of the rights an image up to 0.100 needed would be easy to bring back with a copied line.
+if ($signal -match 'add: ?\[' -or [regex]::Matches($signal, 'capabilities: \{ drop: \["ALL"\] \}').Count -ne 2) { throw 'no container of the Signal service may have capabilities' }
+foreach ($setting in 'runAsNonRoot: true', 'runAsUser: 1000', 'runAsGroup: 1000', 'allowPrivilegeEscalation: false', 'readOnlyRootFilesystem: true') {
+    if ([regex]::Matches($signal, $setting).Count -ne 2) { throw "both containers of the Signal service need $setting" }
+}
+if ($signal -notmatch 'automountServiceAccountToken: false') { throw 'the Signal service must not get a service account token' }
+if ($signal -notmatch 'mkdir -p -m 0700 /scratch/tmp' -or $signal -notmatch '\{ name: scratch, mountPath: /tmp, subPath: tmp \}') { throw 'signal-cli must be able to write to /tmp' }
+if ($signal -notmatch 'This Signal image starts as root') { throw 'an image that starts as root must be stopped with a message' }
 if ($signal -notmatch 'rm -f \\"\$config\\"') { throw 'the file that an older image wrote as root must be removed' }
 if ($signal -notmatch 'name: keep-account' -or $signal -notmatch 'data-before-0\.14\.8') { throw 'the account must be copied before a newer signal-cli raises it' }
 if ($signal -notmatch '\{ name: JSON_RPC_RECEIVE_MODE, value: manual \}') { throw 'messages must wait at Signal while no backend listens' }

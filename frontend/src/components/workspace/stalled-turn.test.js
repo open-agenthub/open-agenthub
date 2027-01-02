@@ -9,7 +9,7 @@ import { parseActivityFrame } from '../../lib/agent-activity.js'
 // #562: a turn without progress says so, and offers the CLI's own interruption.
 const mocks = vi.hoisted(() => ({
   api: {
-    getConversation: vi.fn(), listPermissions: vi.fn().mockResolvedValue([]),
+    checkRunStop: vi.fn(), stopRun: vi.fn(), getConversation: vi.fn(), listPermissions: vi.fn().mockResolvedValue([]),
     listSessionMessages: vi.fn().mockResolvedValue([])
   },
   interruptQueue: vi.fn(), activity: null
@@ -18,9 +18,9 @@ vi.mock('../../api.js', () => ({ api: mocks.api, getSharedConversation: vi.fn() 
 vi.mock('../../lib/mermaid.js', () => ({ renderMermaidBlocks: vi.fn() }))
 
 const wrappers = []
-function view(session) {
+function view(session, sharedToken = null) {
   const wrapper = mount(TerminalView, {
-    props: { session, initialUi: 'workspace' },
+    props: { session, sharedToken, initialUi: 'workspace' },
     global: { stubs: {
       SessionWorkspace: SessionWorkspaceStub, ShareSessionDialog: true,
       TerminalPane: defineComponent({
@@ -87,5 +87,31 @@ describe('stalled turns in the Workspace', () => {
     await flushPromises()
     expect(wrapper.get('[data-stalled]').text()).toBe('No progress for 25 min: the turn may be stuck.')
     expect(wrapper.find('[data-stalled-interrupt]').exists()).toBe(false)
+  })
+})
+
+describe('stopping an unattended run', () => {
+  const running = { ...interactive, mode: 'Autonomous' }
+
+  it('only offers the action for named writers on a live run', async () => {
+    for (const [session, token] of [
+      [interactive], [{ ...running, accessRole: 'Viewer' }], [running, 'link'], [{ ...running, phase: 'Succeeded' }]
+    ]) {
+      const wrapper = view(session, token)
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('Stop run')
+    }
+    expect(view(running).text()).toContain('Stop run')
+    expect(view({ ...running, mode: 'Scheduled', accessRole: 'Collaborator' }).text()).toContain('Stop run')
+  })
+
+  it('explains an older image without sending keystrokes or a stop', async () => {
+    mocks.api.checkRunStop.mockResolvedValue({ updateRuntime: true })
+    const wrapper = view(running)
+    await wrapper.get('.stop').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Update the session runtime')
+    expect(mocks.api.stopRun).not.toHaveBeenCalled()
+    expect(mocks.interruptQueue).not.toHaveBeenCalled()
   })
 })

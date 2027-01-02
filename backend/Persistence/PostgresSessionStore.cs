@@ -159,6 +159,7 @@ public sealed class SessionRecord
     public DateTime? MemorySampleAt { get; set; }
     public string? ReportedModel { get; set; }
     public RuntimeMcpProblem[] RuntimeMcpProblems { get; set; } = [];
+    public RunStop? RunStop { get; set; }
     public string[] RuntimeNotices { get; set; } = [];
     public RepositorySettingsReport? RepositorySettingsReport { get; set; }
 }
@@ -508,6 +509,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reported_model TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_launch TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS chat_question uuid;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cleared_chat_question uuid;
 
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_mcp_problems TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_notices TEXT;
@@ -527,6 +529,20 @@ public sealed class PostgresSessionStore : ISessionStore
                     OR OLD.agent IS DISTINCT FROM NEW.agent OR OLD.execution_generation IS DISTINCT FROM NEW.execution_generation
                     OR (OLD.status IS DISTINCT FROM NEW.status AND NEW.status IN ('Paused','Pending')))
                 EXECUTE FUNCTION reset_reported_model();
+            """, ct);
+        await SchemaScript.ApplyAsync(_db, "RunStop", """
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS run_stop jsonb;
+            -- Run identity changes outside full session writes, including on an older replica.
+            CREATE OR REPLACE FUNCTION clear_run_stop() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.run_stop := NULL;
+                RETURN NEW;
+            END $$;
+            CREATE OR REPLACE TRIGGER z_clear_run_stop BEFORE UPDATE ON sessions
+                FOR EACH ROW WHEN (OLD.callback_token IS DISTINCT FROM NEW.callback_token
+                    OR OLD.run_uid IS DISTINCT FROM NEW.run_uid OR OLD.model_launch IS DISTINCT FROM NEW.model_launch
+                    OR OLD.mode IS DISTINCT FROM NEW.mode OR OLD.execution_generation IS DISTINCT FROM NEW.execution_generation)
+                EXECUTE FUNCTION clear_run_stop();
             """, ct);
         await SchemaScript.ApplyAsync(_db, "BrowserUploadSites", """
             ALTER TABLE browser_uploads ADD COLUMN IF NOT EXISTS grant_id text,
@@ -1001,7 +1017,13 @@ public sealed class PostgresSessionStore : ISessionStore
 
     public async Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET question_pending=@p, updated_at=now() WHERE id=@id");
+        // Opening a session clears the hint but must not retire the chat's answer claim.
+        // Another reason to wait (such as a secret request) can set the same flag again.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET question_pending=@p, updated_at=now(),
+                cleared_chat_question=CASE WHEN @p THEN cleared_chat_question ELSE chat_question END
+            WHERE id=@id
+            """);
         cmd.Parameters.AddWithValue("p", pending);
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
@@ -1268,7 +1290,7 @@ public sealed class PostgresSessionStore : ISessionStore
 
     // ---- helpers ----
     private const string SelectBase =
-        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at, runtime_notices FROM sessions";
+        "SELECT id, owner, title, mode, repo_url, schedule, agent_session_id, agent, auth_mode, openclaw_api_key_source, agent_policy, status, question_pending, callback_token, created_at, updated_at, image, run_as_root, cpu, memory, mcp_config, repos, project_id, parent_session_id, prompt, allowed_tools, ui_mode, mcp_server_ids, auto_approve, description, system_prompt, credential_id, auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids, resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images, secret_grant_ids, secret_ceiling, model_endpoint_url, model_name, cpu_limit, memory_limit, question_open, question_title, execution_generation, provider_switch_pending, workspace_persistent, time_zone, commit_trailer, save_warning, warning_save_time, maintenance_until, last_agent_activity_at, mcp_ceiling, EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), agent_working_at, reported_model, scheduled_browser, memory_sample, memory_sample_at, runtime_mcp_problems, repository_settings, repository_settings_report, routine_upload_sites, start_files, start_problem_at, runtime_notices, run_stop FROM sessions";
 
     private async Task<SessionRecord?> QuerySingle(string where, CancellationToken ct, params object[] ps)
     {
@@ -1408,6 +1430,7 @@ public sealed class PostgresSessionStore : ISessionStore
         MemorySampleAt = r.IsDBNull(65) ? null : r.GetDateTime(65),
         AgentWorkingAt = r.IsDBNull(61) ? null : r.GetDateTime(61),
         RuntimeMcpProblems = r.IsDBNull(66) ? [] : JsonSerializer.Deserialize<RuntimeMcpProblem[]>(r.GetString(66)) ?? [],
+        RunStop = r.IsDBNull(73) ? null : JsonSerializer.Deserialize<RunStop>(r.GetString(73)),
         RuntimeNotices = r.IsDBNull(72) ? [] : JsonSerializer.Deserialize<string[]>(r.GetString(72)) ?? [],
         ReportedModel = r.IsDBNull(62) ? null : r.GetString(62)
     };
