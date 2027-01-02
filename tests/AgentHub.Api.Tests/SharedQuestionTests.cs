@@ -228,8 +228,10 @@ public partial class SharedTelegramTests
         }
     }
 
-    [PostgreSqlFact]
-    public async Task AnIdlePromptTakesAnOrdinaryOwnerMessageWhenBothCloseReportsAreLost()
+    [PostgreSqlTheory]
+    [InlineData(null)]
+    [InlineData("1/77")] // A reply to some other message of the chat.
+    public async Task AnIdlePromptTakesAnOrdinaryOwnerMessageWhenBothCloseReportsAreLost(string? ordinary)
     {
         await using var db = await Setup();
         var bot = new DecisionRelayPostgresTests.RecordingTelegram();
@@ -243,7 +245,7 @@ public partial class SharedTelegramTests
             "127.0.0.1", "New task", reference, null, _ => Task.CompletedTask, Ct);
         Assert.False(await Send("1/99"));
         Assert.Empty(input);
-        Assert.True(await Send(null));
+        Assert.True(await Send(ordinary));
         await b.Relay.DrainAsync();
         Assert.Equal(new[] { "New task", "\r" }, input.ToArray());
         Assert.Equal("closed", (await a.Store.QuestionAsync(id, Ct))!.State);
