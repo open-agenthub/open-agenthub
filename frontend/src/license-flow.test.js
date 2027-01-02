@@ -118,6 +118,19 @@ describe('AdminView license states', () => {
     lastCheckIn: null
   })
 
+  it('keeps license removal errors in the dialog', async () => {
+    mocks.api.adminOverview.mockResolvedValue(overview(true))
+    mocks.api.deactivateLicense.mockRejectedValueOnce(new Error('Please retry'))
+    const wrapper = mount(AdminView, { props: { embedded: true, section: 'license' } })
+    await flushPromises()
+    await wrapper.get('button.danger').trigger('click')
+    expect(mocks.api.deactivateLicense).not.toHaveBeenCalled()
+    await wrapper.get('dialog form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.get('dialog [role=alert]').text()).toBe('Please retry')
+    wrapper.unmount()
+  })
+
   it('shows unlicensed badges and the get-license button without a license', async () => {
     mocks.api.adminOverview.mockResolvedValue(overview(false))
     const wrapper = mount(AdminView, { props: { embedded: true, section: 'seats' } })
