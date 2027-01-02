@@ -202,6 +202,9 @@ jobs:
       - name: Verify bundled speech-to-text values
         shell: pwsh
         run: ./tests/helm/speech-values.ps1
+      - name: Verify the Signal service values
+        shell: pwsh
+        run: ./tests/helm/signal-values.ps1
       - name: Verify the Postgres pool size value
         shell: pwsh
         run: ./tests/helm/database-values.ps1
