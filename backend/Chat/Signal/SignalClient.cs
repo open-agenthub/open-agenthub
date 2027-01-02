@@ -18,6 +18,12 @@ public sealed partial class SignalClient
     /// <summary>Signal handles long messages fine; this just guards against absurd payloads.</summary>
     private const int MaxMessageLength = 60000;
 
+    private const string HttpClientName = "signal";
+
+    /// <summary>The client's own HTTP client. The sender's number is part of a request path, and the default loggers of
+    /// the factory write the whole address.</summary>
+    public static void AddHttpClient(IServiceCollection services) => services.AddHttpClient(HttpClientName).RemoveAllLoggers();
+
     private readonly IHttpClientFactory _http;
     private readonly SignalOptions _opts;
     private readonly ILogger<SignalClient> _log;
@@ -45,7 +51,7 @@ public sealed partial class SignalClient
 
         try
         {
-            var c = _http.CreateClient();
+            var c = _http.CreateClient(HttpClientName);
             using var resp = await c.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}/v2/send", body, ct);
             var content = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
@@ -57,8 +63,10 @@ public sealed partial class SignalClient
             }
 
             using var doc = JsonDocument.Parse(content);
-            return doc.RootElement.TryGetProperty("timestamp", out var ts) && ts.TryGetInt64(out var timestamp)
-                ? timestamp.ToString(CultureInfo.InvariantCulture) : null;
+            if (SentTimestamp(doc.RootElement) is { } sent) return sent;
+            // The message is out, but replies and reactions to it can no longer be matched.
+            _log.LogWarning("Signal sent a message but its answer has no usable timestamp");
+            return null;
         }
         catch (Exception ex)
         {
@@ -67,39 +75,35 @@ public sealed partial class SignalClient
         }
     }
 
-    /// <summary>Remote-deletes one of OUR OWN sent messages (identified by its sent timestamp).
-    /// signal-cli-rest-api ≥0.70 exposes this via POST /v2/send with remote_delete_timestamp, but the
-    /// endpoint shape varies by version — operators can verify theirs at {ApiUrl}/v1/docs (swagger).
-    /// Returns false when unsupported or failing; the caller treats false as "leave the message".
-    /// VERSION DRIFT: success is judged purely on a 2xx status — older versions may answer 2xx while
-    /// ignoring the unknown remote_delete_timestamp field (a regular send does not happen because no
-    /// message/text is present, so the worst case is that the delete silently does not occur).</summary>
+    // signal-cli-rest-api answers with a string ("timestamp":"1752900000001"), in every version checked (0.93 to 0.102),
+    // while the envelopes it delivers have numbers. TryGetInt64 throws on a string, which made every message look failed.
+    private static string? SentTimestamp(JsonElement answer)
+    {
+        if (answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("timestamp", out var ts)) return null;
+        var text = ts.ValueKind switch { JsonValueKind.String => ts.GetString(), JsonValueKind.Number => ts.GetRawText(), _ => null };
+        return long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var timestamp)
+            ? timestamp.ToString(CultureInfo.InvariantCulture) : null;
+    }
+
+    /// <summary>Remote-deletes one of OUR OWN sent messages (identified by its sent timestamp). The route exists from
+    /// signal-cli-rest-api 0.95. An older one answers 404, and the message stays. Not through /v2/send: no version
+    /// knows a field for it there, so the request asks for a message without text.</summary>
     public async Task<bool> TryDeleteAsync(string recipient, string timestampToDelete, CancellationToken ct)
     {
         if (!long.TryParse(timestampToDelete, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ts))
             return false;
 
-        var body = new Dictionary<string, object?>
-        {
-            ["number"] = _opts.Number,
-            ["recipients"] = new[] { recipient },
-            ["remote_delete_timestamp"] = ts
-        };
-        return await TryPostAsync("/v2/send", body, ct);
-    }
-
-    /// <summary>POSTs and maps success to true. 400/404 (endpoint shape not supported by this
-    /// signal-cli-rest-api version) logs one debug line; everything else including exceptions → false.</summary>
-    private async Task<bool> TryPostAsync(string path, object body, CancellationToken ct)
-    {
         try
         {
-            var c = _http.CreateClient();
-            using var resp = await c.PostAsJsonAsync($"{_opts.ApiUrl.TrimEnd('/')}{path}", body, ct);
-            if (resp.IsSuccessStatusCode) return true;
-            if (resp.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.NotFound)
-                _log.LogDebug("Signal {Path} not supported by this signal-cli-rest-api version ({Status})", path, (int)resp.StatusCode);
-            return false;
+            using var request = new HttpRequestMessage(HttpMethod.Delete,
+                $"{_opts.ApiUrl.TrimEnd('/')}/v1/remote-delete/{Uri.EscapeDataString(_opts.Number)}")
+            {
+                Content = JsonContent.Create(new { recipient, timestamp = ts })
+            };
+            using var resp = await _http.CreateClient(HttpClientName).SendAsync(request, ct);
+            if (!resp.IsSuccessStatusCode)
+                _log.LogDebug("Signal did not delete a message ({Status}); the service needs 0.95 or newer for it", (int)resp.StatusCode);
+            return resp.IsSuccessStatusCode;
         }
         catch (Exception)
         {
