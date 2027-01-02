@@ -4,12 +4,13 @@ import { flushPromises, mount } from '@vue/test-utils'
 import SessionWorkspace from './SessionWorkspace.vue'
 
 const mocks = vi.hoisted(() => ({
-  capabilities: vi.fn(), list: vi.fn(), presentation: vi.fn(), dismiss: vi.fn(),
+  deletions: vi.fn(), capabilities: vi.fn(), list: vi.fn(), presentation: vi.fn(), dismiss: vi.fn(),
   reserve: vi.fn(), upload: vi.fn(), complete: vi.fn(), remove: vi.fn(), content: vi.fn()
 }))
 vi.mock('../api.js', () => ({
   api: {
     sessionFileCapabilities: mocks.capabilities,
+    fileDeletions: mocks.deletions,
     listSessionFiles: mocks.list,
     getFilePresentation: mocks.presentation,
     setFilePresentation: mocks.dismiss,
@@ -19,6 +20,7 @@ vi.mock('../api.js', () => ({
     deleteSessionFile: mocks.remove
   },
   getSharedFileCapabilities: mocks.capabilities,
+  sharedFileDeletions: mocks.deletions,
   listSharedSessionFiles: mocks.list,
   getSharedFilePresentation: mocks.presentation,
   getSessionFileContent: mocks.content,
@@ -37,6 +39,23 @@ describe('files workspace', () => {
     mocks.upload.mockResolvedValue({})
     mocks.complete.mockResolvedValue({ id: 'f-new', name: 'cv.pdf', mimeType: 'application/pdf', size: 9 })
     mocks.remove.mockResolvedValue({})
+  })
+
+  it('shows deletion receipts as plain text and drops them on a session change', async () => {
+    mocks.deletions.mockResolvedValueOnce([{ batch: 'b', at: '2027-01-02T09:30:00Z',
+      ids: ['f1', 'f2'], names: ['<b>notes</b>.txt', 'draft.txt'] }])
+    const wrapper = mount(SessionWorkspace, { props: { session: { id: 's1' } },
+      global: { stubs: { BrowserPane: true, FilePreview: true } } })
+    await flushPromises()
+    await wrapper.vm.show('files')
+    const line = wrapper.get('.deletion-lines')
+    expect(line.text()).toContain('Agent deleted 2 files')
+    expect(line.text()).toContain('<b>notes</b>.txt')
+    expect(line.find('b').exists()).toBe(false)
+    await wrapper.setProps({ session: { id: 's2' } })
+    await flushPromises()
+    expect(wrapper.find('.deletion-lines').exists()).toBe(false)
+    wrapper.unmount()
   })
 
   it('lists the newest file first and opens that one', async () => {

@@ -123,6 +123,68 @@ public sealed class SessionFileRegistryPostgresTests
         Assert.Null(await db.Registry.GetStreamTicketAsync("live"));
     }
 
+    [PostgreSqlFact]
+    public async Task Agent_removes_only_its_own_outputs_and_keeps_old_projections()
+    {
+        await using var db = await SessionFilePostgresFixture.CreateAsync();
+        var registry = db.Registry;
+        var agent = File("a", "s", SessionFileState.Ready) with
+            { Creator = "agent", Source = "agent", Name = "x\r\n\u202ey.png" };
+        await db.SeedAsync(agent, agent with { Id = "b", State = SessionFileState.Failed },
+            agent with { Id = "c", State = SessionFileState.Uploading },
+            agent with { Id = "d", Creator = "alice" }, agent with { Id = "e", Source = "user" },
+            agent with { Id = "f", Source = "browser" }, agent with { Id = "g", SessionId = "another" });
+        var batch = Guid.NewGuid();
+        foreach (var id in new[] { "c", "d", "e", "f", "g" })
+            Assert.Empty((await registry.RemoveAgentFileAsync("s", "alice", id, batch, default)).Removed);
+        foreach (var id in new[] { "a", "b" })
+            Assert.Single((await registry.RemoveAgentFileAsync("s", "alice", id, batch, default)).Removed);
+        var receipt = Assert.Single(await registry.DeletionsAsync("s", default));
+        Assert.Equal(2, receipt.Ids.Length);
+        Assert.All(receipt.Names, name => Assert.Equal("xy.png", name));
+
+        await using var connection = new NpgsqlConnection(db.ConnectionString);
+        await connection.OpenAsync();
+        await using var old = new NpgsqlCommand("""
+            SELECT id, session_id, owner, name, extension, declared_mime_type, detected_mime_type,
+                size, storage_kind, storage_locator, state, preview_state, preview_file_id,
+                creator, source, created_at, completed_at, expires_at
+            FROM session_files WHERE id = 'a'
+            """, connection);
+        await using var reader = await old.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        Assert.Equal(18, reader.FieldCount);
+        Assert.Equal("Deleted", reader.GetString(10));
+    }
+
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Presentation_and_agent_removal_exclude_each_other_on_two_hubs(bool presentFirst)
+    {
+        await using var db = await SessionFilePostgresFixture.CreateAsync();
+        var other = new PostgresSessionFileRegistry(new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["ConnectionStrings:Postgres"] = db.ConnectionString }).Build());
+        await db.Registry.InsertAsync(File("preview", "s", SessionFileState.Ready) with { Source = "office-preview" });
+        await db.Registry.InsertAsync(File("source", "s", SessionFileState.Ready) with
+            { Creator = "agent", Source = "agent", PreviewFileId = "preview" });
+        if (presentFirst)
+        {
+            foreach (var id in new[] { "source", "preview" })
+            {
+                await other.SetPresentationAsync("s", id, "alice");
+                var refused = await db.Registry.RemoveAgentFileAsync("s", "alice", "source", Guid.NewGuid(), default);
+                Assert.Contains("dismiss_presentation", refused.Reason);
+                Assert.Equal(id, (await other.GetPresentationAsync("s"))!.FileId);
+            }
+            await other.SetPresentationAsync("s", null, "alice");
+        }
+        var result = await db.Registry.RemoveAgentFileAsync("s", "alice", "source", Guid.NewGuid(), default);
+        Assert.Equal(2, result.Removed.Length);
+        foreach (var id in new[] { "source", "preview" })
+            await Assert.ThrowsAsync<KeyNotFoundException>(() => other.SetPresentationAsync("s", id, "alice"));
+    }
+
     private static SessionFileRecord File(
         string id,
         string sessionId,

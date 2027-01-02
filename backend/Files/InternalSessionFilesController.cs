@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 
 namespace AgentHub.Api.Files;
 
+public sealed record DeleteAgentFilesRequest(IReadOnlyList<string> FileIds);
 public sealed record MaterializeSessionFilesRequest(IReadOnlyList<string> FileIds);
 public sealed record InternalReserveFileResponse(
     SessionFileResponse File,
@@ -59,8 +60,29 @@ public sealed class InternalSessionFilesController(
         var actor = await ActorAsync(id, ct);
         if (actor is null) return Unauthorized();
         var listed = await files.ListAsync(actor, ct);
-        return Ok(listed.Where(file => file.State == SessionFileState.Ready)
+        return Ok(listed.Where(file => file.State == SessionFileState.Ready ||
+                file is { State: SessionFileState.Failed, Source: "agent", Creator: "agent" })
             .Select(SessionFileApi.Response).ToArray());
+    }
+
+    /// <summary>Removes individually named outputs of the calling session.</summary>
+    [HttpPost("delete")]
+    public async Task<IActionResult> DeleteFiles(string id, [FromBody] DeleteAgentFilesRequest request, CancellationToken ct)
+    {
+        var actor = await ActorAsync(id, ct);
+        if (actor is null) return Unauthorized();
+        if (request.FileIds is null || request.FileIds.Count is < 1 or > 50)
+            return BadRequest(new FileApiError("invalid_file_ids", "Name between 1 and 50 files."));
+        var batch = Guid.NewGuid();
+        var results = new List<FileRemovalResult>();
+        foreach (var fileId in request.FileIds)
+        {
+            if (string.IsNullOrWhiteSpace(fileId))
+                results.Add(new("", null, false, "Missing file id."));
+            else
+                results.Add(await files.DeleteAgentFileAsync(actor, fileId, batch, ct));
+        }
+        return Ok(new { results });
     }
 
     [HttpPost("materialize")]
