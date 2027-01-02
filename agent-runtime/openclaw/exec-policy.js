@@ -70,18 +70,17 @@ function parseCommands(raw) {
 /**
  * Decides the policy for a session.
  *
- * Interactive sessions ask OpenClaw's own UI (`ask: on-miss`) because the person is at the
- * terminal — the hub's chat relay cannot be reached from here, which is a documented limitation
- * rather than something to fake. Unattended sessions never ask, because nobody would hear it:
- * auto-approve decides between running everything and running only the allow list.
+ * Auto-approve means the same in every session, also with a person at the terminal: commands run without a question. Without it
+ * only the allow list runs. An interactive session would ask about the rest (`ask: on-miss`), but OpenClaw sends that question
+ * through its gateway, which a session does not have, so it is refused there as well.
  */
 function resolvePolicy(env = process.env) {
   const interactive = (env.AGENTHUB_MODE || 'interactive').toLowerCase() === 'interactive';
   // Absent means off. A pod started before this variable existed must not read as auto-approving.
   const autoApprove = env.AGENTHUB_AUTO_APPROVE === '1';
 
-  if (interactive) return { security: 'allowlist', ask: 'on-miss', askFallback: 'deny' };
   if (autoApprove) return { security: 'full', ask: 'off', askFallback: 'deny' };
+  if (interactive) return { security: 'allowlist', ask: 'on-miss', askFallback: 'deny' };
   return { security: 'allowlist', ask: 'off', askFallback: 'deny' };
 }
 

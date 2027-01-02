@@ -44,7 +44,7 @@ public sealed partial class SharedChatRelay
             return;
         }
         foreach (var (chat, mid) in prompt.Messages) await store.RecordOwnerAsync(id, chat, mid, ct);
-        await DeliverAsync(session, chat => $"{message}\n{(chat.OneThread ? "Reply in the thread of this message to answer." : "Reply to this message to answer.")}", null, ct, id);
+        await DeliverAsync(session, chat => $"{message}\n{chat.AnswerHint}", null, ct, id);
     });
 
     public async Task RetireAsync(SessionRecord session, CancellationToken ct)
@@ -68,8 +68,8 @@ public sealed partial class SharedChatRelay
 
     private async Task UpdateCopiesAsync(string session, Guid id, CancellationToken ct)
     {
-        foreach (var copy in await store.ReceiptsAsync(null, null, null, ct, id))
-            if (copy.Target.Session == session) ForRecipient(copy.Target, token => UpdateCopyAsync(copy, token));
+        foreach (var copy in (await store.ReceiptsAsync(null, null, null, ct, id)).Where(c => c.Target.Session == session))
+            ForRecipient(copy.Target, token => UpdateCopyAsync(copy, token));
     }
 
     private async Task UpdateCopyAsync(SharedReceipt copy, CancellationToken ct)
@@ -77,7 +77,9 @@ public sealed partial class SharedChatRelay
         var question = await store.QuestionAsync(copy.Question!.Value, ct);
         // A fast turn-start can arrive between Enter and the end of SendInputAsync.
         if (question?.State is "reserved" or "sending") return;
-        await EditAsync(copy, $"{copy.Target.Owner}\n{Status(question)}", ct);
+        // Whoever answered from a copy was told so. A copy that only pointed to AgentHub asked for nothing in the chat.
+        await EditAsync(copy, $"{copy.Target.Owner}\n{Status(question)}", ct,
+            question is null or { Dialog: null } || question.State == "sent" && question.Actor == copy.Target.Recipient);
     }
 
     private async Task<string> AnswerCopyAsync(SharedReceipt copy, Guid id, string text, CancellationToken ct)
@@ -85,7 +87,7 @@ public sealed partial class SharedChatRelay
         var t = copy.Target;
         var info = await sessions.GetSessionAsync(t.Owner, t.Session, ct);
         if (info is not { Phase: "Running", PodIp.Length: > 0 }) return Failed;
-        var input = $"[Reply from {Name(t.Recipient)}] {text}";
+        var input = TypedText.Reply(Name(t.Recipient), text);
         string result = "Answer accepted.";
         Task Report(string message) { result = message; return Task.CompletedTask; }
         if (await SendAsync(info.Agent, id, t.Session, t.Recipient, info.PodIp, input, copy, null, Report, ct))
@@ -99,7 +101,10 @@ public sealed partial class SharedChatRelay
         string? reference, Func<Task>? beforeSubmit, Func<string, Task> report, CancellationToken ct, Func<Task<bool>>? current = null)
     {
         if (await store.ForOwnerAsync(session, owner, reference, ct) is not { } id) return null;
-        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current, ordinary: reference is null);
+        // A reply to another message is not an answer to this question. Treated as one, it was refused
+        // at an idle prompt whenever the reports that close the question were lost (#1037).
+        var ordinary = reference is null || !await store.IsReplyToAsync(id, reference, ct);
+        return await SendAsync(agent, id, session, actor, ip, text, null, beforeSubmit, report, ct, current, ordinary);
     }
 
     private async Task<bool> SendAsync(AgentKind? agent, Guid id, string session, string actor, string ip, string input,

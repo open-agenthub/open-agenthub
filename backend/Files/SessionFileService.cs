@@ -80,6 +80,10 @@ public interface ISessionFileService
         bool allowRedirect = true,
         CancellationToken ct = default) =>
         OpenContentAsync(actor, fileId, allowRedirect, ct);
+    Task<IReadOnlyList<FileDeletion>> DeletionsAsync(string sessionId, CancellationToken ct) =>
+        throw new NotSupportedException();
+    Task<FileRemovalResult> DeleteAgentFileAsync(SessionFileActor actor, string id, Guid batch, CancellationToken ct) =>
+        throw new NotSupportedException();
     /// <summary>Destroys a completed file: its record, its bytes and its Office preview.</summary>
     Task DeleteAsync(
         SessionFileActor actor,
@@ -461,6 +465,18 @@ public sealed class SessionFileService : ISessionFileService
         await _registry.ClearPresentationIfFileAsync(file.SessionId, file.Id, "system", ct);
     }
 
+    public Task<IReadOnlyList<FileDeletion>> DeletionsAsync(string sessionId, CancellationToken ct) =>
+        _registry.DeletionsAsync(sessionId, ct);
+
+    public async Task<FileRemovalResult> DeleteAgentFileAsync(SessionFileActor actor, string id, Guid batch, CancellationToken ct)
+    {
+        RequireWrite(actor);
+        var result = await _registry.RemoveAgentFileAsync(actor.SessionId, actor.Owner, id, batch, ct);
+        if (result.Reason is not null) return new(id, null, false, result.Reason);
+        foreach (var file in result.Removed) await DeleteContentAsync(actor, file, ct);
+        return new(id, result.Removed[0].Name, true, null);
+    }
+
     /// <summary>
     /// Deleting a file and cancelling an upload used to be one request that accepted any state.
     /// Apart, each says what it may touch: this one only a Ready file, so a stale "cancel" from a
@@ -554,6 +570,11 @@ public sealed class SessionFileService : ISessionFileService
             throw new SessionFileException("file_state_conflict");
         }
         await _registry.ClearPresentationIfFileAsync(file.SessionId, file.Id, actor.Principal, ct);
+        await DeleteContentAsync(actor, file, ct);
+    }
+
+    private async Task DeleteContentAsync(SessionFileActor actor, SessionFileRecord file, CancellationToken ct)
+    {
         try
         {
             if (file.StorageKind == SessionFileStorageKind.S3)

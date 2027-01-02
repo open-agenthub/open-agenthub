@@ -39,6 +39,13 @@ public sealed class SharedSessionFilesController(
             .Select(SessionFileApi.Response).ToArray());
     }
 
+    [HttpGet("deletions")]
+    public async Task<IActionResult> Deletions(string token, CancellationToken ct)
+    {
+        var actor = await ResolveActorAsync(token, ct);
+        return actor is null ? NotFound() : Ok(await files.DeletionsAsync(actor.SessionId, ct));
+    }
+
     [HttpGet("{fileId}/content")]
     public async Task<IActionResult> Content(
         string token,

@@ -34,6 +34,46 @@ namespace AgentHub.Api.Tests;
 public sealed class SessionFileDeleteHttpPostgresTests
 {
     [PostgreSqlFact]
+    public async Task Agent_batch_releases_only_its_own_slots_and_records_a_shared_receipt()
+    {
+        await using var rig = await Rig.StartAsync(maxSessionFiles: 2);
+        var human = await rig.UploadAsync("alice", "input.txt");
+        const string root = "/internal/sessions/s1/files";
+        using var reserve = await rig.Send(null, HttpMethod.Post, root + "/reserve",
+            new { name = "output.txt", mimeType = "text/plain", size = 5 }, "callback-s1");
+        reserve.EnsureSuccessStatusCode();
+        var id = (await reserve.Content.ReadFromJsonAsync<InternalReserveFileResponse>())!.File.Id;
+        using var put = await rig.Send(null, HttpMethod.Put, $"{root}/{id}/content",
+            new ByteArrayContent("hello"u8.ToArray()), "callback-s1");
+        put.EnsureSuccessStatusCode();
+        using var complete = await rig.Send(null, HttpMethod.Post, $"{root}/{id}/complete", null, "callback-s1");
+        complete.EnsureSuccessStatusCode();
+        var locator = rig.Locator(id);
+        var batch = new { fileIds = new[] { human, id, id } };
+        Assert.Equal(HttpStatusCode.Unauthorized, await rig.SendAsync("alice", HttpMethod.Post, root + "/delete", batch));
+        using var oversized = await rig.Send(null, HttpMethod.Post, root + "/delete",
+            new { fileIds = Enumerable.Repeat(id, 51) }, "callback-s1");
+        Assert.Equal(HttpStatusCode.BadRequest, oversized.StatusCode);
+        using var answer = await rig.Send(null, HttpMethod.Post, root + "/delete", batch, "callback-s1");
+        answer.EnsureSuccessStatusCode();
+        var results = (await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("results");
+        Assert.Equal(2, results.GetArrayLength());
+        Assert.False(results[0].GetProperty("deleted").GetBoolean());
+        Assert.True(results[1].GetProperty("deleted").GetBoolean());
+        Assert.False(rig.Artifacts.Objects.ContainsKey(locator));
+        Assert.Equal(new[] { "input.txt" }, await rig.ListAsync("alice"));
+        await rig.UploadAsync("bob", "another.txt");
+        foreach (var user in new[] { "alice", "bob", "carol", null })
+        {
+            var url = user is null ? $"/api/shared/{rig.ViewerLink}/files/deletions" : "/api/sessions/s1/files/deletions";
+            using var receipt = await rig.Send(user, HttpMethod.Get, url);
+            receipt.EnsureSuccessStatusCode();
+            var row = Assert.Single((await receipt.Content.ReadFromJsonAsync<FileDeletion[]>())!);
+            Assert.Equal("output.txt", Assert.Single(row.Names));
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task Owner_and_collaborator_delete_completed_files_and_viewers_cannot()
     {
         await using var rig = await Rig.StartAsync();
@@ -251,6 +291,8 @@ public sealed class SessionFileDeleteHttpPostgresTests
                 new SessionAccessService(database.Shares, new FakeEnterpriseLicense(licensed)));
             builder.Services.AddSingleton<IArtifactStore>(artifacts);
             builder.Services.AddSingleton(options);
+            builder.Services.AddSingleton<IAgentCallbackAuthorizer, AgentCallbackAuthorizer>();
+            builder.Services.AddSingleton(DispatchProxy.Create<IProjectFileAccess, Unused>());
             builder.Services.AddSingleton<ISessionStore>(database.Sessions);
             builder.Services.AddSingleton(new StartFileStore(database.Configuration));
             builder.Services.AddSingleton<ISessionFileService>(new SessionFileService(
@@ -322,9 +364,10 @@ public sealed class SessionFileDeleteHttpPostgresTests
             return (response.StatusCode, json.RootElement.GetProperty("code").GetString());
         }
 
-        public async Task<HttpResponseMessage> Send(string? user, HttpMethod method, string path, object? body = null)
+        public async Task<HttpResponseMessage> Send(string? user, HttpMethod method, string path, object? body = null, string? callback = null)
         {
             using var request = new HttpRequestMessage(method, path);
+            if (callback is not null) request.Headers.Add("X-Agent-Token", callback);
             if (user is not null) request.Headers.Add(HeaderUser.Header, user);
             if (body is not null) request.Content = body as HttpContent ?? JsonContent.Create(body);
             return await _http.SendAsync(request);
@@ -362,7 +405,7 @@ public sealed class SessionFileDeleteHttpPostgresTests
     {
         protected override bool IsController(TypeInfo type) =>
             base.IsController(type) &&
-            (type == typeof(StartFilesController) || type == typeof(SessionFilesController) || type == typeof(SharedSessionFilesController));
+            (type == typeof(InternalSessionFilesController) || type == typeof(StartFilesController) || type == typeof(SessionFilesController) || type == typeof(SharedSessionFilesController));
     }
 
     public class Unused : DispatchProxy

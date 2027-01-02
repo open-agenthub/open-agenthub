@@ -59,9 +59,40 @@ public class ChatCompletionTests
         Assert.Null(await other.ClaimAsync(default));
         await Task.Delay(3100);
         var claims = await Task.WhenAll(store.ClaimAsync(default), other.ClaimAsync(default));
-        Assert.Equal(("s1", "alice", "slack", "last"), Assert.Single(claims, c => c.HasValue)!.Value);
+        Assert.Equal(("s1", "alice", "slack", "last", false), Assert.Single(claims, c => c.HasValue)!.Value);
         await store.ResetAsync("s1", false, default);
         Assert.False(await other.TrackedAsync("s1", default));
+    }
+
+    [PostgreSqlFact]
+    public async Task AFailureIsStillOneAfterAnAdditionAndAfterANewRun()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync(pooling: false);
+        await db.AddSessionAsync("alice", "s1");
+        await db.AddSessionAsync("alice", "s2");
+        var store = new ChatCompletions(db.Configuration);
+        await store.InitializeAsync();
+        foreach (var id in new[] { "s1", "s2" })
+        {
+            var session = (await db.Sessions.GetByIdAsync(id))!;
+            session.Mode = SessionMode.Autonomous;
+            await store.QueueAsync(session, "slack", "stopped with an error", default, new("turn", Failed: true));
+            await store.QueueAsync(session, "slack", "an addition", default, new("turn", Added: true));
+            // Another notice takes the place of this one, and with it whether it failed.
+            await store.QueueAsync(session, "telegram", "failed", default, new(Failed: true));
+            await store.QueueAsync(session, "telegram", "done", default);
+        }
+        await store.ResetAsync("s2", true, default);
+        await Task.Delay(3100);
+        var claims = new List<(string, string, bool)>();
+        while (await store.ClaimAsync(default) is { } item) claims.Add((item.Id, item.Platform, item.Failed));
+        Assert.Equal([("s1", "slack", true), ("s1", "telegram", false), ("s2", "slack", true), ("s2", "telegram", false)], claims.Order());
+
+        // A hub of the version before knows no mark: what it writes into the same row later is a result.
+        await using var source = Npgsql.NpgsqlDataSource.Create(db.Configuration["ConnectionStrings:Postgres"]!);
+        await using var before = source.CreateCommand("UPDATE chat_completions SET notice='done', due=now() WHERE session_id='s1' AND platform='slack'");
+        Assert.Equal(1, await before.ExecuteNonQueryAsync());
+        Assert.Equal(("s1", "alice", "slack", "done", false), await store.ClaimAsync(default));
     }
 
     // #1105: what the agent says after the answer its turn already reported.

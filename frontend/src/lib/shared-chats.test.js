@@ -4,6 +4,8 @@ import { sharedChatLines } from './shared-chats.js'
 it('names where messages arrive and every reason a person cannot see otherwise', () => {
   expect(sharedChatLines([])[0]).toContain('No chat app')
   expect(sharedChatLines([{ chat: 'telegram', problem: null }, { chat: 'slack' }])).toEqual(['Messages arrive in Telegram and Slack.'])
+  expect(sharedChatLines(['telegram', 'slack', 'signal'].map(chat => ({ chat })))).toEqual(['Messages arrive in Telegram, Slack, and Signal.'])
+  expect(sharedChatLines([{ chat: 'signal', problem: 'unverified' }])).toEqual(['Signal: no messages, because no number is confirmed. Add one in Settings → Notifications.'])
   // Not using Telegram is a choice; an address that is not confirmed is not.
   expect(sharedChatLines([{ chat: 'telegram', problem: 'unlinked' }, { chat: 'slack', problem: null }])).toEqual(['Messages arrive in Slack.'])
   expect(sharedChatLines([{ chat: 'telegram', problem: null }, { chat: 'slack', problem: 'unconfirmed' }])).toEqual([

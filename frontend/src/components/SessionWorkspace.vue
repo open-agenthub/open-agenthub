@@ -14,6 +14,7 @@ import { openSessionEvents } from '../lib/live.js'
 import DownloadButton from './DownloadButton.vue'
 import BrowserUploadSites from './BrowserUploadSites.vue'
 import BrowserUploadCard from './BrowserUploadCard.vue'
+import { provideFileDeletions } from '../lib/file-deletions.js'
 import { provideDownloads } from '../lib/browser-downloads.js'
 import BrowserPane from './BrowserPane.vue'
 import FilesPane from './FilesPane.vue'
@@ -73,6 +74,8 @@ function rememberFiles(choice) {
 // Mounted: an upload keeps running while the person looks at another pane.
 const filesOpened = ref(false)
 const files = ref([])
+const deletions = provideFileDeletions(props)
+let lastDeletionRead = 0
 const selectedId = ref(null)
 const fileCapabilities = ref({})
 const presentation = ref(null)
@@ -138,6 +141,10 @@ function schedulePresentationPoll(generation) {
   clearTimeout(presentationTimer)
   presentationTimer = setTimeout(async () => {
     if (generation !== loadGeneration) return
+    if (Date.now() - lastDeletionRead >= LIVE_FALLBACK_POLL_MS) {
+      lastDeletionRead = Date.now()
+      void deletions.refresh()
+    }
     if (filesOpened.value) await refreshFiles(generation)
     await refreshPresentation(generation)
     if (generation === loadGeneration) schedulePresentationPoll(generation)
@@ -152,7 +159,10 @@ function openEventStream(generation) {
   eventStream?.close()
   eventStream = openSessionEvents(
     () => props.sharedToken ? sharedSessionEventsUrl(props.sharedToken) : sessionEventsUrl(props.session.id),
-    () => { void onSessionEvent(generation) },
+    kind => {
+      if (generation === loadGeneration && kind === 'files') void deletions.refresh()
+      void onSessionEvent(generation)
+    },
     connected => {
       if (generation !== loadGeneration) return
       liveConnected.value = connected
@@ -167,6 +177,9 @@ async function initializeFiles() {
   // The terminal a person prefers wins over Files; a running browser is what the agent works in now.
   if (props.initialView === 'chat' && filesOpened.value) view.value = 'files'
   const generation = ++loadGeneration
+  deletions.reset()
+  lastDeletionRead = Date.now()
+  void deletions.refresh()
   clearTimeout(presentationTimer)
   eventStream?.close()
   eventStream = undefined

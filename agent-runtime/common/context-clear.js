@@ -10,13 +10,16 @@ const DELIVERY_ATTEMPTS = 3;
 // Rounds at a later safe point once the attempts above are spent: the person may have closed a
 // menu or finished a turn by then. After that the handover stays saved for the next agent start.
 const FALLBACK_ROUNDS = 3;
+const { typedText } = require('./typed-text');
+
 const RESULT_NOTE = 'The handover was saved before the clear and is sent as the first message of the fresh ' +
   'conversation once this turn ends. Finish this turn now.';
 
 function validateFollowUp(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > MAX_FOLLOW_UP_CHARS ||
       /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(value)) throw new Error('invalid_follow_up');
-  return value.replace(/\r\n?/g, '\n');
+  // As it is typed: the transcript is searched for this text afterwards.
+  return typedText(value);
 }
 
 // The agent the clear was meant for is gone or going: a restart, an exit, a runtime update.

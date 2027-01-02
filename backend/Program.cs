@@ -136,11 +136,13 @@ builder.Services.AddSingleton<SharedChatStore>();
 // The relay observes decisions, so resolve the service only when a delivery finishes late.
 builder.Services.AddSingleton<Func<AgentHub.Api.Services.DecisionRequestService>>(sp =>
     () => sp.GetRequiredService<AgentHub.Api.Services.DecisionRequestService>());
-builder.Services.AddKeyedSingleton<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries);
+builder.Services.AddKeyedSingleton<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries, (sp, _) =>
+    new(sp.GetRequiredService<ILogger<AgentHub.Api.Chat.ChatDeliveries>>(), sp.GetService<IHostApplicationLifetime>()) { MaxTotal = 2000, SharedPause = TimeSpan.FromSeconds(2) });
 // Not AddHostedService: it keeps one registration for each type, and the owner's queue is of the same.
 builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredKeyedService<AgentHub.Api.Chat.ChatDeliveries>(SharedChatRelay.Deliveries));
 builder.Services.AddSingleton<ISharedChat, SharedTelegramChat>();
 builder.Services.AddSingleton<ISharedChat, SharedSlackChat>();
+builder.Services.AddSingleton<ISharedChat, SharedSignalChat>();
 builder.Services.AddSingleton<SharedChatRelay>();
 builder.Services.AddSingleton<AgentHub.Api.Notifications.INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
 builder.Services.AddSingleton<IDecisionObserver>(sp => sp.GetRequiredService<SharedChatRelay>());
