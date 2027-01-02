@@ -106,7 +106,7 @@ same('no message without text', requests.slice(mark).map(r => [r.method, Boolean
 same('the service was asked to delete it', fs.readFileSync(file('service.log'), 'utf8').split('\n').filter(l => l.includes('DELETE') && l.includes(`/v1/remote-delete/${BOT}`)).length, 1)
 
 // ------------------------------------------------------------------ copies for Collaborators (Enterprise)
-const BOB = '+15550000002', CAROL = '+15550000003', VERA = '+15550000004'
+const BOB = '+15550000002', CAROL = '+15550000003', VERA = '+15550000004', GINA = '+15550000005', PETE = '+15550000006', PAULA = '+15550000007'
 if (licenceKey) {
   const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
   const text = `${encode({ alg: 'ES256', typ: 'JWT' })}.${encode({ lid: crypto.randomUUID(), org: 'Example', email: 'billing@example.com', seats: 50, plan: 'subscription', validUntil: new Date(Date.now() + 864e5).toISOString() })}`
@@ -164,7 +164,28 @@ if (licenceKey) {
   await quiet()
   same('a reaction after the share ended decides nothing', [(await agent('GET', `permission/${left.id}`)).decision, state(asked)], ['pending', 'pending'])
   mark = requests.length; quote(CAROL, '1', open.id); await quiet(); same('her copy is closed', [state(asked), to(mark, CAROL).map(m => m.text)], ['pending', ['This message is no longer valid.']])
+
+  // People who come in through a group, the project or the parent session, and switched it on (docs/session-sharing.md).
+  sql([['gina', GINA], ['pete', PETE], ['paula', PAULA]].map(([name, number]) => `INSERT INTO app_users (owner, signal_number, signal_verified) VALUES ('${name}','${number}',true);`).join('\n') + `
+    INSERT INTO projects (id, owner, name) VALUES ('shop','alice','Shop'); INSERT INTO sessions (id, owner, title, mode, claude_session_id, agent_session_id, callback_token) VALUES ('parent01','alice','Plan','Interactive','c2','c2','another-token');
+    UPDATE sessions SET project_id='shop', parent_session_id='parent01' WHERE id='aaaa1111'; UPDATE decision_requests SET status='cancelled' WHERE status='pending';
+    INSERT INTO user_groups (owner, group_name) VALUES ('gina','ops'); INSERT INTO session_group_shares (session_id, group_name, role) VALUES ('aaaa1111','ops','Collaborator');
+    INSERT INTO project_shares (project_id, subject_type, subject, role) VALUES ('shop','user','pete','Collaborator'); INSERT INTO session_shares (session_id, recipient_owner, role) VALUES ('parent01','paula','Collaborator');`)
+  const three = [GINA, PETE, PAULA], each = () => three.map(n => to(mark, n).length)
+  await decide('Before they choose?'); same('access alone sends nothing', each(), [0, 0, 0])
+  sql(`INSERT INTO session_message_choices (session_id, recipient_owner, enabled) VALUES ('aaaa1111','gina',true), ('aaaa1111','paula',true); INSERT INTO project_message_choices (project_id, recipient_owner, enabled) VALUES ('shop','pete',true)`)
+  asked = await decide('Which door?'); same('a question to each way in', each(), [1, 1, 1])
+  const [gina, pete, paula] = three.map(n => to(mark, n)[0])
+  same('why, and how to stop it', [gina, pete, paula].map(m => [m.text.includes('You switched on messages for this session of alice.'), m.text.includes('You switched on questions and failures from all sessions in Shop.'), m.text.includes('!off')]), [[true, false, true], [false, true, true], [true, false, true]])
+  quote(PETE, '2', pete.id); await quiet(); same('an answer counts', state(asked), 'answered Blue pete signal')
+  mark = requests.length; await agent('POST', 'notify', { event: 'question', idle: true, message: 'The result.' }); await quiet(); same('a result: not from the project', each(), [1, 0, 1])
+  mark = requests.length; await agent('POST', 'notify', { event: 'failed', message: 'It failed.' }); await quiet(); same('a failure: everybody', each(), [1, 1, 1])
+  asked = await decide('Who is still here?'); const old = to(mark, GINA)[0], last2 = to(mark, PETE)[0]
+  sql("DELETE FROM user_groups WHERE owner='gina'"); mark = requests.length; quote(GINA, '1', old.id); await quiet()
+  same('out of the group: the copy is closed and the choice gone', [state(asked), to(mark, GINA).map(m => m.text), sql("SELECT count(*) FROM session_message_choices WHERE recipient_owner='gina'")], ['pending', ['This message is no longer valid.'], '0'])
+  mark = requests.length; quote(PETE, '!off', last2.id); await quiet(); same('"!off" in a project: this session only', [to(mark, PETE).map(m => m.text), sql("SELECT enabled FROM project_message_choices WHERE recipient_owner='pete'")], [['Messages turned off.'], 't'])
+  await decide('Quiet now?'); same('and quiet', each(), [0, 0, 1])
 }
 const hubLog = fs.readFileSync(file('hub.log'), 'utf8')
-same('no phone number in the log of the hub', [BOT, ALICE, BOB, CAROL, VERA].filter(n => hubLog.includes(n.slice(1))), [])
+same('no phone number in the log of the hub', [BOT, ALICE, BOB, CAROL, VERA, GINA, PETE, PAULA].filter(n => hubLog.includes(n.slice(1))), [])
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)
