@@ -357,7 +357,8 @@ onBeforeUnmount(() => { generation += 1; leaveAttachments() })
         @mousedown.prevent="choose(command)" @mousemove="menuIndex = i">
         <span class="slash-name">/{{ command.name }}<span v-if="command.argumentHint" class="slash-hint">{{ command.argumentHint }}</span></span>
         <span class="slash-description">{{ command.description }}</span>
-        <span v-if="command.source !== 'builtin'" class="slash-source">{{ command.source }}</span>
+        <span v-if="command.terminal" class="slash-source">in the terminal</span>
+        <span v-else-if="command.source !== 'builtin'" class="slash-source">{{ command.source }}</span>
       </li>
     </ul>
     <div class="composer-card" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer?.files)">
@@ -421,6 +422,9 @@ onBeforeUnmount(() => { generation += 1; leaveAttachments() })
     <p v-else-if="draftCommand?.effect === 'new-conversation'" class="composer-hint warn" data-slash-warning>
       /{{ draftCommand.name }} switches the agent to another conversation. This view keeps showing the current one;
       follow the agent terminal from there.</p>
+    <!-- With an argument many of them do their work without the screen. -->
+    <p v-else-if="draftCommand?.terminal && text.trim() === '/' + draftCommand.name" class="composer-hint" data-slash-terminal>
+      /{{ draftCommand.name }} opens a screen in the agent terminal. Use and close it there.</p>
     <!-- Only what differs from sending normally gets a line here (#579): the standing explanation
          under every composer cost a line of conversation and said what the placeholder says. -->
     <p v-else-if="!enabled" class="composer-hint">{{ queueable ? 'The agent is starting. Messages are queued and sent once it is ready.'
@@ -476,7 +480,7 @@ button { padding: 0 10px; font-size: 12px; border-radius: 8px; }
 .slash-name { flex-shrink: 0; font-family: var(--mono); color: var(--strong); }
 .slash-hint { margin-left: 6px; color: var(--muted-3); }
 .slash-description { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.slash-source { color: var(--muted-3); font-size: 10px; }
+.slash-source { flex-shrink: 0; color: var(--muted-3); font-size: 10px; }
 .composer-hint.warn { color: var(--warn); }
 .composer-hint, .composer-error { margin: 8px 0 0; text-align: center; color: var(--muted-3); font-size: 10px; line-height: 1.5; }
 .composer-error { color: var(--danger); }

@@ -3,13 +3,14 @@
 // The slash commands the Workspace composer offers while a person types "/" (#169,
 // docs/slash-commands.md). None of the five CLIs reports its command list on the PTY it runs
 // on, so the list is the runtime's record of the pinned CLI's built-ins plus what the CLI
-// would load from disk itself: custom command files and skills. Executing stays the CLI's
+// would load from disk itself: custom command files, skills and plugins. Executing stays the CLI's
 // job — the composer types the command into the terminal like any other message.
 
 const path = require('node:path');
 
-const MAX_COMMANDS = 400;
-const MAX_ENTRIES_PER_DIR = 500;
+// A large skill library alone is several hundred.
+const MAX_COMMANDS = 800;
+const MAX_ENTRIES_PER_DIR = 1000;
 // Frontmatter sits at the top; a description further down is not one a CLI shows either.
 const MAX_HEAD_BYTES = 8 * 1024;
 const MAX_CONFIG_BYTES = 256 * 1024;
@@ -105,6 +106,32 @@ function skillFiles(fileSystem, dir) {
   return out;
 }
 
+function readJson(fileSystem, file) {
+  try { return JSON.parse(readHead(fileSystem, file, MAX_CONFIG_BYTES)) || {}; } catch { return {}; }
+}
+
+// Claude Code's plugins: a list of what is installed, and settings that switch each one on. Their commands and skills are
+// /<plugin>:<name>. Only files are read: a marketplace is not asked and nothing of a plugin runs. The folder comes from a
+// file the agent can write, so one outside the CLI's own store is not followed.
+function pluginCommands(fileSystem, { dir, settings }) {
+  const enabled = Object.assign({}, ...settings.map(file => readJson(fileSystem, file).enabledPlugins));
+  let store;
+  try { store = fileSystem.realpathSync(path.join(dir, 'cache')) + path.sep; } catch { return []; }
+  const out = [];
+  for (const [id, installs] of Object.entries(readJson(fileSystem, path.join(dir, 'installed_plugins.json')).plugins || {})) {
+    if (enabled[id] !== true || !Array.isArray(installs)) continue;
+    const prefix = id.split('@')[0] + ':';
+    for (const install of installs) {
+      let folder;
+      try { folder = fileSystem.realpathSync(install.installPath); } catch { continue; }
+      if (!folder.startsWith(store)) continue;
+      out.push(...commandFiles(fileSystem, path.join(folder, 'commands'), { namespaced: true }, prefix),
+        ...skillFiles(fileSystem, path.join(folder, 'skills')).map(skill => ({ ...skill, name: prefix + skill.name })));
+    }
+  }
+  return out;
+}
+
 // OpenCode keeps custom commands in its JSON config as { command: { name: { description } } }.
 function configCommands(fileSystem, file) {
   const text = readHead(fileSystem, file, MAX_CONFIG_BYTES);
@@ -122,6 +149,7 @@ function fromSource(fileSystem, source) {
   if (source.kind === 'commands') return commandFiles(fileSystem, source.dir, source);
   if (source.kind === 'skills') return skillFiles(fileSystem, source.dir);
   if (source.kind === 'config') return configCommands(fileSystem, source.file);
+  if (source.kind === 'plugins') return pluginCommands(fileSystem, source);
   return [];
 }
 
@@ -139,12 +167,13 @@ function listSlashCommands(catalog, { env = {}, home = '', cwd = '', fs: fileSys
     if (entry.description) command.description = entry.description;
     if (entry.argumentHint) command.argumentHint = entry.argumentHint;
     if (entry.effect) command.effect = entry.effect;
+    if (entry.terminal) command.terminal = true;
     commands.push(command);
   };
   for (const entry of catalog.builtins || []) add(entry, 'builtin');
   const sources = typeof catalog.sources === 'function' ? catalog.sources({ env, home, cwd }) : [];
   for (const source of sources) {
-    for (const entry of fromSource(fileSystem, source)) add(entry, source.kind === 'skills' ? 'skill' : 'custom');
+    for (const entry of fromSource(fileSystem, source)) add(entry, { skills: 'skill', plugins: 'plugin' }[source.kind] || 'custom');
   }
   return { cli: catalog.cli, commands, truncated };
 }
