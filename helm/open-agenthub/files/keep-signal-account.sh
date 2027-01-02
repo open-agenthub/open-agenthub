@@ -14,6 +14,12 @@ fail() {
   exit 1
 }
 
+# An image up to 0.100 writes this file as root at every start. A newer one runs as its own user, cannot overwrite it and
+# never gets ready. It holds only the port between the two programs of the image, and both write it anew.
+config="$root/jsonrpc2.yml"
+[ ! -e "$config" ] || [ -w "$config" ] || rm -f "$config" 2>/dev/null || {
+  echo 'The file jsonrpc2.yml of an older Signal service cannot be removed. The service does not start.' >&2; exit 1; }
+
 # An image of one's own may hold an older signal-cli, which changes nothing.
 version=$(ls "$opt" | sed -n 's/^signal-cli-\([0-9][0-9.]*\)$/\1/p' | head -n 1)
 [ -n "$version" ] || { echo 'No signal-cli found in this image, nothing copied.'; exit 0; }

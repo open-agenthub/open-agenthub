@@ -20,6 +20,7 @@ if ([regex]::Matches($signal, 'name: JAVA_OPTS,').Count -ne 1 -or $signal -notma
 }
 # The start program of the image ends at once if /run belongs to somebody else and it may not gain rights.
 if ($signal -notmatch 'mkdir -p -m 0755 /scratch/run' -or $signal -notmatch '\{ name: scratch, mountPath: /run, subPath: run \}') { throw '/run must be prepared for the user of the Signal service' }
+if ($signal -notmatch 'rm -f \\"\$config\\"') { throw 'the file that an older image wrote as root must be removed' }
 if ($signal -notmatch 'name: keep-account' -or $signal -notmatch 'data-before-0\.14\.8') { throw 'the account must be copied before a newer signal-cli raises it' }
 if ($signal -notmatch '\{ name: JSON_RPC_RECEIVE_MODE, value: manual \}') { throw 'messages must wait at Signal while no backend listens' }
 

@@ -259,6 +259,9 @@ for some days: its use falls with every message, and it holds keys.
 
 The image starts as its own user and its start program needs a `/run` that belongs to that user. As root it would take it
 over itself, but the chart does not let it gain rights. `keep-account` therefore prepares the folder in an `emptyDir`.
+It also removes `jsonrpc2.yml` if an image up to 0.100 left it behind: that image wrote it as root, and the newer one
+could not replace it and never got ready. Found only with a volume that the old image had used
+(`tests/SignalImageProof`); a new installation starts without it.
 
 ### Messages while no backend listens
 
