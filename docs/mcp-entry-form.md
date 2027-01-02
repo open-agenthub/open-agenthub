@@ -1,4 +1,4 @@
-# Entering an MCP server in Settings
+# Entering an MCP server
 
 Settings asked for the JSON of one entry. What a server's instructions give you is a whole
 configuration, often with text around it, so the first try ended in an error message (#1001).
@@ -27,6 +27,20 @@ and named, and can be changed as JSON. An entry that was only looked at is sent 
 the view or the kind of server keeps what was typed. An entry that fits no form opens as JSON.
 
 Dropping unknown fields was rejected: another agent may understand them.
+
+## The same form in four places
+
+Settings and the organization catalog save entries. **Project settings** open the same form: the server goes to the library at once and is
+ticked, and the project gets it with the next save. A project still holds no configuration of its own (project-mcp-servers.md).
+
+**New task and Edit session** keep servers of one session as one text, a whole `.mcp.json`.
+
+- The form writes that text. As long as nothing is changed, it is the stored one, character for character. Keys beside the
+  servers stay in it and are named as not used.
+- A paste adds servers instead of replacing what was entered: the session has its servers already.
+- Two servers with one name are refused, because in that text the second would replace the first without a word.
+- A text the form cannot hold, for example with an entry that is no object, stays a text field. So does everything for a person who
+  prefers JSON ("Edit all as JSON").
 
 ## What is said before saving
 

@@ -150,6 +150,7 @@ function undo() {
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .row-actions button { font-size: 12px; }
 .note { margin: 0 0 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-2); color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.help + .note { margin-top: 12px; }
 .note.warn { border-color: var(--warn); }
 .go { padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 3px; }
 .help code { font-family: var(--mono); }

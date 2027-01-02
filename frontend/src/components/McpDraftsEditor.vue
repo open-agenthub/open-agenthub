@@ -188,6 +188,7 @@ defineExpose({ check, toFirstError, focusName })
 .found .open { color: var(--warn); font-size: 12px; }
 .dim { color: var(--faint); font-weight: 400; }
 .err { color: var(--danger); font-family: var(--mono); font-size: 12px; }
+.found li > button:first-child { padding-left: 12px; }
 .found .remove { flex: none; justify-content: center; min-width: 36px; color: var(--muted); }
 @media (pointer: coarse) { .tick, .found .remove { min-width: 44px; min-height: 44px; } button, .field > input { min-height: 44px; } }
 </style>

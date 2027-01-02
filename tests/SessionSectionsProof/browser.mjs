@@ -68,6 +68,7 @@ for (const dialog of ['new', 'edit']) {
   await page.waitForTimeout(300)
   await page.screenshot({ path: out + '/' + dialog + '-expanded.png' })
   await page.locator('.manual .branch').fill('feature')
+  await page.locator('[data-mcp-as-text]').click()
   const config = page.locator('[data-mcp-config]')
   await config.fill('{')
   await toggle.click()
