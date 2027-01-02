@@ -53,6 +53,9 @@ if (copies)
 {
     builder.Services.AddSingleton<SharedChatStore>();
     builder.Services.AddSingleton<Func<DecisionRequestService>>(sp => sp.GetRequiredService<DecisionRequestService>);
+    builder.Services.AddKeyedSingleton<ChatDeliveries>(SharedChatRelay.Deliveries);
+    builder.Services.AddSingleton<IHostedService>(sp => sp.GetRequiredKeyedService<ChatDeliveries>(SharedChatRelay.Deliveries));
+    builder.Services.AddSingleton<ISharedChat, SharedTelegramChat>();
     builder.Services.AddSingleton<SharedChatRelay>();
     builder.Services.AddSingleton<INotifier>(sp => sp.GetRequiredService<SharedChatRelay>());
 }
