@@ -20,7 +20,8 @@ With auto-approve nothing is limited. Without it:
 - `npx` on the list does not help: OpenClaw looks at the program that `npx` or `npm exec` would start, and that one has to be on the list. A
   script of `package.json` (`npm run ...`) works with `npm` listed.
 - A listed name that is a link (`npm`, `python3`) allows the file it leads to. If another name that is not on the list leads there too, it
-  stays refused and the terminal names the file, as with `awk` on Debian: one file can be many programs (busybox). Whoever lists that file
+  stays refused and the terminal names the file, as with `awk` and `gcc` on Debian: one file can be many programs (busybox). The same name
+  with another version (`python`, `python3`, `python3.11`) is not another name. Whoever lists that file
   itself (`/usr/bin/mawk`) allows all its names.
 - An MCP server or a listed program whose own file lies in the project can be changed by the agent, with a full path or not. Keep such
   programs outside the project.

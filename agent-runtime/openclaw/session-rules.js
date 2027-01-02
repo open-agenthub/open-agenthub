@@ -166,7 +166,9 @@ const withoutVersion = file => path.basename(file).replace(/-?[\d.]+$/, '');
  * would allow all of them. That also refuses awk, whose other names do the same: nothing tells the two cases apart.
  */
 function behindLinks(patterns, folders, own) {
-  const behind = [], refused = new Map(), listed = new Set(patterns);
+  const behind = [], refused = [], listed = new Set(patterns);
+  // The first one in PATH is the one that runs, so a later one of the same name is not worth a word.
+  const comesLater = file => folders.includes(path.dirname(file)) && folders.map(dir => path.join(dir, path.basename(file))).find(one => listed.has(one) && realFile(one)) !== file;
   let all;
   for (const pattern of patterns) {
     const real = path.isAbsolute(pattern) ? realFile(pattern) : undefined;
@@ -174,10 +176,10 @@ function behindLinks(patterns, folders, own) {
     const no = own.some(dir => real.startsWith(realFolder(dir) + '/')) || /[*?[\]{}]/.test(real);
     all ??= folders.flatMap(dir => names(dir).map(name => path.join(dir, name))).map(file => [file, realFile(file)]);
     const anotherProgram = ([file, target]) => target === real && !listed.has(file) && withoutVersion(file) !== withoutVersion(pattern);
-    if (no || !isItself(pattern, real) && all.some(anotherProgram)) refused.set(path.basename(pattern), real);
+    if (no || !isItself(pattern, real) && all.some(anotherProgram)) { if (!comesLater(pattern)) refused.push([pattern, real]); }
     else behind.push(real);
   }
-  return { behind, refused: [...refused] };
+  return { behind, refused };
 }
 const isFolder = file => fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory() === true;
 
@@ -475,7 +477,7 @@ if (require.main === module) {
       tell(leftOut, notBack);
       if (kept.length) console.error(`[openclaw] A configuration could not be read, or had a value that was changed later. It is kept in ~/.openclaw: ${kept.map(shown).slice(0, 10).join(', ')}${kept.length > 10 ? ` and ${kept.length - 10} more` : ''}. Delete it if you do not need it.`);
       for (const [name, arg] of relative) console.error(`[openclaw] The MCP server ${shown(name)} starts in an empty folder without auto-approve. Give a full path instead of "${plainText(arg, 80)}".`);
-      for (const [name, file] of refused) console.error(`[openclaw] "${shown(name)}" on the list does not run: it leads to a file that the agent can change, or that other programs use too. To allow it with all its names, list ${plainText(file, 120)}.`);
+      for (const [link, file] of refused) console.error(`[openclaw] "${plainText(link, 120)}" does not run with the list: it leads to a file that the agent can change, or that other programs use too. To allow it with all its names, list ${plainText(file, 120)}.`);
       if (engine) console.error(`[openclaw] A model is set to run in another agent (${engine}). Without auto-approve that one does not start. Choose another model.`);
       const names = parseCommands(process.env.AGENTHUB_ALLOWED_COMMANDS).length;
       console.error(rules ? `[openclaw] Without auto-approve: only commands on the list of this session run (${names}). Change the list in Edit session.` : '[openclaw] Auto-approve is on: OpenClaw runs commands without asking.');
