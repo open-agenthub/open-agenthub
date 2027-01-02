@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const { DIRS } = require('./builtin-servers');
-const { plain, saveReport } = require('./mcp-entries');
+const { onlyServers, plain, saveReport } = require('./mcp-entries');
 
 /**
  * One rule for the names of a session's MCP servers, applied once before any agent's converter runs
@@ -106,17 +106,22 @@ function ruleParts(rule, env = process.env) {
   return names.some(([given]) => rule.startsWith(`mcp__${given}__`) || rule.startsWith(`${given}:`)) ? false : null;
 }
 
-/** Writes the document for the agent if a name in it changes, and prints the names for AGENTHUB_MCP_NAMES. */
+/** Writes the document for the agent if something in it changes, and prints the names for AGENTHUB_MCP_NAMES. */
 function main(input, { agent = '', output = OUTPUT, env = process.env } = {}) {
   let document;
   try { document = JSON.parse(fs.readFileSync(input, 'utf8')); } catch { return {}; }
-  const servers = document?.mcpServers;
   // Not a configuration: the converters say what is wrong with it.
-  if (!servers || typeof servers !== 'object' || Array.isArray(servers)) return {};
+  if (!document || typeof document !== 'object' || Array.isArray(document)) return {};
+  const given = document.mcpServers;
+  if (given !== undefined && (!given || typeof given !== 'object' || Array.isArray(given))) return {};
+  const report = [];
+  const clean = onlyServers(document, report);
+  const servers = clean.mcpServers ?? {};
   const planned = plan(servers, agent);
-  if (planned.report.length) saveReport(planned.report, 'mcp-names', env);
-  if (Object.keys(planned.servers).some(name => !Object.hasOwn(servers, name)))
-    fs.writeFileSync(output, JSON.stringify({ ...document, mcpServers: planned.servers }), { mode: 0o600, flag: 'wx' });
+  report.push(...planned.report);
+  if (report.length) saveReport(report, 'mcp-config', env);
+  if (clean !== document || Object.keys(planned.servers).some(name => !Object.hasOwn(servers, name)))
+    fs.writeFileSync(output, JSON.stringify({ mcpServers: planned.servers }), { mode: 0o600, flag: 'wx' });
   return planned.names;
 }
 

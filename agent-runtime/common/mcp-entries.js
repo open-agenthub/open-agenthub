@@ -19,10 +19,13 @@ const REASONS = Object.freeze({
   header: 'a header in it has an invalid name or is there twice',
   token: 'its Authorization header holds the token itself; this agent takes only "Bearer ${NAME}", the name of a session variable',
   url: 'its address is not a plain http or https address',
+  input: 'it needs a value from "inputs", which another program would ask for; enter the value itself',
   other: 'this agent cannot read it',
   // Not left out: the server is there, under a name of ours or without the effect of one field.
   renamed: 'another server has its name in this session',
-  approval: 'automatic approvals ignored. Session approval settings apply'
+  approval: 'automatic approvals ignored. Session approval settings apply',
+  // No server at all: what stands beside "mcpServers" in the configuration.
+  beside: 'not used. Only the servers under "mcpServers" are'
 });
 const FILE = '/tmp/agenthub-mcp-report.json';
 const MAX_SERVERS = 50;
@@ -69,6 +72,26 @@ function convertEach(servers, convert, report = []) {
   return out;
 }
 
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// An editor asks the person for it. Nobody does here, and a server would get these very characters.
+const asksFor = value => typeof value === 'string' ? value.includes('${input:')
+  : value !== null && typeof value === 'object' && Object.values(value).some(asksFor);
+
+/**
+ * The document with nothing but servers in it, before any agent sees it (#1111). Editors write more into
+ * the same file, "inputs" for one. Some of that could widen what the session may do, so none of it
+ * is passed on, whatever it is called; it is named once. Returns the document itself when it is clean.
+ */
+function onlyServers(document, report = []) {
+  const beside = Object.keys(document).filter(key => key !== 'mcpServers');
+  const servers = isObject(document.mcpServers) ? document.mcpServers : {};
+  const asking = Object.keys(servers).filter(name => isObject(servers[name]) && servers[name].disabled !== true && asksFor(servers[name]));
+  if (!beside.length && !asking.length) return document;
+  if (beside.length) report.push({ name: plain(beside.sort().join(', '), 64) || '?', reason: 'beside' });
+  for (const name of asking.slice(0, MAX_SERVERS - 1)) report.push({ name: plain(name, 64) || '?', reason: 'input' });
+  return { mcpServers: Object.fromEntries(Object.entries(servers).filter(([name]) => !asking.includes(name))) };
+}
+
 /** The servers of a document. Only one that is no configuration at all is still an error. */
 function serversOf(document) {
   let root = document;
@@ -76,7 +99,6 @@ function serversOf(document) {
     try { root = JSON.parse(document); } catch { throw new Error('MCP configuration must be valid JSON'); }
   }
   if (root === null || typeof root !== 'object' || Array.isArray(root)) throw new Error('MCP configuration must be an object');
-  if (Object.keys(root).some(key => key !== 'mcpServers')) throw new Error('Unsupported top-level security configuration');
   if (root.mcpServers === undefined) return {};
   if (root.mcpServers === null || typeof root.mcpServers !== 'object' || Array.isArray(root.mcpServers)) throw new Error('mcpServers must be an object');
   return root.mcpServers;
@@ -86,7 +108,7 @@ const reportFile = env => env.AGENTHUB_MCP_REPORT_FILE || FILE;
 
 /** Adds to what an earlier step of this start reported; the entrypoint removes the file of the start before. */
 function saveReport(report, tag, env = process.env) {
-  for (const line of report) console.error(`[${tag}] MCP server "${line.name}": ${sentence(line)}`);
+  for (const line of report) console.error(`[${tag}] MCP ${line.reason === 'beside' ? 'configuration' : 'server'} "${line.name}": ${sentence(line)}`);
   const all = [...readReport(env), ...report].filter((line, index, lines) =>
     index === lines.findIndex(other => other.name === line.name && other.reason === line.reason)).slice(0, MAX_SERVERS);
   try { fs.writeFileSync(reportFile(env), JSON.stringify(all), { mode: 0o600 }); } catch (error) {
@@ -111,7 +133,7 @@ function sentence(line) {
 
 /** What the agent is told, or ''. */
 function reportText(report) {
-  const lines = report.map(line => `- ${line.name}: ${['approval', 'renamed'].includes(line.reason) ? '' : 'not connected, '}${sentence(line)}`);
+  const lines = report.map(line => `- ${line.name}: ${['approval', 'renamed', 'beside'].includes(line.reason) ? '' : 'not connected, '}${sentence(line)}`);
   return lines.length ? ['MCP servers of this session that are not as configured. If the task needs one, tell the user its name and the reason:', ...lines].join('\n') : '';
 }
 
@@ -124,4 +146,4 @@ async function sendReport(report, send, sleep = ms => new Promise(resolve => set
   return false;
 }
 
-module.exports = { EntryError, REASONS, convertEach, plain, readReport, refuse, reportText, saveReport, sendReport, serversOf };
+module.exports = { EntryError, REASONS, convertEach, onlyServers, plain, readReport, refuse, reportText, saveReport, sendReport, serversOf };

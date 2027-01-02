@@ -17,7 +17,8 @@ bash tests/McpEntriesProof/openclaw.sh "$S"
 ```
 
 Each entrypoint gets a working local server, a second one called "good.name", which arrives as
-`good_name`, and an unsupported header.
+`good_name`, and an unsupported header. Beside the servers stand `inputs` and `permissions`, and a
+server that refers to an input (#1111).
 Check the callback, agent instructions and logs for the server name and
 fixed reason. The marker must stay out of logs. Codex discovers the tool in
 the running session. Cursor reaches interactive login, then its CLI lists
