@@ -98,6 +98,15 @@ public sealed partial class SharedChatStore
         await cmd.ExecuteNonQueryAsync(ct);
     }
 
+    /// <summary>Whether the owner replied to a message of this question, and not to another one in the chat.</summary>
+    public async Task<bool> IsReplyToAsync(Guid id, string reference, CancellationToken ct)
+    {
+        await using var read = _db.CreateCommand("SELECT $2=ANY(owner_messages) FROM shared_questions WHERE id=$1");
+        read.Parameters.AddWithValue(id);
+        read.Parameters.AddWithValue(reference);
+        return await read.ExecuteScalarAsync(ct) is true;
+    }
+
     public async Task<Guid?> ForOwnerAsync(string session, string owner, string? reference, CancellationToken ct)
     {
         // A reply to a retired prompt must never become input to its successor.
@@ -159,10 +168,10 @@ public sealed partial class SharedChatStore
             FROM sessions s WHERE q.id=@id AND q.current_question AND q.copied AND q.state='open' AND {SameRun}
               AND (@chat IS NULL OR EXISTS (
                 SELECT FROM shared_chat_receipts r JOIN session_shares d USING(session_id,recipient_owner,message_grant)
-                JOIN app_users u ON u.owner=d.recipient_owner AND u.telegram_link_id=r.link_id
+                JOIN app_users u ON u.owner=d.recipient_owner
+                {Linked(_managed)}
                 WHERE r.question_id=q.id AND r.session_id=q.session_id AND r.session_owner=q.owner
                   AND r.recipient_owner=@actor AND r.chat_id=@chat AND r.message_id=@message
-                  AND u.telegram_chat_id=r.chat_id AND u.telegram_enabled AND NOT u.telegram_forum
                   AND d.role='Collaborator' AND d.send_messages))
             """);
         cmd.Parameters.AddWithValue("id", id);

@@ -192,6 +192,31 @@ public class RunReportTests
         Assert.Contains("The first answer.", await SentAsync(db));
     }
 
+    // #1150. The next run begins while the message of this one still waits for its three seconds.
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AMessageThatStillWaits_IsSentAfterTheNextRunBegan_AndDoesNotStopItsMessage(bool recorded)
+    {
+        await using var db = await SceneAsync();
+        var runs = new FakeRuns();
+        if (!recorded) runs.ByHand.UnionWith([A, B, C]);
+        foreach (var (run, answer) in new[] { (A, "The first answer."), (B, "The second answer."), (C, "The third answer.") })
+        {
+            if (recorded) runs.Now(run);
+            var hub = new Hub(db, runs, run);
+            Assert.IsType<NoContentResult>(await hub.StatusAsync("Running"));
+            Assert.IsType<NoContentResult>(await hub.StatusAsync("Succeeded", answer));
+        }
+        // Not earlier than without the next run.
+        Assert.Null(await new ChatCompletions(db.Configuration).ClaimAsync(default));
+
+        Assert.Contains("The first answer.", await SentAsync(db));
+        Assert.Contains("The second answer.", await SentAsync(db));
+        Assert.Contains("The third answer.", await SentAsync(db));
+        Assert.Equal("(no message)", await SentAsync(db));
+    }
+
     private static Task<IActionResult> OpenAsync(Hub hub) => hub.Controller.QuestionState("s1", new InternalController.QuestionStateBody(false, null), default);
 
     private static async Task EndedRunAsync(PostgresSharingDatabase db, FakeRuns runs, string? run, string answer)
@@ -206,6 +231,7 @@ public class RunReportTests
     private static async Task<string> SentAsync(PostgresSharingDatabase db)
     {
         await db.ExecuteAsync("UPDATE chat_completions SET due=now() WHERE due IS NOT NULL");
+        await db.ExecuteAsync("UPDATE chat_earlier_results SET due=now()");
         return (await new ChatCompletions(db.Configuration).ClaimAsync(default))?.Text ?? "(no message)";
     }
 

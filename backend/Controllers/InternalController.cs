@@ -77,7 +77,7 @@ public sealed class InternalController : AgentResponseController
         _runs = runs;
         _blocks = blocks;
         _interruptions = interruptions;
-        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedTelegramRelay).ToArray();
+        _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedChatRelay).ToArray();
         _completions = _observers.Length > 0 ? completions : null;
         _decisions = decisions;
         _providerSwitches = providerSwitches;
@@ -105,11 +105,11 @@ public sealed class InternalController : AgentResponseController
 
     private readonly ChatDeliveries? _deliveries;
 
-    private SharedTelegramRelay? SharedQuestions => _notifiers.OfType<SharedTelegramRelay>().FirstOrDefault();
+    private SharedChatRelay? SharedQuestions => _notifiers.OfType<SharedChatRelay>().FirstOrDefault();
 
     private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
     {
-        var question = ordinary is { } id ? new SharedTelegramRelay.Prompt(id, dialog) : null;
+        var question = ordinary is { } id ? new SharedChatRelay.Prompt(id, dialog) : null;
         // Now, not at the delivery: a prompt that comes in between is not answered by this.
         var prompts = _completions is null ? null : await _completions.PromptsAsync(rec.Id, ct);
         // Each chat on its own: one slow platform (e.g. Telegram's ~1 msg/s chunk pacing) must not delay the others
@@ -124,7 +124,7 @@ public sealed class InternalController : AgentResponseController
             else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
             else await notifier.NotifyAsync(rec, ev, message, token);
         }
-        var notifiers = _notifiers.Where(n => n is not SharedTelegramRelay && (!skipChat || n is not ICompletionObserver)).ToList();
+        var notifiers = _notifiers.Where(n => n is not SharedChatRelay && (!skipChat || n is not ICompletionObserver)).ToList();
         await Task.WhenAll(notifiers.Select(n =>
             _deliveries?.Enqueue(rec.Id, n.GetType().Name, token => NotifyAsync(n, token)) == true ? Task.CompletedTask : NotifyAsync(n, ct)));
         // The copies name the owner's Telegram messages, so they follow those.
@@ -397,7 +397,7 @@ public sealed class InternalController : AgentResponseController
         // first, since it only waits three seconds for all of its notifications.
         if ((body.Idle == true || rec.Agent == AgentKind.Cursor) && rec.Mode == SessionMode.Interactive &&
             !string.IsNullOrWhiteSpace(body.Message))
-            foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+            foreach (var relay in _notifiers.OfType<SharedChatRelay>())
                 await relay.CompleteAsync(rec, message, ct);
         return NoContent();
     }
@@ -837,7 +837,7 @@ public sealed class InternalController : AgentResponseController
         // same; a second row would be asked twice, and one of the two would answer nothing.
         if (!await _permissions.CreateAsync(req, ct)) return Ok(new { id = req.Id });
         await PermissionRelay.TryPostAsync(_permNotifiers, req, ct);
-        foreach (var relay in _notifiers.OfType<SharedTelegramRelay>())
+        foreach (var relay in _notifiers.OfType<SharedChatRelay>())
             await relay.ApprovalAsync(rec, ct);
         return Ok(new { id = req.Id });
     }
@@ -1685,8 +1685,8 @@ public sealed class InternalController : AgentResponseController
             : new Dictionary<string, string>();
         var messages = taken.Select(m => new AgentMessageInfo(
             m.Id, m.FromSessionId,
-            m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId)),
-            m.Body, m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
+            TypedText.Name(m.FromTitle ?? (m.FromSessionId is null ? null : titles.GetValueOrDefault(m.FromSessionId))),
+            TypedText.Body(m.Body), m.CreatedAt, m.DeliveredAt, m.Priority, m.Interrupt, m.DeliveredVia, m.FromOwner)).ToList();
         return Ok(new { messages });
     }
 

@@ -1,5 +1,6 @@
 'use strict';
 
+const { scheduleCredentialChecks, flushOnExit } = require('../common/credential-watch');
 const fs = require('node:fs');
 
 const { KnownHashes, baselineFile, sha256 } = require('../common/credential-install');
@@ -19,10 +20,10 @@ function validCredential(buffer) {
 
 function watchCredential(options) {
   const {
-    source, callbackUrl, callbackToken, intervalMs = 30_000,
+    source, callbackUrl, callbackToken,
     fetchImpl = globalThis.fetch, logger = console,
-    fsImpl = fs, setIntervalImpl = setInterval, clearIntervalImpl = clearInterval,
-    unrefTimer = true, expectCreate = false, baselineHash, baselineFile: baselinePath
+    fsImpl = fs,
+    expectCreate = false, baselineHash, baselineFile: baselinePath
   } = options || {};
   if (!source || !callbackUrl || !callbackToken || typeof fetchImpl !== 'function') {
     throw new Error('Credential watcher requires source, callback URL, callback token, and fetch');
@@ -33,8 +34,6 @@ function watchCredential(options) {
   // Everything in here has either been uploaded or was installed by the hub itself (the
   // entrypoint's restore, or a swap by the session agent) and must not be echoed back.
   const known = new KnownHashes(hasBaseline ? baselineHash : undefined);
-  let stopped = false;
-  let active = Promise.resolve();
 
   async function readBounded() {
     let handle;
@@ -50,7 +49,6 @@ function watchCredential(options) {
   }
 
   async function runPoll() {
-    if (stopped) return;
     if (baselinePath && known.adopt(baselinePath, fsImpl)) initialized = true;
     let body;
     try {
@@ -92,22 +90,7 @@ function watchCredential(options) {
     }
   }
 
-  function poll() {
-    active = active.then(runPoll, runPoll);
-    return active;
-  }
-
-  const ready = poll();
-  const timer = setIntervalImpl(poll, intervalMs);
-  if (unrefTimer && timer && typeof timer.unref === 'function') timer.unref();
-  return {
-    ready,
-    poll,
-    stop() {
-      stopped = true;
-      clearIntervalImpl(timer);
-    }
-  };
+  return scheduleCredentialChecks(runPoll, options);
 }
 
 if (require.main === module) {
@@ -120,12 +103,7 @@ if (require.main === module) {
     baselineHash: process.env.AGENTHUB_CODEX_AUTH_BASELINE_SHA256,
     unrefTimer: false
   });
-  for (const signal of ['SIGTERM', 'SIGINT']) {
-    process.once(signal, () => {
-      watcher.stop();
-      process.exit(0);
-    });
-  }
+  flushOnExit(watcher);
 }
 
 module.exports = { watchCredential, validCredential, MAX_CREDENTIAL_BYTES };

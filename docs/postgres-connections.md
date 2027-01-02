@@ -95,6 +95,9 @@ session locks of a replica now share one (`SharedAdvisoryLocks`).
 - **A table in the process decides first.** PostgreSQL gives a connection a lock it already holds once
   more. Two requests for one session in the same replica are kept apart by the table, two replicas by the
   database.
+- **A full session write matches the current owner in the update itself.** Checking before the write would
+  require holding the row across two statements. Only a refused write needs a second query to distinguish
+  a change of owner from a project being deleted.
 - **What has to exclude session locks must run on another connection**, for the same reason. The owner handover does:
   it closes its gate and reads `pg_locks` on a connection of the shared pool. On the shared lock
   connection only the shared side of the gate is used. No other code takes these locks (key space 1).

@@ -347,6 +347,31 @@ public class ChatSessionDeletionPostgresTests
         Assert.Equal(1, await db.CountAsync("SELECT count(*) FROM chat_messages WHERE session_id = 'aaaa1111'"));
     }
 
+    [PostgreSqlFact]
+    public async Task Signal_TheQuestionFollowsTheHeader_AndAnswersFindTheirMessage()
+    {
+        await using var db = await PostgresPurgeDatabase.CreateAsync();
+        var signal = await SignalRig.CreateAsync(db);
+        var session = new SessionRecord { Id = "aaaa1111", Owner = "alice", Title = "Nightly", CallbackToken = "cb-a" };
+        await db.Sessions.UpsertAsync(session);
+
+        await signal.Notifier.NotifyAsync(session, "question", "Which colour?");
+        await signal.Notifier.NotifyAsync(session, "question", "And which size?");
+        Assert.Collection(signal.Sent,
+            header => Assert.Contains("Quote a message of this session", header),
+            first => Assert.Contains("Which colour?", first),
+            second => Assert.Contains("And which size?", second));
+        Assert.Equal(SignalRig.Number, (await db.Bindings.GetAsync("signal", "aaaa1111"))?.ChatId);
+        Assert.Equal("aaaa1111", await db.Bindings.GetSessionByMessageAsync("signal", SignalRig.Number, "1002"));
+
+        Assert.True(await signal.Permissions.CreateAsync(new() { Id = "p1", SessionId = "aaaa1111", Owner = "alice", Tool = "Bash" }));
+        Assert.True(await signal.Prompts.PostAsync((await signal.Permissions.GetAsync("p1"))!));
+        Assert.StartsWith("🔒 The agent wants to use Bash", signal.Sent.Last());
+        await signal.DispatchAsync(new { reaction = new { emoji = "👍", targetSentTimestamp = 1004 } });
+        Assert.Equal("allow", await signal.Permissions.GetDecisionAsync("p1"));
+        Assert.Equal("✅ Allowed — Bash", signal.Sent.Last());
+    }
+
     internal sealed class SignalRig
     {
         public const string Number = "+15550100";
@@ -355,6 +380,7 @@ public class ChatSessionDeletionPostgresTests
         public required SignalReceiveService Receiver { get; init; }
         public required SignalNotifier Notifier { get; init; }
         public required PermissionStore Permissions { get; init; }
+        public required SignalPermissionNotifier Prompts { get; init; }
 
         public static async Task<SignalRig> CreateAsync(PostgresPurgeDatabase db, ApprovalSharingPolicy? sharing = null)
         {
@@ -374,7 +400,8 @@ public class ChatSessionDeletionPostgresTests
                 new ChatRepoService(null!, NullLogger<ChatRepoService>.Instance), indicator, null!, db.Config,
                 NullLogger<SignalReceiveService>.Instance);
             var notifier = new SignalNotifier(opts, client, db.Bindings, db.Users, indicator, db.Config, NullLogger<SignalNotifier>.Instance, new ChatTitles(() => sessions));
-            return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier, Permissions = permissions };
+            return new SignalRig { Sent = sent, Receiver = receiver, Notifier = notifier, Permissions = permissions,
+                Prompts = new(opts, client, db.Bindings, db.Users, permissions) };
         }
 
         public Task SendAsync(string text) => DispatchAsync(new { message = text });
@@ -413,7 +440,8 @@ public class ChatSessionDeletionPostgresTests
 
     private sealed class RecordingFactory(List<string> sent) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(new Recorder(sent));
+        private readonly Recorder _recorder = new(sent);
+        public HttpClient CreateClient(string name) => new(_recorder, disposeHandler: false);
 
         private sealed class Recorder(List<string> sent) : HttpMessageHandler
         {
@@ -423,7 +451,7 @@ public class ChatSessionDeletionPostgresTests
                 using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
                 lock (sent) sent.Add(body.RootElement.GetProperty("message").GetString()!);
                 return new HttpResponseMessage(HttpStatusCode.OK)
-                { Content = new StringContent($"{{\"timestamp\":{Interlocked.Increment(ref _timestamp)}}}") };
+                { Content = new StringContent($"{{\"timestamp\":\"{Interlocked.Increment(ref _timestamp)}\"}}") }; // a string, as the real service
             }
         }
     }

@@ -469,10 +469,42 @@ same way by the push, and to `inbox` by `agent_inbox` when it takes the row; whi
 happens first keeps the row (`MarkDeliveredAsync` only touches an undelivered row), so a
 push racing a poll never reports a delivery that did not happen.
 
+**An unattended run (#1179).** Only Claude takes a priority message or an interrupt there, through its mod. Measured with
+2.1.358: an interrupt cut off the running command, the model read the message at once, and the run went on and ended as
+`Succeeded`. The other agents refuse with `non_interactive` and work on (measured with OpenCode 1.19.6). So the web app offers
+priority, interrupt and **Send now** for a running unattended session only with Claude, and says for the others that the run sees a
+message only if it checks its messages. When a person's message is refused anyway, the answer's `note` says that
+nothing was stopped: "inbox" alone reads as if the work had been interrupted. *Rejected: hiding both for every unattended run.*
+It would take away what works with Claude. *Rejected: deciding the note by the agent.* The mod of a Claude run can
+be missing, and only the pod knows.
+
 The web app shows a priority message in the accent colour with that label, and keeps it on
 screen for five minutes after delivery: the person would otherwise never see what
 interrupted their agent, because a pushed message is delivered — and therefore hidden by the
 old "undelivered only" rule — the moment it arrives.
+
+## What reaches a terminal is text
+
+Messages from other sessions, replies from a chat and answers of Collaborators end up in
+the prompt of an agent CLI. Only the person's own keys in the terminal are keys there.
+Everything else is text: line breaks and tabs stay, other control characters are left out
+(`TypedText.cs` in the hub, `common/typed-text.js` in the runtime, with the same rules).
+Where a text is typed as plain keys, a tab becomes a space.
+
+- **Both sides clean.** The hub does so when it accepts a message and again when it hands
+  it to a pod. Rows stored before an update wait in the database, and a running session
+  keeps its runtime image. The runtime does it for an older hub. Cleaning in one place
+  only would leave one of these pairs out.
+- **Characters, not sequences.** Searching for known sequences needs a list that is never
+  complete.
+- **Names are one line.** The title of a session and the name of a person stand in a header
+  of ours. They cannot end it. A line of a message that looks like such a header is
+  indented, and so is every further line of a reply from a chat.
+- **The row and the page keep the message as it was accepted.** Names and indents change
+  on handover only.
+- **OpenCode gets a reply as one paste.** It reads plain keys one by one, which is slow for
+  long texts and not safe for every character. The other CLIs keep plain keys: an open
+  question of Claude Code takes the same way, and a number has to be a key there.
 
 ## Not done
 

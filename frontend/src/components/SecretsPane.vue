@@ -347,7 +347,7 @@ watch(() => props.prefill, prefill => { if (prefill) openFor(prefill) })
           </div>
         </li>
       </ul>
-      <ProjectSettingsDialog v-if="projectDialog" :project="projectDialog" @close="projectDialog = null" @saved="projectSaved" />
+      <ProjectSettingsDialog v-if="projectDialog" :project="projectDialog" @close="projectDialog = null" @updated="load(); afterChange()" @saved="projectSaved" />
       <p v-if="loadError" class="err" data-secret-load-error>{{ loadError }}</p>
       <div v-if="pendingDelete" class="err" role="alert" data-secret-delete-pending>
         “{{ pendingDelete.name }}” is removed from your secrets, but {{ pendingDelete.message }}

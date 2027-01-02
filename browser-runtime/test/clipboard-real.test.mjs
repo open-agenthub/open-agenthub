@@ -89,7 +89,10 @@ test('real browser: with no page focused, the clipboard takes the tab switched t
   const third = await supervisor.context.newPage();
   for (const viewed of [second, first, third, second]) {
     await viewed.bringToFront();
-    assert.deepEqual(await supervisor.frontPages(), [viewed]);
+    const fronts = await supervisor.frontPages();
+    // Not deepEqual: to print the difference between two pages, Node walks the whole browser connection and needs
+    // more than 12 GB.
+    assert.deepEqual(fronts.map(page => page === viewed), [true]);
   }
 });
 

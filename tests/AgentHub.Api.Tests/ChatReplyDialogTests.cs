@@ -53,6 +53,27 @@ public class ChatReplyDialogTests
         }
     }
 
+    // Whatever pod is on the other side: one from before the session agent did the same gets nothing else either.
+    [Theory]
+    [InlineData(AgentKind.Claude, "{0} {1}")]
+    [InlineData(AgentKind.Codex, "{0} {1}")]
+    [InlineData(AgentKind.Cursor, "{0} {1}")]
+    [InlineData(AgentKind.OpenClaw, "{0} {1}")]
+    [InlineData(AgentKind.OpenCode, "\e[200~{0}\t{1}\e[201~")]
+    public async Task OfAReplyOnlyTheTextIsTyped(AgentKind agent, string expected)
+    {
+        var keys = string.Concat(Enumerable.Range(0, 0xa0).Select(code => (char)code).Where(c => char.IsControl(c) && c is not ('\t' or '\n' or '\v' or '\f' or '\r' or '\u0085')));
+        foreach (var guards in new[] { true, false })
+        {
+            await using var pod = await Pod.StartAsync(guards, Idle);
+            await pod.ReplyAsync(agent, $"Great! {keys}go{keys}\ton");
+            Assert.Equal([string.Format(expected, "Great! go", "on"), "\r"], pod.Written);
+            // Its Enter alone would submit what the person has in the prompt.
+            await Assert.ThrowsAsync<AgentDialogOpenException>(() => pod.ReplyAsync(agent, keys));
+            Assert.Equal(2, pod.Written.Count);
+        }
+    }
+
     public static TheoryData<AgentKind, string, string, Reply> Refused => new()
     {
         { AgentKind.Codex, Colours, "Blue", Reply.Number }, { AgentKind.OpenCode, Colours, "Blue", Reply.Number },

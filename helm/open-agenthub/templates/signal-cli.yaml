@@ -51,6 +51,10 @@ spec:
           image: {{ .Values.chat.signal.image | quote }}
           env:
             - { name: MODE, value: json-rpc }
+            # The Java in the image of values.yaml has CVE-2026-114938, a fault in its fast path for Base64. This turns
+            # that path off; Java then decodes with its ordinary code. Until the image is updated (#1166).
+            # An image of your own gets it too. A Java that does not know the option would not start without the first one.
+            - { name: JAVA_OPTS, value: "-XX:+IgnoreUnrecognizedVMOptions -XX:-UseBASE64Intrinsics" }
           ports: [{ containerPort: 8080 }]
           securityContext:
             allowPrivilegeEscalation: false

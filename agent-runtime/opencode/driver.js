@@ -11,6 +11,7 @@ const { validCredential } = require('./auth-watcher');
 
 const LOGIN_SCRIPT = path.join(__dirname, 'login.sh');
 const REFRESH_SCRIPT = path.join(__dirname, 'refresh-config.sh');
+const RUN_SCRIPT = path.join(__dirname, 'run-task.sh');
 // Set by installCredential, consumed by the next buildCommand. Kept on the server's env object
 // rather than the child's, which is fixed when the server starts.
 const REFRESH_FLAG = 'AGENTHUB_OPENCODE_REFRESH_CONFIG';
@@ -94,16 +95,15 @@ function buildCommand(env, allowResume, { trial = false } = {}) {
   // No --auto here. Approval is the policy plugin's job in every mode; the managed config sets
   // OpenCode's own rules to allow so a call the plugin let through is not asked a second time,
   // which `run` would answer by rejecting it.
-  const args = ['run'];
-  if (restoredResume) args.push('--continue');
-  args.push('--', prompt);
-  if (refresh) return { cmd: 'bash', args: [REFRESH_SCRIPT, ...args] };
-  return { cmd: 'opencode', args };
+  // The task is not among the arguments: run-task.sh says why and hands it over.
+  const args = [RUN_SCRIPT, ...(restoredResume ? ['--continue'] : [])];
+  if (refresh) args.unshift(REFRESH_SCRIPT);
+  return { cmd: 'bash', args, taskOnStdin: true };
 }
 
 function isResumeCommand(command) {
   if (!command || !Array.isArray(command.args)) return false;
-  if (command.cmd === 'bash' && command.args[0] !== LOGIN_SCRIPT && command.args[0] !== REFRESH_SCRIPT) return false;
+  if (command.cmd === 'bash' && ![LOGIN_SCRIPT, REFRESH_SCRIPT, RUN_SCRIPT].includes(command.args[0])) return false;
   if (command.cmd !== 'bash' && command.cmd !== 'opencode') return false;
   const args = ownArguments(command.args);
   return args.includes('--continue') || args.includes('--session');
@@ -221,6 +221,8 @@ module.exports = {
   credentialPath, validCredential, installCredential,
   // The policy plugin reports chat.message and session.idle to /agenthub/turn (next-turn.mjs).
   turnHooks: true,
+  // It reads plain keys one by one, which is slow for long texts and not safe for every character.
+  pastesReplies: true,
   // 1.18.35 stops a working turn on the second Escape only, and only with a pause between them.
   // With one, an interrupting message was queued behind a 30 s turn instead (#224).
   interruptKeys: ['\x1b', '\x1b']
