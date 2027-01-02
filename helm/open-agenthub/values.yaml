@@ -491,7 +491,8 @@ chat:
     # Pinned version on purpose: the Signal account state (registration/keys) lives
     # on the PVC — check the signal-cli-rest-api release notes for data/API migration
     # steps before bumping this tag.
-    image: bbernhard/signal-cli-rest-api:0.94
+    # Pinned by index digest as well, so the tag cannot start to mean another build.
+    image: bbernhard/signal-cli-rest-api:0.94@sha256:e4bc92213b2a4da10fc429d16ed1754e90c2c169f186efbb9ce5f04da5322771
     storage: 1Gi      # PVC for the number registration/keys
 
 # Token/cost usage dashboard via OpenTelemetry. When enabled, session pods export
