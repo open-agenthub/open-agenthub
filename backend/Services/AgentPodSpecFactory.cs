@@ -381,7 +381,7 @@ public static class AgentPodSpecFactory
 
         if (context.EffortDropped)
             env.Add(new V1EnvVar { Name = "AGENTHUB_EFFORT_DROPPED", Value = "1" });
-        else if (record.ModelEffort is { } effort && ModelSwitchPolicy.SupportsEffort(record, effort))
+        else if (record.ModelEffort is { } effort && ModelSwitchPolicy.SupportsStartEffort(record.Agent, record.AuthMode, effort))
             env.Add(new V1EnvVar { Name = "AGENTHUB_MODEL_EFFORT", Value = effort });
 
         if (hasMcp)

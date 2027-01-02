@@ -188,3 +188,21 @@ terminal sizing code continues tracking viewers and the picker restores their
 latest shared size even on failure. An already readable grid stays unchanged. The requested
 level never supplies the live label. See tests/ModelEffortProof for the terminal and
 page checks. No effort is offered on older images or for other agents.
+
+## Starting with a thinking level (#786)
+
+Store a named model and its level together. For a new task, duplicate, provider
+handover or child request, validate an explicit `modelEffort` against the target
+account's catalog before starting. A duplicate may use its source model. A child
+gets no level from its parent. Omitting the field keeps the CLI's normal choice.
+A level without a model could silently follow a different default after an update,
+so reject that request. Personal and project defaults would also change unrelated
+tasks and are outside this choice.
+
+For a routine, patch the template for future runs only. An empty string clears
+the level. The saved schedule can outlive the account's list, so each new run
+with a level checks its CLI catalog again before the first turn. If that check
+fails or no longer lists the pair, show a notice in the run terminal and start
+with the CLI default. Keep the saved choice for the next run. Checking only at
+edit time would make a later change in the account interrupt unattended work.
+Interactive starts do not wait for this probe.

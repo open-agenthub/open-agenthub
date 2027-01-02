@@ -27,6 +27,7 @@ import SecretGrantsPicker from './SecretGrantsPicker.vue'
 import { notify } from '../lib/toasts.js'
 import SecretConflictNote from './SecretConflictNote.vue'
 import { secretIdsChange, secretOptions, chosenSecrets, secretConflicts } from '../lib/secrets.js'
+import ModelPicker from './ModelPicker.vue'
 import AgentDecisionCard from './AgentDecisionCard.vue'
 import AutoDeleteCard from './AutoDeleteCard.vue'
 import SystemPromptField from './SystemPromptField.vue'
@@ -159,6 +160,7 @@ function reset(session) {
     mcpConfigJson: session.mcpConfigJson || '',
     projectId: session.projectId || '',
     ...defaultAgentForm(session),
+    modelEffort: session.modelEffort || '',
     credentialId: session.credentialId || '',
     accountFailover: session.accountFailover === 'off' ? 'off' : 'auto'
   }
@@ -269,7 +271,9 @@ async function save() {
       // safe to change for a scheduled session. Its schedule patches the CronJob itself;
       // the description ("" clears it) is plain metadata and applies immediately too.
       ? { commitTrailer: f.value.commitTrailer, schedule: f.value.schedule, timeZone: f.value.timeZone, title: f.value.title, description: f.value.description, projectId: f.value.projectId || null, autoApprove: f.value.autoApprove, ...expiry,
+          ...(f.value.modelEffort !== (props.session.modelEffort || '') ? { modelEffort: f.value.modelEffort } : {}),
           ...(f.value.scheduledBrowser !== !!props.session.scheduledBrowser ? { scheduledBrowser: f.value.scheduledBrowser } : {}),
+          ...(f.value.modelEffort !== (props.session.modelEffort || '') ? { modelEffort: f.value.modelEffort } : {}),
           ...(f.value.scheduledBrowser && f.value.uploadSites !== f.value.openedUploadSites
             ? { routineUploadSites: f.value.uploadSites.split('\n').filter(line => line.trim()),
                 expectedRoutineUploadSites: f.value.openedUploadSites.split('\n').filter(Boolean) } : {}),
@@ -367,6 +371,9 @@ async function save() {
       <p class="note" v-if="scheduled">Agent, billing, tool rules and runtime settings cannot be changed here. Duplicate the routine and change them in the copy.</p>
 
       <div v-if="scheduled" class="card sect">
+        <ModelPicker v-if="session.modelName && ['Claude', 'Codex'].includes(session.agent) && session.authMode !== 'CustomEndpoint'"
+          fixed-model :model-value="session.modelName" :agent="session.agent" :auth-mode="session.authMode"
+          :credential-id="session.resolvedCredentialId || session.credentialId" v-model:effort="f.modelEffort" />
         <RoutineFields v-model:schedule="f.schedule" v-model:time-zone="f.timeZone" :saved="session" />
         <RoutineBrowserField v-model="f.scheduledBrowser" v-model:sites="f.uploadSites" :has-sites="!!f.openedUploadSites" :auto-approve="f.autoApprove"
           :updates-runtime="!!session.outdatedImage && !session.scheduledBrowser" :own-image="!!session.image" />

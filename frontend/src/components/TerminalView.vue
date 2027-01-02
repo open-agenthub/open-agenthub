@@ -1423,6 +1423,7 @@ function interruptWorkspaceAgent() {
           </span>
           <ControlHistory v-if="actionsOpen && managesSession && session.mode !== 'Scheduled'" :key="session.id" :id="session.id" />
           <span v-if="repoLabel" class="menu-meta mono">{{ repoLabel }}</span>
+          <span v-if="session.mode === 'Scheduled' && session.modelEffort" class="menu-meta">Scheduled thinking effort · {{ session.modelEffort }}</span>
           <span v-if="session.schedule" class="menu-meta cron">▶ {{ session.schedule }} {{ session.timeZone || 'Etc/UTC' }}</span>
           <!-- Two lines and its own Edit link (#728 review): on a phone the task pushed Edit session
                below the menu's fold. -->

@@ -25,10 +25,12 @@ public static class ModelSwitchPolicy
             row.Capabilities?.ReasoningEfforts?.Contains(level) == true);
 
     public static bool SupportsEffort(SessionRecord session, string effort) =>
-        ModeFor(session) == Live && session.AuthMode != AgentAuthMode.CustomEndpoint &&
-        session.Agent is AgentKind.Claude or AgentKind.Codex &&
+        ModeFor(session) == Live && SupportsStartEffort(session.Agent, session.AuthMode, effort);
+
+    public static bool SupportsStartEffort(AgentKind agent, AgentAuthMode auth, string effort) =>
+        auth != AgentAuthMode.CustomEndpoint && agent is AgentKind.Claude or AgentKind.Codex &&
         (effort is "low" or "medium" or "high" or "xhigh" or "max" ||
-         session.Agent == AgentKind.Codex && effort == "ultra");
+         agent == AgentKind.Codex && effort == "ultra");
 
     public static string ModeFor(SessionRecord session)
     {

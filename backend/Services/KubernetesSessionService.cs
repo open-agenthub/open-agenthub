@@ -1756,6 +1756,9 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         await EnforceUsageLimitAsync(owner, req.Agent, req.AuthMode, req.Mode, ct);
         await SessionSoftLimit.EnsureCanCreateAsync(_store, owner, _maxRunningSessionsPerOwner, ct);
         var credentialId = await ValidateCredentialIdAsync(owner, req.Agent, req.AuthMode, req.CredentialId, ct);
+        if (req.ModelEffort is not null && uiMode == SessionUiMode.Chat)
+            throw new ArgumentException("Thinking effort is unavailable in chat mode.");
+        await ValidateStartEffortAsync(owner, req.Agent, req.AuthMode, credentialId, modelName, req.ModelEffort, ct);
         var gitPatIds = await ValidateGitPatIdsAsync(owner, req.GitPatIds, ct);
         var secretIds = await ValidateSecretIdsAsync(owner, req.ProjectId, req.SecretIds, ct);
         var secretGrants = await ValidateSecretGrantsAsync(owner, (req.SecretGrants ?? []).Concat(
@@ -1792,7 +1795,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             OpenClawApiKeySource = req.Agent == AgentKind.OpenClaw && req.AuthMode == AgentAuthMode.ApiKey
                 ? req.OpenClawApiKeySource
                 : null,
-            ModelEndpointUrl = modelEndpointUrl, ModelName = modelName,
+            ModelEndpointUrl = modelEndpointUrl, ModelName = modelName, ModelEffort = req.ModelEffort,
             CredentialId = credentialId,
             GitPatIdsJson = GitPatSelection.Serialize(gitPatIds),
             SecretIdsJson = SessionSecretSelection.Serialize(secretIds),
@@ -3160,6 +3163,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             if (prompt is not null) operations.Add(new { op = "add", path = ScheduledTemplatePrompt.ValuePath(spec), value = prompt });
             if (repositorySettings is { } use) operations.Add(AgentPodSpecFactory.RepositorySettingsOperation(spec, use));
             if (browser is { } on) operations.AddRange(ScheduledTemplateBrowser.Operations(spec, on));
+            if (record.EffortEdited) operations.AddRange(ScheduledTemplateUpdate.EffortOperations(spec, record.ModelEffort));
             if (record.UploadSitesEdited)
             {
                 const string path = "/spec/jobTemplate/spec/template/metadata/annotations";
@@ -3175,14 +3179,14 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             var runtime = AgentPodSpecFactory.RuntimeImage(record.Agent, ConfiguredRuntimeImages);
             if (string.IsNullOrWhiteSpace(record.Image))
             {
-                if (browser == true || repositorySettings == false || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0))
+                if (record.EffortEdited || browser == true || repositorySettings == false || (record.UploadSitesEdited && record.RoutineUploadSites.Count > 0))
                     operations.AddRange(ScheduledTemplateUpdate.ImageOperations(spec, runtime));
             }
             // An image of its own stays. The runtime that the pod copies into it is the hub's.
-            else if (repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
+            else if (record.EffortEdited || repositorySettings == false) operations.AddRange(ScheduledTemplateUpdate.CopiedRuntimeOperations(spec, runtime));
             // A template of an older hub does not name its runs, and the runtime's answer would be ignored. The browser's
             // operations bring the same variables.
-            if (repositorySettings == false && browser is null) operations.AddRange(ScheduledTemplateUpdate.Operations(spec));
+            if ((record.EffortEdited || repositorySettings == false) && browser is null) operations.AddRange(ScheduledTemplateUpdate.Operations(spec));
             try
             {
                 await _k8s.BatchV1.PatchNamespacedCronJobAsync(new V1Patch(KubernetesJson.Serialize(operations), V1Patch.PatchType.JsonPatch),
@@ -3367,6 +3371,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             }
         }
         var previousAgent = rec.Agent;
+        var previousModel = (rec.AuthMode, rec.CredentialId, rec.ModelName);
         if (req.Agent is { } agent)
             rec.Agent = agent;
         if (req.AuthMode is { } authMode)
@@ -3389,6 +3394,20 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             rec.CredentialId = await ValidateCredentialIdAsync(owner, rec.Agent, rec.AuthMode, req.CredentialId, ct, unchanged: req.CredentialId == rec.CredentialId);
         else if (rec.Agent != previousAgent || !AgentConfiguration.UsesProviderAccount(rec.AuthMode))
             rec.CredentialId = null;
+        if (req.ModelEffort is not null)
+        {
+            if (rec.Mode != SessionMode.Scheduled)
+                throw new ArgumentException("Use the model picker to change a session's thinking level.");
+            var level = req.ModelEffort == "" ? null : req.ModelEffort;
+            await ValidateStartEffortAsync(owner, rec.Agent, rec.AuthMode, rec.ResolvedCredentialId ?? rec.CredentialId, rec.ModelName, level, ct);
+            rec.EffortEdited = rec.ModelEffort != level;
+            rec.ModelEffort = level;
+        }
+        else if (previousAgent != rec.Agent || previousModel != (rec.AuthMode, rec.CredentialId, rec.ModelName))
+        {
+            rec.EffortEdited = true;
+            rec.ModelEffort = null;
+        }
         if (req.GitPatIds is not null)
             rec.GitPatIdsJson = GitPatSelection.Serialize(await ValidateGitPatIdsAsync(owner, req.GitPatIds, ct));
         // Checked against the project the session is in after this update, so moving a session and
@@ -3424,7 +3443,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         // Only a routine has a template; any other session reads the record at its next start.
         var newSettings = req.RepositorySettings is { } use && use != rec.RepositorySettings ? req.RepositorySettings : null;
         var templateSettings = rec.Mode == SessionMode.Scheduled ? newSettings : null;
-        if (newTask is not null || newBrowser is not null || templateSettings is not null || rec.UploadSitesEdited)
+        if (newTask is not null || newBrowser is not null || templateSettings is not null || rec.UploadSitesEdited || (rec.Mode == SessionMode.Scheduled && rec.EffortEdited))
         {
             await PatchScheduledTemplateAsync(rec, newTask, newBrowser, templateSettings, ct);
             rec.Prompt = newTask ?? rec.Prompt;
@@ -4628,7 +4647,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
         NextRunAt = r.Mode == SessionMode.Scheduled ? SessionSchedule.NextRun(r.Schedule, DateTimeOffset.UtcNow, r.TimeZone) : null,
         ProjectId = r.ProjectId, ParentSessionId = r.ParentSessionId, Prompt = r.Prompt, AllowedTools = ParsePolicy(r).AllowedTools,
         Agent = r.Agent, AuthMode = r.AuthMode, OpenClawApiKeySource = r.OpenClawApiKeySource,
-        ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ReportedModel = r.ReportedModel,
+        ModelEndpointUrl = r.ModelEndpointUrl, ModelName = r.ModelName, ModelEffort = r.ModelEffort, ReportedModel = r.ReportedModel,
         RuntimeMcpProblems = r.RuntimeMcpProblems, RuntimeNotices = r.RuntimeNotices, RepositorySettingsReport = r.RepositorySettingsReport,
         CredentialId = r.CredentialId, ResolvedCredentialId = r.ResolvedCredentialId,
         GitPatIds = GitPatSelection.Parse(r.GitPatIdsJson),

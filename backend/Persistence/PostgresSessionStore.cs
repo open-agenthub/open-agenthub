@@ -121,6 +121,7 @@ public sealed class SessionRecord
     public bool ScheduledBrowser { get; set; }
     public StartFiles? StartFiles { get; init; }
     public Dictionary<string, string> RoutineUploadSites { get; set; } = [];
+    internal bool EffortEdited { get; set; }
     internal bool UploadSitesEdited { get; set; }
     /// <summary>The mode the session had before it was converted to interactive; null = never
     /// converted. Display only (docs/session-mode-conversion.md).</summary>
@@ -705,7 +706,7 @@ public sealed class PostgresSessionStore : ISessionStore
                                   auto_delete_after_seconds, auto_delete_from, last_activity_at, converted_from, git_pat_ids,
                                   resolved_credential_id, account_failover, failure_reason, secret_ids, auto_update_runtime_images,
                                   secret_grant_ids, secret_ceiling, mcp_ceiling,
-                                  model_endpoint_url, model_name, cpu_limit, memory_limit, commit_trailer, scheduled_browser, repository_settings, routine_upload_sites, start_files)
+                                  model_endpoint_url, model_name, model_effort, cpu_limit, memory_limit, commit_trailer, scheduled_browser, repository_settings, routine_upload_sites, start_files)
             SELECT @id, @owner, @title, @description, @mode, @uiMode, @repo, @sched, @zone, @agentSessionId, @agent, @authMode,
                     @openClawApiKeySource, @policy,
                     @status, @qp, @tok, @image, @root, @cpu, @memory,
@@ -713,7 +714,7 @@ public sealed class PostgresSessionStore : ISessionStore
                     @autoDeleteAfter, @autoDeleteFrom, @lastActivity, @convertedFrom, @gitPatIds,
                     @resolvedCredentialId, @accountFailover, @failureReason, @secretIds, @autoUpdateRuntimeImages,
                     @secretGrantIds, @secretCeiling, @mcpCeiling,
-                    @modelEndpointUrl, @modelName, @cpuLimit, @memoryLimit, @trailer, @browser, @repositorySettings, @uploadSites::jsonb, @startFiles::jsonb
+                    @modelEndpointUrl, @modelName, @modelEffort, @cpuLimit, @memoryLimit, @trailer, @browser, @repositorySettings, @uploadSites::jsonb, @startFiles::jsonb
             WHERE @project IS NULL OR EXISTS (SELECT 1 FROM entered)
                 OR EXISTS (SELECT 1 FROM sessions WHERE id = @id AND project_id = @project)
             ON CONFLICT (id) DO UPDATE SET
@@ -734,7 +735,8 @@ public sealed class PostgresSessionStore : ISessionStore
                 agent = EXCLUDED.agent, auth_mode = EXCLUDED.auth_mode,
                 openclaw_api_key_source = EXCLUDED.openclaw_api_key_source,
                 model_endpoint_url = EXCLUDED.model_endpoint_url, model_name = EXCLUDED.model_name,
-                model_effort = CASE WHEN sessions.model_name IS NOT DISTINCT FROM EXCLUDED.model_name
+                model_effort = CASE WHEN @effortEdited THEN EXCLUDED.model_effort
+                    WHEN sessions.model_name IS NOT DISTINCT FROM EXCLUDED.model_name
                     AND sessions.agent = EXCLUDED.agent THEN sessions.model_effort END,
                 credential_id = EXCLUDED.credential_id,
                 git_pat_ids = EXCLUDED.git_pat_ids,
@@ -1358,6 +1360,8 @@ public sealed class PostgresSessionStore : ISessionStore
         cmd.Parameters.AddWithValue("secretCeiling", (object?)r.SecretCeilingJson ?? DBNull.Value);
         cmd.Parameters.AddWithValue("mcpCeiling", (object?)r.McpCeilingJson ?? DBNull.Value);
         cmd.Parameters.AddWithValue("modelEndpointUrl", (object?)r.ModelEndpointUrl ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("modelEffort", (object?)r.ModelEffort ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("effortEdited", r.EffortEdited);
         cmd.Parameters.AddWithValue("modelName", (object?)r.ModelName ?? DBNull.Value);
         cmd.Parameters.AddWithValue("created", r.CreatedAt);
         cmd.Parameters.AddWithValue("autoDeleteAfter", (object?)r.AutoDeleteAfterSeconds ?? DBNull.Value);

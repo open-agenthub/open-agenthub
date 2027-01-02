@@ -49,7 +49,7 @@ const listed = computed(() => models.value.find(m => m.id === shown.value) ||
   models.value.find(m => m.resolvedId === shown.value))
 const highlighted = computed(() => listed.value?.id || shown.value)
 const label = computed(() => listed.value?.label || shown.value || 'CLI default')
-const levelNames = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max', ultra: 'Ultra' }
+import { levelNames } from '../../lib/thinking-levels.js'
 const effortModel = computed(() => {
   const active = listed.value || (!shown.value && models.value.find(row => row.isDefault))
   // The picker's "default" is not a startup model id.

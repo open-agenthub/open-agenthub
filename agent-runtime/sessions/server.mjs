@@ -81,6 +81,8 @@ const createSchema = z.object({
   // which stored git tokens it gets, as comma-separated ids — text, not an array, so an
   // already-connected client's call does not fail schema validation (see credentials.mjs).
   // Omitted or "*" = the default token of each host, "none" = no token; at most one per host.
+  modelName: z.string().min(1).max(200).optional(),
+  modelEffort: z.string().min(1).describe('Thinking level offered for this named model. Higher levels take longer and use more of your allowance.').optional(),
   credentialId: z.string().max(64).optional(),
   gitPatIds: z.string().max(4096).optional(),
   // Which of this session's secrets (secrets_list → id) the child gets, comma-separated; omitted =

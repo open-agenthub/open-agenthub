@@ -118,6 +118,7 @@ public sealed partial class KubernetesSessionService
         if (target.AuthMode == AgentAuthMode.ApiKey && !await HasSecretKeyAsync(CredsSecretName(source.Owner),
                 target.Agent == AgentKind.Claude ? "anthropic_api_key" : "openai_api_key", ct))
             throw new ProviderReplacementRefusedException("Store the target provider API key before switching.");
+        await ValidateStartEffortAsync(source.Owner, target.Agent, target.AuthMode, credential, model, target.ModelEffort, ct);
         return target with { CredentialId = credential, ModelEndpointUrl = url, ModelName = model };
     }
 

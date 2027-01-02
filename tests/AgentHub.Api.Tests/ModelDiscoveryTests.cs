@@ -345,6 +345,43 @@ public class ModelDiscoveryTests
 
     // ---------- fakes ----------
 
+    [PostgreSqlFact]
+    public async Task ScheduledEffortFollowsTheNamedModelIntoTheNextRun()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.ModelName = "opus";
+        rig.Record.ModelEffort = "high";
+        rig.Record.ProjectId = null;
+        await db.Sessions.UpsertAsync(rig.Record);
+        Assert.Equal("high", (await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
+        var catalogs = new Store();
+        var model = new CatalogModel { Id = "opus", Capabilities = new() { ReasoningEfforts = ["high", "max"] } };
+        await catalogs.PutAsync(ModelCatalogKey.ForSession(rig.Record), Catalog() with { Models = [model] }, DateTimeOffset.UtcNow);
+        var service = rig.CreateService(db, catalogs: catalogs);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "medium" }));
+        var info = await service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "max" });
+        Assert.Equal("max", info.ModelEffort);
+        Assert.Equal("max", rig.TemplateEnvValue("AGENTHUB_MODEL_EFFORT"));
+        Assert.Equal("max", (await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
+        await service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "high" });
+        Assert.Equal("high", rig.TemplateEnvValue("AGENTHUB_MODEL_EFFORT"));
+        await service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "" });
+        Assert.DoesNotContain("AGENTHUB_MODEL_EFFORT", rig.TemplateEnvNames);
+        Assert.Null((await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
+    }
+
+    [Fact]
+    public void ACopyOnlyUsesAnExplicitThinkingLevel()
+    {
+        var source = Record(AgentKind.Codex, AgentAuthMode.ApiKey, "one");
+        source.ModelEffort = "high";
+        var copy = new DuplicateSessionRequest("Copy", null, false);
+        Assert.Null(SessionDuplication.CopyableRequest(source, copy).ModelEffort);
+        var changed = SessionDuplication.CopyableRequest(source, copy with { ModelName = "two", ModelEffort = "low" });
+        Assert.Equal(("two", "low"), (changed.ModelName, changed.ModelEffort));
+    }
+
     private static ModelCatalog Catalog(params string[] ids) =>
         new() { State = "ok", Verified = true, Models = ids.Select(id => new CatalogModel { Id = id }).ToList() };
 

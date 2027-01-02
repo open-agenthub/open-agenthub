@@ -411,6 +411,7 @@ public record CreateSessionRequest
     public string? ModelEndpointUrl { get; init; }
     /// <summary>The model id the endpoint serves; required with CustomEndpoint.</summary>
     public string? ModelName { get; init; }
+    public string? ModelEffort { get; init; }
     /// <summary>
     /// Which stored provider login (account) a Subscription session mounts. Null means the
     /// default account, resolved at every start — so a default changed later applies to the next
@@ -607,6 +608,7 @@ public record UpdateSessionRequest
     public string? ModelEndpointUrl { get; init; }
     /// <summary>Model for the next start; null = unchanged.</summary>
     public string? ModelName { get; init; }
+    public string? ModelEffort { get; init; }
     /// <summary>Provider account for the next start; null = unchanged, empty string = back to the
     /// default account. A running session is switched live through the credential endpoint instead.</summary>
     public string? CredentialId { get; init; }
@@ -726,7 +728,7 @@ public sealed record DuplicateSessionRequest(string Title, string? ProjectId, bo
     List<string>? GitPatIds = null, string? AccountFailover = null,
     List<string>? SecretIds = null, List<SessionSecretAccess>? SecretGrants = null,
     string? Cpu = null, string? Memory = null, string? CpuLimit = null, string? MemoryLimit = null,
-    string? Prompt = null);
+    string? Prompt = null, string? ModelName = null, string? ModelEffort = null);
 
 public static class SessionDuplication
 {
@@ -786,8 +788,9 @@ public static class SessionDuplication
             ModelEndpointUrl = authMode == AgentAuthMode.CustomEndpoint ? source.ModelEndpointUrl : null,
             // A chosen provider model follows the copy while agent and endpoint-ness stay; another
             // agent's or an endpoint's id would be wrong for the new configuration.
-            ModelName = (authMode == AgentAuthMode.CustomEndpoint) == (source.AuthMode == AgentAuthMode.CustomEndpoint)
-                && (authMode == AgentAuthMode.CustomEndpoint || agent == source.Agent) ? source.ModelName : null,
+            ModelEffort = request.ModelEffort,
+            ModelName = request.ModelName ?? ((authMode == AgentAuthMode.CustomEndpoint) == (source.AuthMode == AgentAuthMode.CustomEndpoint)
+                && (authMode == AgentAuthMode.CustomEndpoint || agent == source.Agent) ? source.ModelName : null),
             Policy = request.Policy ?? DeserializeOptional<AgentPolicy>(source.AgentPolicyJson),
             // An explicit structured policy, including an empty default-deny policy,
             // supersedes legacy AllowedTools instead of rehydrating it later.
@@ -934,6 +937,7 @@ public record SessionInfo
     /// <summary>The self-hosted endpoint; set only for CustomEndpoint. Never carries the key.</summary>
     public string? ModelEndpointUrl { get; init; }
     public string? ModelName { get; init; }
+    public string? ModelEffort { get; init; }
     /// <summary>The provider account this session is pinned to; null = the default account.</summary>
     public string? CredentialId { get; init; }
     /// <summary>The account the last start mounted — what an unpinned session actually runs on

@@ -821,3 +821,16 @@ it('allows a start without browser storage and explains when Cancel is too late 
   expect(mocks.api.createSession).toHaveBeenCalledTimes(1)
   wrapper.unmount()
 })
+
+it.each(['Scheduled', 'Interactive'])('sends the explicit model and level on a %s start', async initialMode => {
+  const wrapper = await page({ initialMode })
+  await wrapper.get('[data-new-task]').setValue('Write the report')
+  const agent = wrapper.getComponent({ name: 'AgentDecisionCard' })
+  agent.vm.$emit('update:modelName', 'opus')
+  await flushPromises()
+  agent.vm.$emit('update:modelEffort', 'max')
+  await flushPromises()
+  await submit(wrapper)
+  expect(sent()).toMatchObject({ modelName: 'opus', modelEffort: 'max' })
+  wrapper.unmount()
+})
