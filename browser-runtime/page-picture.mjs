@@ -327,6 +327,9 @@ async function inTime(work, limit) {
   finally { timer.abort(); }
 }
 
+// Undefined if the browser does not say it. The error of the picture itself says more, so that one comes first.
+const zoomOf = async part => (await part?.session.send('Page.getLayoutMetrics').catch(() => undefined))?.cssVisualViewport.zoom;
+
 // Nothing was typed, so nothing is looked for. But without the style Chromium cuts off the right edge, and the scrollbar
 // does not come back to the person's view (#1183).
 async function takePlain(page, take, fullPage, isLate) {
@@ -339,15 +342,17 @@ async function takePlain(page, take, fullPage, isLate) {
       hidden = true;
       await runInMain(part, hideScrollbarInPage);
     }
-  } catch { /* The picture is worth more than its edge, and its own error says more than this one. */ }
+  } catch { /* Without the sheet only the edge is missing. The zoom is asked for below, and the picture's own error says more. */ }
   // Nobody waits for it any more, and it would hold up the next one.
   try {
+    const before = await zoomOf(part);
     if (isLate()) return undefined;
     const picture = await take();
     // Playwright cuts a picture of a page that the person zoomed at the wrong place: at 150 % the right and the lower
     // third are missing, and nothing shows it.
-    const metrics = await part?.session.send('Page.getLayoutMetrics').catch(() => undefined);
-    if (metrics && metrics.cssVisualViewport.zoom !== 1) throw new Error(ZOOMED);
+    const zooms = [before, await zoomOf(part)];
+    if (zooms.some(zoom => zoom !== undefined && zoom !== 1)) throw new Error(ZOOMED);
+    if (zooms.includes(undefined)) throw new Error(UNCHECKED);
     return picture;
   }
   finally {

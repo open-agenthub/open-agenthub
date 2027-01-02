@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stretches } from '../page-picture.mjs';
+import { stretches, takeCovered } from '../page-picture.mjs';
 import { PageText } from '../page-text.mjs';
 
 const pageText = new PageText();
@@ -32,4 +32,24 @@ test('a page with endless text is given up, and others get their turn meanwhile'
   } finally { clearInterval(timer); }
   assert.ok(performance.now() - started < 2000);
   assert.ok(turns > 5, `${turns} turns`);
+});
+
+test('no picture when the browser does not say whether the page is zoomed, also if nothing was typed', async () => {
+  const pageWith = answers => ({ context: () => ({ newCDPSession: async () => ({
+    send: async method => {
+      if (method !== 'Page.getLayoutMetrics') throw new Error('not in this test');
+      const zoom = answers.shift();
+      if (zoom === undefined) throw new Error('no answer');
+      return { cssVisualViewport: { zoom } };
+    },
+    detach: async () => {},
+  }) }) });
+  const picture = (answers, take = async () => 'picture') => takeCovered(new PageText(), pageWith(answers), take);
+  assert.equal(await picture([1, 1]), 'picture');
+  await assert.rejects(picture([undefined, 1]), { message: 'browser_picture_unchecked' });
+  await assert.rejects(picture([1, undefined]), { message: 'browser_picture_unchecked' });
+  await assert.rejects(picture([1.5, undefined]), { message: 'browser_picture_zoomed' });
+  await assert.rejects(takeCovered(new PageText(), { context: () => ({ newCDPSession: async () => { throw new Error('closed'); } }) }, async () => 'picture'),
+    { message: 'browser_picture_unchecked' });
+  await assert.rejects(picture([undefined, undefined], async () => { throw new Error('its own error'); }), { message: 'its own error' });
 });

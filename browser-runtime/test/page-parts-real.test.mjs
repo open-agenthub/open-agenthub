@@ -233,6 +233,12 @@ test('real browser: a zoomed page gets no picture', {
     }
   }
   assert.equal(await tab.evaluate(() => document.adoptedStyleSheets.length), 0);
+  // Set back, or zoomed, while the picture is taken.
+  for (const [from, to] of [[1.5, 1], [1, 1.5]]) {
+    await zoom(from);
+    const meanwhile = async () => { const picture = await tab.screenshot(); await zoom(to); return picture; };
+    await assert.rejects(takeCovered(nothing, tab, meanwhile), { message: 'browser_picture_zoomed' }, `from ${from} to ${to}`);
+  }
   await zoom(1);
   await tab.setContent(shown);
   for (const [name, take] of Object.entries(pictures(pageText))) assert.equal(await red(await take()), 0, name);

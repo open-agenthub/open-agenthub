@@ -226,8 +226,9 @@ ends in a timeout after 20 seconds, and the sheet goes as soon as the page answe
 When the person zooms a page (Ctrl and +), Playwright still cuts the picture by the page's own measures. At 150 % the
 right and the lower third are missing, in the view, in the whole page and in its parts, and the picture looks complete.
 The places for covering secrets would be wrong too. So there is no picture, whether a secret was typed or not, and the
-agent is told to ask for a zoom of 100 % or to read the text (`browser_picture_zoomed`). A zoom in a style sheet, and
-another scale of the screen, are not affected.
+agent is told to ask for a zoom of 100 % or to read the text (`browser_picture_zoomed`). The zoom is read before and
+after the picture. If the browser does not say it, there is no picture either (`browser_picture_unchecked`). A zoom in a
+style sheet, and another scale of the screen, are not affected.
 
 - *Rejected: a note beside the picture.* A model can overlook it and take the missing part for an empty one.
 - *Rejected: setting the zoom back for the picture.* The person would see the page jump.
