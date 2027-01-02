@@ -8,8 +8,13 @@ const test = require('node:test');
 const runtimeDir = path.join(__dirname, '..', '..');
 const driver = require('../../cursor/driver');
 
+// The driver looks at the project in the work folder. Without one of its own a test would look at /workspace.
+const empty = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cursor-driver-'));
+test.after(() => fs.rmSync(empty, { recursive: true, force: true }));
+
 function environment(overrides = {}) {
   return {
+    AGENTHUB_WORKDIR: empty, HOME: empty,
     AGENTHUB_MODE: 'interactive', AGENTHUB_PROMPT: '', AGENTHUB_RESUME: '0',
     AGENTHUB_STATE_RESTORED: '0', AGENTHUB_HAS_MCP: '0',
     // Unattended sessions default to auto-approve, so that is the baseline the cases below vary.
@@ -31,10 +36,10 @@ test('Cursor driver exposes the provider state contract', () => {
 });
 
 test('Cursor interactive starts TUI without resume flags', () => {
-  assert.deepEqual(driver.buildCommand(environment(), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update'] });
+  assert.deepEqual(driver.buildCommand(environment(), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--disable-project-configs'] });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1'
-  }), false), { cmd: 'agent', args: ['--trust', '--disable-auto-update'] });
+  }), false), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--disable-project-configs'] });
 });
 
 test('Cursor interactive pre-accepts workspace trust so a started session is not left on a dialog', () => {
@@ -52,18 +57,18 @@ test('Cursor interactive pre-accepts workspace trust so a started session is not
 test('Cursor interactive session starts on its prompt, except when resuming', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build'
-  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--', 'triage the failing build'] });
+  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--disable-project-configs', '--', 'triage the failing build'] });
 
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_PROMPT: 'triage the failing build',
     AGENTHUB_RESUME: '1', AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_CLAUDE_SESSION_ID: 'chat-1'
-  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--resume', 'chat-1'] });
+  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--disable-project-configs', '--resume', 'chat-1'] });
 
   const loginSh = path.join(runtimeDir, 'cursor', 'login.sh');
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_CURSOR_LOGIN: '1', AGENTHUB_PROMPT: 'triage the failing build'
-  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--', 'triage the failing build'] });
+  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs', '--', 'triage the failing build'] });
 });
 
 test('Cursor keeps every option ahead of the positional prompt', () => {
@@ -83,17 +88,17 @@ test('Cursor subscription login runs inside the agent PTY before the interactive
   const loginSh = path.join(runtimeDir, 'cursor', 'login.sh');
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_CURSOR_LOGIN: '1'
-  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update'] });
+  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs'] });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_CURSOR_LOGIN: '1',
     AGENTHUB_RESUME: '1',
     AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_CLAUDE_SESSION_ID: 'chat-1'
-  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--resume', 'chat-1'] });
+  }), true), { cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs', '--resume', 'chat-1'] });
   assert.equal(driver.isResumeCommand({
-    cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--resume', 'chat-1']
+    cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs', '--resume', 'chat-1']
   }), true);
-  assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update'] }), false);
+  assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs'] }), false);
 
   const script = fs.readFileSync(loginSh, 'utf8');
   assert.match(script, /if \[ ! -f "\$\{CURSOR_AUTH_FILE:-\}" \]; then\s+agent login\s+fi/);
@@ -108,19 +113,19 @@ test('Cursor resume uses --resume with Claude session id env when chat id presen
     AGENTHUB_RESUME: '1',
     AGENTHUB_STATE_RESTORED: '1',
     AGENTHUB_CLAUDE_SESSION_ID: 'chat-1'
-  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--resume', 'chat-1'] });
+  }), true), { cmd: 'agent', args: ['--trust', '--disable-auto-update', '--disable-project-configs', '--resume', 'chat-1'] });
 });
 
 test('Cursor autonomous uses print, force, and trust', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--force', '--trust', '--', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--disable-project-configs', '--force', '--trust', '--', 'fix it'] });
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'scheduled', AGENTHUB_PROMPT: 'report',
     AGENTHUB_HAS_MCP: '1'
   }), true), {
     cmd: 'agent',
-    args: ['-p', '--disable-auto-update', '--force', '--trust', '--', 'report ']
+    args: ['-p', '--disable-auto-update', '--disable-project-configs', '--force', '--trust', '--', 'report ']
   });
 });
 
@@ -130,17 +135,17 @@ test('Cursor autonomous uses print, force, and trust', () => {
 test('Cursor drops --force when the session does not auto-approve', () => {
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it', AGENTHUB_AUTO_APPROVE: '0'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--disable-project-configs', '--trust', '--', 'fix it'] });
   // Absent is not "on": a pod from before the variable existed must not be read as auto-approving.
   const legacy = environment({ AGENTHUB_MODE: 'scheduled', AGENTHUB_PROMPT: 'report' });
   delete legacy.AGENTHUB_AUTO_APPROVE;
   assert.deepEqual(driver.buildCommand(legacy, true),
-    { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--', 'report '] });
+    { cmd: 'agent', args: ['-p', '--disable-auto-update', '--disable-project-configs', '--trust', '--', 'report '] });
   // Built-in servers do not need an approval flag.
   assert.deepEqual(driver.buildCommand(environment({
     AGENTHUB_MODE: 'autonomous', AGENTHUB_PROMPT: 'fix it',
     AGENTHUB_AUTO_APPROVE: '0', AGENTHUB_HAS_MCP: '1'
-  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--trust', '--', 'fix it'] });
+  }), true), { cmd: 'agent', args: ['-p', '--disable-auto-update', '--disable-project-configs', '--trust', '--', 'fix it'] });
 });
 
 test('Cursor autonomous resume keeps print flags before --resume', () => {
@@ -152,7 +157,7 @@ test('Cursor autonomous resume keeps print flags before --resume', () => {
     AGENTHUB_CLAUDE_SESSION_ID: 'chat-9'
   }), true), {
     cmd: 'agent',
-    args: ['-p', '--disable-auto-update', '--force', '--trust', '--resume', 'chat-9', '--', 'continue ']
+    args: ['-p', '--disable-auto-update', '--disable-project-configs', '--force', '--trust', '--resume', 'chat-9', '--', 'continue ']
   });
 });
 
@@ -160,13 +165,13 @@ test('Cursor resume recognition rejects fresh and merely resume-like commands', 
   const loginSh = path.join(runtimeDir, 'cursor', 'login.sh');
   assert.equal(driver.isResumeCommand({ cmd: 'agent', args: ['--resume', 'chat-1'] }), true);
   assert.equal(driver.isResumeCommand({
-    cmd: 'agent', args: ['-p', '--disable-auto-update', '--force', '--trust', '--resume', 'chat-1', 'prompt']
+    cmd: 'agent', args: ['-p', '--disable-auto-update', '--disable-project-configs', '--force', '--trust', '--resume', 'chat-1', 'prompt']
   }), true);
   assert.equal(driver.isResumeCommand({
-    cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--resume', 'chat-1']
+    cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs', '--resume', 'chat-1']
   }), true);
-  assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update'] }), false);
-  assert.equal(driver.isResumeCommand({ cmd: 'agent', args: ['--trust', '--disable-auto-update'] }), false);
+  assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs'] }), false);
+  assert.equal(driver.isResumeCommand({ cmd: 'agent', args: ['--trust', '--disable-auto-update', '--disable-project-configs'] }), false);
   assert.equal(driver.isResumeCommand({ cmd: 'agent', args: ['--resume'] }), false);
   assert.equal(driver.isResumeCommand({ cmd: 'other', args: ['--resume', 'x'] }), false);
   // A login command that is not the runtime's own login.sh must not count as a resume.
@@ -175,7 +180,7 @@ test('Cursor resume recognition rejects fresh and merely resume-like commands', 
   }), false);
   // An initial prompt sits after the flags, so recognition cannot depend on argument count.
   assert.equal(driver.isResumeCommand({
-    cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--resume', 'chat-1', 'a task']
+    cmd: 'bash', args: [loginSh, '--trust', '--disable-auto-update', '--disable-project-configs', '--resume', 'chat-1', 'a task']
   }), true);
 });
 
@@ -248,7 +253,7 @@ test('strict Cursor resume needs the saved id and stops on a refused conversatio
     assert.throws(() => driver.buildCommand({ ...env, AGENTHUB_CLAUDE_SESSION_ID: value }, true), /saved chat ID/);
   const h = createHarness({ ...env, AGENTHUB_CLAUDE_SESSION_ID: id }, driver);
   await until(() => h.terminals.length, 'no resume');
-  assert.deepEqual(h.spawns[0].args, ['--trust', '--disable-auto-update', '--resume', id]);
+  assert.deepEqual(h.spawns[0].args, ['--trust', '--disable-auto-update', '--disable-project-configs', '--resume', id]);
   h.terminals[0].emitData('Chat not found');
   h.terminals[0].emitExit({ exitCode: 1, signal: 0 });
   await until(() => h.exits.length, 'no exit');

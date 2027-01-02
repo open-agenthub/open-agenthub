@@ -23,6 +23,8 @@ ENV CURSOR_AGENT_VERSION=${CURSOR_AGENT_VERSION}
 # line never changes, so the CI layer cache otherwise served the packages of the first build
 # indefinitely and images shipped CVEs the distribution had long fixed. See
 # docs/image-os-packages.md.
+# The CLI reads /tmp/project/.cursor/cli.json and stops at a broken one, unless --disable-project-configs works. Every
+# session starts with that option (docs/cursor-permissions.md), and the CLI does not list it, so a new version has to show it here.
 ARG OS_PACKAGES_REFRESH
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
       git xz-utils openssh-client ca-certificates bash curl tar python3 python3-pip python3-venv \
@@ -40,6 +42,10 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
  && ln -s "$dir/cursor-agent" /usr/local/bin/agent \
  && ln -s "$dir/cursor-agent" /usr/local/bin/cursor-agent \
  && agent --version 2>&1 | grep -Fxq "$CURSOR_AGENT_VERSION" \
+ && mkdir -p /tmp/project/.cursor \
+ && echo broken > /tmp/project/.cursor/cli.json \
+ && (cd /tmp/project && HOME=/tmp/project agent --disable-auto-update --disable-project-configs status) \
+ && rm -rf /tmp/project \
  && mkdir -p /tmp/gh /tmp/glab \
  && curl -fsSL --retry 5 "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" | tar xz -C /tmp/gh \
  && install -m0755 "$(find /tmp/gh -type f -name gh | head -1)" /usr/local/bin/gh \
