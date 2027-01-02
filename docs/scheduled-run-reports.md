@@ -73,7 +73,8 @@ Proven on a real API server with routines made by the 1.40.0 code (`tests/Schedu
 - Two runs that name none are not told apart, as before.
 - A late report of an older image can still replace the status of a newer run, if it is held until that
   run has begun and ended. This needs a routine whose image was changed just before.
-- While hubs are being replaced, an old one still writes without this check.
+- While hubs are being replaced, an old one still writes without this check. It can also record a run without
+  forgetting the message of the run before, so that of a very short run can still get lost (#1146) until all hubs are new.
 - Usage, transcripts and files are not covered. Sessions of other modes behave as before.
 
 ## Rejected
