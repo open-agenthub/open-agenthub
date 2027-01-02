@@ -1301,10 +1301,10 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
         sessions.question_title, sessions.parent_session_id, sessions.agent, sessions.ui_mode,
         sessions.execution_generation, sessions.provider_switch_pending, sessions.auth_mode, sessions.time_zone,
         EXISTS (SELECT 1 FROM jsonb_each_text(sessions.terminal_approvals) WHERE value::timestamptz > now()), sessions.reported_model,
-        sessions.auto_delete_after_seconds, sessions.auto_delete_from, sessions.last_activity_at, sessions.agent_working_at
+        sessions.auto_delete_after_seconds, sessions.auto_delete_from, sessions.last_activity_at, sessions.agent_working_at, sessions.run_stop
         """;
     // The first column a query adds after SessionColumns.
-    private const int AfterSession = 33;
+    private const int AfterSession = 34;
 
     private static SessionRecord MapSession(NpgsqlDataReader reader) => new()
     {
@@ -1324,6 +1324,7 @@ public sealed class SessionShareStore : ISessionAccessStore, ISessionMcpPolicyRe
         AutoDeleteAfterSeconds = reader.IsDBNull(29) ? null : reader.GetInt32(29),
         AutoDeleteFrom = reader.IsDBNull(30) ? null : reader.GetString(30),
         LastActivityAt = reader.IsDBNull(31) ? reader.GetDateTime(10) : reader.GetDateTime(31),
+        RunStop = reader.IsDBNull(33) ? null : JsonSerializer.Deserialize<RunStop>(reader.GetString(33)),
         AgentWorkingAt = reader.IsDBNull(32) ? null : reader.GetDateTime(32),
         CallbackToken = reader.GetString(9),
         CreatedAt = reader.GetDateTime(10),

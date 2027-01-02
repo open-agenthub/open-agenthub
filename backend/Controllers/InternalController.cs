@@ -55,6 +55,7 @@ public sealed class InternalController : AgentResponseController
     private readonly ICompletionObserver[] _observers;
     private readonly DecisionRequestService? _decisions;
     private readonly RunReports? _runs;
+    private readonly RunStops? _stops;
     private readonly RunBlocks? _blocks;
     private readonly AccountNotices? _accountNotices;
 
@@ -70,11 +71,12 @@ public sealed class InternalController : AgentResponseController
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
         DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
-        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null)
+        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null, RunStops? stops = null)
     {
         _accountNotices = accountNotices;
         _deliveries = deliveries;
         _runs = runs;
+        _stops = stops;
         _blocks = blocks;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedChatRelay).ToArray();
@@ -186,7 +188,7 @@ public sealed class InternalController : AgentResponseController
     /// <summary>The session agent's report that a run starts or has ended.</summary>
     /// <param name="Summary">What an unattended run answered, when its transcript ends with the skill reminder's
     /// turn and its last text is no longer that (#1090). Older runtimes do not send it.</param>
-    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null);
+    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null, string? StopId = null);
     /// <summary>A hook's "the agent waits" notification, relayed to the chat bridges.</summary>
     /// <param name="Message">What the relays post.</param>
     /// <param name="Event">The relay event, "question" for every hook today.</param>
@@ -239,7 +241,16 @@ public sealed class InternalController : AgentResponseController
         if (rec is null) return Unauthorized();
         if (rec.Mode == SessionMode.Scheduled && _runs is not null) return await RunStatusAsync(rec, body, _runs, ct);
 
-        await _store.UpdateStatusAsync(id, body.Status, ct);
+        if (body.StopId is not null)
+        {
+            if (_stops is null || body.Status != SessionStatus.Succeeded || Uid("X-Agent-Launch") is not { } launch)
+                return NoContent();
+            var stop = rec.RunStop is { } pending && pending.Id == body.StopId && pending.Launch == launch ? pending : null;
+            var confirmed = await _stops.FinishAsync(rec, launch, stop, ct);
+            if (confirmed is null) return NoContent();
+            if (!confirmed.Value) body = body with { StopId = null };
+        }
+        else await _store.UpdateStatusAsync(id, body.Status, ct);
         if (body.Status == "Running" && _completions is not null)
             await _completions.ResetAsync(id, true, ct);
         if (body.Status is "Succeeded" or "Failed")
@@ -257,6 +268,7 @@ public sealed class InternalController : AgentResponseController
                     await _completions!.QueueAsync(rec, platform, text, ct, new(Failed: body.Status == "Failed"));
             }
             await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+                body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
                 body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: unattended);
         }
         return NoContent();
@@ -266,14 +278,17 @@ public sealed class InternalController : AgentResponseController
     private async Task<IActionResult> RunStatusAsync(SessionRecord rec, StatusBody body, RunReports runs, CancellationToken ct)
     {
         var ends = body.Status is "Succeeded" or "Failed";
+        if (body.StopId is not null && (body.Status != SessionStatus.Succeeded ||
+            rec.RunStop is not { } stop || stop.Id != body.StopId || stop.Launch != Run || stop.Pod != PodUid))
+            body = body with { StopId = null };
         // Whatever the agent's exit code says: its task was not done.
-        var blocked = ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
+        var blocked = body.StopId is null && ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
         if (blocked is not null) body = body with { Status = "Failed", Reason = blocked };
         // The runtime then ends with an error code, so that the Job counts as failed as well.
         IActionResult Answer() => blocked is null ? NoContent() : Ok(new { status = "Failed" });
         var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
         bool applied;
-        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null, blocked), ct); }
+        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null, blocked, body.StopId), ct); }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
         if (!applied || !ends) return Answer();
         // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
@@ -284,12 +299,15 @@ public sealed class InternalController : AgentResponseController
             && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
             await _browsers.StopLeaseAsync(rec.Id, lease.LeaseId, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+            body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
             body.Status == "Succeeded" ? "Task completed." : blocked ?? "Session failed.", CancellationToken.None, skipChat: _completions is not null);
         return Answer();
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
     {
+        if (body.StopId is not null && rec.RunStop is { } stop)
+            return await CompletionNoticesAsync(rec, $"Stopped by {stop.Person}", null, null, ct);
         if (body.Status == "Succeeded" && !string.IsNullOrWhiteSpace(body.Summary))
             return await CompletionNoticesAsync(rec, "done", body.Summary, null, ct);
         // Only a blocked run fails with an answer of its own.
