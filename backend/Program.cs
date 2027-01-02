@@ -308,6 +308,7 @@ builder.Services.AddHttpClient(AgentHub.Api.Chat.Telegram.TelegramOptions.HttpCl
 var signalOpts = builder.Configuration.GetSection("Chat:Signal").Get<AgentHub.Api.Chat.Signal.SignalOptions>() ?? new();
 builder.Services.AddSingleton(signalOpts);
 builder.Services.AddSingleton<AgentHub.Api.Chat.Signal.SignalClient>();
+AgentHub.Api.Chat.Signal.SignalClient.AddHttpClient(builder.Services);
 builder.Services.AddSingleton<AgentHub.Api.Chat.ChatLinkCodeStore>();
 builder.Services.AddSingleton(sp => new AgentHub.Api.Chat.ChatTitles(sp.GetRequiredService<ISessionService>));
 builder.Services.AddSingleton<AgentHub.Api.Chat.Telegram.TelegramConversationFactory>();
