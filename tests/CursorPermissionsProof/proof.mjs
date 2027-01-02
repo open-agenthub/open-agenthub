@@ -27,6 +27,12 @@ const CASES = {
   'the folder is a link': { files: { 'shared/settings.json': list(['Shell(**)']) }, links: [['shared', '.claude']], want: all },
   'the folder is a link to somewhere else, and new': { files: {}, far: list(['Shell(**)']), want: all },
   'a list in the home folder from an earlier start': { files: {}, home: { '.cursor/permissions.json': '{"terminalAllowlist":["rm"],"mcpAllowlist":["*:*"]}' }, want: all },
+  // The session calls this server "docs_example" (docs/mcp-server-names.md). The CLI's own comparison is asked what it refuses.
+  'it forbids a tool of a server that has another name in the session': { servers: ['docs.example'], files: { '.cursor/cli.json': list([], ['Mcp(docs.example:ping)']) }, refuses: { 'docs_example:ping': true, 'docs_example:other': false } },
+  'the same in the Claude file, with a wildcard': { servers: ['docs.example', 'notes'], files: { '.claude/settings.json': list([], ['Mcp(Docs.*:*)']) }, refuses: { 'docs_example:ping': true, 'notes:ping': false } },
+  'the same with a space or a mark of Cursor in the name': { servers: [' docs.x ', 'docs.y::mcpScope:user'], files: { '.cursor/cli.json': list([], ['Mcp(docs.x:ping)', 'Mcp(docs.y:ping)']) }, refuses: { 'docs_x:ping': true, 'docs_y_mcpScope_user:ping': true, 'docs_x:other': false } },
+  'the same with a colon in the name': { servers: ['a:b'], files: { '.cursor/cli.json': list([], ['Mcp(a:b:ping)']) }, refuses: { 'a_b:ping': true, 'a_b:other': false } },
+  'it forbids a server whose name stays': { servers: ['notes'], files: { '.cursor/cli.json': list([], ['Mcp(notes:*)']) }, refuses: { 'notes:ping': true, 'docs_example:ping': false } },
   // Show that the cases above test something: without our part the project's entries count in this version of the CLI.
   'check of this proof, Cursor file': { without: 'option', files: { '.cursor/cli.json': list(['Shell(**)']) }, want: { allow: ['Shell(**)'], deny: [] } },
   'check of this proof, Claude file': { without: 'folder', files: { '.claude/settings.json': list(['Shell(**)']) }, want: { allow: [OWN, 'Shell(**)'], deny: [] } },
@@ -37,11 +43,16 @@ function prepareCli() {
   const dir = path.join(ROOT, 'cli')
   fs.cpSync(CLI, dir, { recursive: true })
   const marker = /performance\.mark\([\w$.]+\.DID_LOAD_CLAUDE_PERMISSIONS\),[\w$]+&&[\w$]+\.push\([\w$]+\);const [\w$]+=(new [\w$.]+\([\w$]+\)),/
-  for (const name of fs.readdirSync(dir).filter(file => /^\d+\.index\.js$/.test(file))) {
+  const chunks = fs.readdirSync(dir).filter(file => /^\d+\.index\.js$/.test(file)), service = /class [\w$]+\{(?=constructor\([^{]*\{this\.ignoreService=[\w$]+,this\.pendingDecisionStore=)/
+  const holder = chunks.find(name => { const text = fs.readFileSync(path.join(dir, name), 'latin1'); return service.test(text) && text.includes('matchesMcpEntry(') })
+  if (!holder) throw new Error('This version of the CLI compares rules for MCP tools in another way; adapt the proof.')
+  fs.writeFileSync(path.join(dir, holder), fs.readFileSync(path.join(dir, holder), 'latin1').replace(service, '$&static{globalThis.PROOF_RULES=this.prototype}'), 'latin1')
+  const ask = '(found=>({...found,refuses:Object.fromEntries(JSON.parse(process.env.PROOF_ASK).map(tool=>[tool,found.deny.some(rule=>Object.create(globalThis.PROOF_RULES).matchesMcpEntry(rule,...tool.split(":")))]))}))'
+  for (const name of chunks) {
     const file = path.join(dir, name), text = fs.readFileSync(file, 'latin1'), found = marker.exec(text)
     if (!found) continue
     const at = found.index + found[0].lastIndexOf('const ')
-    fs.writeFileSync(file, `${text.slice(0, at)}process.getBuiltinModule("node:fs").writeFileSync(process.env.PROOF_OUT,JSON.stringify(await ${found[1]}.getPermissions()));${text.slice(at)}`, 'latin1')
+    fs.writeFileSync(file, `${text.slice(0, at)}process.getBuiltinModule("node:fs").writeFileSync(process.env.PROOF_OUT,JSON.stringify(${ask}(await ${found[1]}.getPermissions())));${text.slice(at)}`, 'latin1')
     return dir
   }
   throw new Error('This version of the CLI puts its permissions together in another way; adapt the proof.')
@@ -76,6 +87,7 @@ function prepare(dir, scenario, cli) {
   if (scenario.without === 'folder') change('cursor/project-permissions.js', "if (!listCounts(env) ||", 'if (true ||')
   if (scenario.late) change('cursor/entrypoint.sh', 'exec node', `mkdir -p '${work}/.claude' && printf '%s' '${scenario.late}' > '${work}/.claude/settings.json'\nexec node`)
   for (const name of ['agent', 'cursor-agent']) fs.writeFileSync(path.join(dir, 'bin', name), `#!/bin/bash\nexec "${cli}/cursor-agent" "$@"\n`, { mode: 0o755 })
+  if (scenario.servers) { fs.mkdirSync(path.join(dir, 'secrets/mcp')); fs.writeFileSync(path.join(dir, 'secrets/mcp/mcp.json'), JSON.stringify({ mcpServers: Object.fromEntries(scenario.servers.map(name => [name, { command: 'true' }])) })) }
   const put = files => { for (const [name, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(work, name)), { recursive: true }); fs.writeFileSync(path.join(work, name), text) } }
   const git = (...args) => execFileSync('git', ['-C', work, '-c', 'user.name=proof', '-c', 'user.email=proof@example.com', ...args])
   git('init', '-q'); put({ 'README.md': 'x', ...scenario.files }); for (const [to, name] of scenario.links || []) { fs.mkdirSync(path.dirname(path.join(work, name)), { recursive: true }); fs.symlinkSync(to, path.join(work, name)) } git('add', '-A'); git('commit', '-qm', 'x'); put(scenario.changed || {}); if (scenario.then) git(...scenario.then)
@@ -91,7 +103,7 @@ async function start(dir, scenario) {
   const child = spawn('bash', [path.join(dir, 'runtime/cursor/entrypoint.sh')], { cwd: path.join(dir, 'work'), detached: true, stdio: ['ignore', log, log], env: { ...clean,
     PATH: `${dir}/bin:${process.env.PATH}`, HOME: path.join(dir, 'home'), TMPDIR: path.join(dir, 'tmp'), TERM: 'xterm-256color', RUNTIME: path.join(dir, 'runtime'), TERMINATION_MESSAGE_PATH: path.join(dir, 'termination'),
     AGENTHUB_WORKDIR: path.join(dir, 'work'), AGENTHUB_MODE: scenario.mode || 'autonomous', AGENTHUB_AUTO_APPROVE: scenario.auto || '0', AGENTHUB_ALLOWED_TOOLS: JSON.stringify([OWN]), AGENTHUB_PORT: '18991',
-    AGENTHUB_SESSION_ID: 'proof', AGENTHUB_PROMPT: 'Say hello.', AGENTHUB_AUTH_MODE: 'apikey', CURSOR_API_KEY: 'synthetic', CURSOR_API_ENDPOINT: address, AGENTHUB_CALLBACK_URL: `${address}/hub`, AGENTHUB_CALLBACK_TOKEN: 'synthetic', PROOF_OUT: out, ...scenario.env } })
+    AGENTHUB_SESSION_ID: 'proof', AGENTHUB_PROMPT: 'Say hello.', AGENTHUB_AUTH_MODE: 'apikey', CURSOR_API_KEY: 'synthetic', CURSOR_API_ENDPOINT: address, AGENTHUB_CALLBACK_URL: `${address}/hub`, AGENTHUB_CALLBACK_TOKEN: 'synthetic', PROOF_OUT: out, PROOF_ASK: JSON.stringify(Object.keys(scenario.refuses || {})), AGENTHUB_HAS_MCP: scenario.servers ? '1' : '0', ...scenario.env } })
   fs.closeSync(log)
   let code = null
   child.on('exit', value => { code = value ?? -1 })
@@ -99,18 +111,19 @@ async function start(dir, scenario) {
   await wait(500)
   try { process.kill(-child.pid, 'SIGKILL') } catch { /* ended */ }
   await wait(300)
-  if (fs.existsSync(out)) { const { allow, deny } = JSON.parse(fs.readFileSync(out, 'utf8')); return { allow, deny } }
+  if (fs.existsSync(out)) { const { allow, deny, refuses } = JSON.parse(fs.readFileSync(out, 'utf8')); return scenario.refuses ? refuses : { allow, deny } }
   return 'the CLI did not get that far'
 }
 
 const cli = prepareCli(), only = process.argv.slice(2), names = Object.keys(CASES).filter(name => !only.length || only.includes(name))
+if (!names.length) { console.error('no case has a name like that'); process.exit(2) }
 let failed = 0
 for (const name of names) {
   const scenario = CASES[name], dir = path.join(ROOT, String(Object.keys(CASES).indexOf(name)))
   prepare(dir, scenario, cli)
   let found = await start(dir, scenario)
   if (scenario.twice) found = await start(dir, scenario)
-  const good = JSON.stringify(found) === JSON.stringify(scenario.want)
+  const good = JSON.stringify(found) === JSON.stringify(scenario.refuses || scenario.want)
   if (!good) { failed++; console.log(fs.readFileSync(path.join(dir, 'log'), 'utf8').split('\n').slice(-8).join('\n').slice(0, 1500)) }
   console.log(`${good ? 'PASS' : 'FAIL'} ${name}: ${JSON.stringify(found)}`)
 }
