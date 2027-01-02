@@ -291,7 +291,7 @@ public sealed class RemoteController : AgentResponseController
         // A task handed to the session is the owner using it (docs/session-expiry.md).
         await _svc.TouchActivityAsync(owner, target.Id, ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery, target, message, null, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason));
+        return Ok(AgentMessageDispatch.AnswerToPerson(message, delivery));
     }
 
     private async Task RecordScriptAsync(RemoteCaller caller, string id, bool pause)
