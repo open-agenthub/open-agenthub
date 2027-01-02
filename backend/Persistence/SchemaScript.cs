@@ -40,6 +40,7 @@ public static class SchemaScript
         "BrowserUploadSites",
         "RoutineUploadSites",
         "ChatBindingStore",
+        "SignalNotices",
         "ChatCompletions",
         "ChatLinkCodeStore",
         "EphemeralApiMcpStore",

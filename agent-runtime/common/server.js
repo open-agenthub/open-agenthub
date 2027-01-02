@@ -2034,6 +2034,48 @@ function createCommonServer(options = {}) {
     }
     term.write(data);
   }
+  const visibleSizes = new Map();
+  let restoreSizeTimer = null;
+
+  function resizeAgent(cols, rows) {
+    signInPrivacy.resize(cols, rows);
+    try { term?.resize(cols, rows); } catch {}
+    try { terminalScreen?.resize(cols, rows); } catch {}
+  }
+
+  function applySize(cols, rows) {
+    if (lastSize?.cols === cols && lastSize.rows === rows) return;
+    lastSize = { cols, rows };
+    if (!exited && !waitingForFiles) resizeAgent(cols, rows);
+  }
+
+  function fitVisibleTerminals() {
+    if (restoreSizeTimer !== null) clearTimeoutImpl(restoreSizeTimer);
+    restoreSizeTimer = null;
+    let cols = Infinity, rows = Infinity;
+    for (const size of visibleSizes.values()) {
+      cols = Math.min(cols, size.cols);
+      rows = Math.min(rows, size.rows);
+    }
+    applySize(cols, rows);
+  }
+
+  function leaveTerminal(socket) {
+    const left = visibleSizes.delete(socket);
+    if (visibleSizes.size) {
+      if (left) fitVisibleTerminals();
+      return;
+    }
+    // A redraw can repeat a whole conversation. Leave a usable grid alone.
+    if (!left || !lastSize || (lastSize.cols >= 80 && lastSize.rows >= 24)) return;
+    // Allow a reload to reconnect without reflowing the prompt twice.
+    restoreSizeTimer = setTimeoutImpl(() => {
+      restoreSizeTimer = null;
+      if (!visibleSizes.size) applySize(120, 32);
+    }, 3000);
+    restoreSizeTimer?.unref?.();
+  }
+
   function handleAgent(socket) {
     clients.add(socket);
     // Replay is a history read too; waiting for persistence leaves a 30-second disclosure window.
@@ -2055,27 +2097,26 @@ function createCommonServer(options = {}) {
         if (handoverProblem) safeSend(socket, handoverFrame());
         return;
       }
+      // Geometry outlives the process. A replacement must start with the
+      // current viewers even when input is suspended during the transition.
+      if (message.type === 'terminal-hidden') return leaveTerminal(socket);
+      if (message.type === 'resize') {
+        if (message.workspace === true) return leaveTerminal(socket);
+        if (Number.isInteger(message.cols) && Number.isInteger(message.rows) && message.cols > 0 && message.rows > 0) {
+          visibleSizes.set(socket, { cols: message.cols, rows: message.rows });
+          fitVisibleTerminals();
+        }
+        return;
+      }
       if (exited) return;
       if (waitingForFiles) {
-        if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-          lastSize = { cols: message.cols, rows: message.rows };
-          signInPrivacy.resize(message.cols, message.rows);
-          return;
-        }
         safeSend(socket, agenthubEvent('error', { code: 'waiting_for_files', clientTurnId: message.clientTurnId }));
         return;
       }
       if (runtimeDraining) {
-        // Native startup still needs terminal negotiation and geometry. They carry no prompt
+        // Native startup still needs terminal replies. They carry no prompt
         // text; blocking them can leave a correctly reserved target unable to draw its input.
         if (providerTargetRequest || providerSourceRequest) {
-          if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-            lastSize = { cols: message.cols, rows: message.rows };
-            signInPrivacy.resize(message.cols, message.rows);
-            try { term?.resize(message.cols, message.rows); } catch {}
-            try { terminalScreen?.resize(message.cols, message.rows); } catch {}
-            return;
-          }
           if (message.type === 'input' && typeof message.data === 'string' && isTerminalReply(message.data)) {
             term?.write(message.data); return;
           }
@@ -2112,15 +2153,10 @@ function createCommonServer(options = {}) {
             socket.emit('message', JSON.stringify({ type: 'input', data: key }));
           }
         })();
-      } else if (message.type === 'resize' && message.cols > 0 && message.rows > 0) {
-        lastSize = { cols: message.cols, rows: message.rows };
-        signInPrivacy.resize(message.cols, message.rows);
-        try { term.resize(message.cols, message.rows); } catch {}
-        try { terminalScreen?.resize(message.cols, message.rows); } catch {}
       }
     });
-    socket.on('close', () => { clients.delete(socket); removeActivityClient(socket); });
-    socket.on('error', () => { clients.delete(socket); activityClients.delete(socket); });
+    socket.on('close', () => { leaveTerminal(socket); clients.delete(socket); removeActivityClient(socket); });
+    socket.on('error', () => { leaveTerminal(socket); clients.delete(socket); activityClients.delete(socket); });
   }
 
   async function readBoundedBody(request, maxBytes) {

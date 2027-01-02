@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using AgentHub.Api.Chat.Signal;
 using AgentHub.Api.Agents;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Browser;
@@ -18,6 +19,7 @@ namespace AgentHub.Api.Controllers;
 [Route("api/sessions")]
 public sealed class SessionsController : ControllerBase
 {
+    private readonly SignalNotices? _signal;
     private readonly ISessionService _svc;
     private readonly ISessionAccessService? _access;
     private readonly IBrowserService? _browsers;
@@ -33,8 +35,9 @@ public sealed class SessionsController : ControllerBase
         IEnumerable<IPermissionPromptEditor> promptEditors, ISessionMessageStore? messages = null,
         ISessionMessageDelivery? delivery = null, ILiveTranscriptReader? liveTranscripts = null,
         ISessionContextClear? contextClear = null, ISessionAccessService? access = null,
-        IBrowserService? browsers = null, ISharedSessionHistory? sharedHistory = null)
+        IBrowserService? browsers = null, ISharedSessionHistory? sharedHistory = null, SignalNotices? signal = null)
     {
+        _signal = signal;
         _sharedHistory = sharedHistory ?? new SharedSessionHistory(svc, liveTranscripts);
         _svc = svc; _permissions = permissions; _promptEditors = promptEditors; _messages = messages; _delivery = delivery;
         _liveTranscripts = liveTranscripts;
@@ -70,7 +73,13 @@ public sealed class SessionsController : ControllerBase
     // The page takes the hub's time from this answer (docs/session-expiry.md), so nothing may keep it.
     [HttpGet, ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public async Task<IReadOnlyList<SessionInfo>> List(CancellationToken ct)
-        => await _svc.ListSessionsAsync(Owner, ct);
+    {
+        var sessions = await _svc.ListSessionsAsync(Owner, ct);
+        if (_signal is null) return sessions;
+        var notices = await _signal.ReadAsync(Owner, sessions.Select(s => s.Id).ToArray(), ct);
+        return notices.Count == 0 ? sessions : sessions.Select(s => notices.TryGetValue(s.Id, out var notice)
+            ? s with { SignalNotice = notice } : s).ToArray();
+    }
 
     [HttpGet("schedule/preview")]
     public IActionResult PreviewSchedule([FromQuery] string schedule, [FromQuery] string timeZone)
@@ -91,13 +100,20 @@ public sealed class SessionsController : ControllerBase
     [HttpGet("{id}")]
     public async Task<ActionResult<SessionInfo>> Get(string id, CancellationToken ct)
     {
-        if (await _svc.GetSessionAsync(Owner, id, ct) is { } owned) return Ok(owned);
+        if (await _svc.GetSessionAsync(Owner, id, ct) is { } owned)
+        {
+            if (_signal is not null && (await _signal.ReadAsync(Owner, [id], ct)).TryGetValue(id, out var notice))
+                return Ok(owned with { SignalNotice = notice });
+            return Ok(owned);
+        }
         var shared = _access is null ? null : await _access.ResolveUserAsync(Owner, id, ct);
         if (shared is null) return NotFound();
         var browser = _browsers is null ? BrowserSummary.Stopped : await _browsers.GetSummaryAsync(id, ct);
         var schedule = (await _svc.CheckSchedulesAsync([id], ct)).GetValueOrDefault(id);
         var view = SharedSessionSanitizer.Sanitize(shared, browser).WithDeadline(shared.Session).WithSchedule(schedule)
             with { ReportedModel = shared.Session.ReportedModel };
+        if (shared.Level == SessionAccessLevel.Collaborator && _signal is not null)
+            view = view with { SignalNotice = (await _signal.ReadAsync(Owner, [id], ct)).GetValueOrDefault(id) };
         return Ok(await view.WithApprovalAsync(_permissions, ct));
     }
 

@@ -416,8 +416,10 @@ public sealed class DecisionRequestService(
         var link = _origin is null ? "the web app" : $"{_origin}/s/{Uri.EscapeDataString(session.Id)}?decision={request.Id}";
         var options = request.Options.Count == 0 ? ""
             : $" Options: {string.Join(" | ", request.Options)}{(request.AllowText ? ", or your own words" : "")}.";
-        await Task.WhenAll(notifiers.Select(n => n.NotifyAsync(session, EventType,
-            $"The agent asks for a decision: {request.Question}{options} Answer in {link}", ct)));
+        var message = $"The agent asks for a decision: {request.Question}{options} Answer in {link}";
+        await Task.WhenAll(notifiers.Select(n => n is Chat.Signal.SignalNotifier signal
+            ? signal.NotifyAsync(session, EventType, message, ct, request.Id)
+            : n.NotifyAsync(session, EventType, message, ct)));
         foreach (var relay in observers.OfType<SharedChatRelay>())
             await relay.OpenedAsync(session, request, ct);
     }

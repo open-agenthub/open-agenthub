@@ -511,6 +511,7 @@ public sealed class PostgresSessionStore : ISessionStore
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS reported_model TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS model_launch TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS chat_question uuid;
+            ALTER TABLE sessions ADD COLUMN IF NOT EXISTS cleared_chat_question uuid;
 
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_mcp_problems TEXT;
             ALTER TABLE sessions ADD COLUMN IF NOT EXISTS runtime_notices TEXT;
@@ -1020,7 +1021,13 @@ public sealed class PostgresSessionStore : ISessionStore
 
     public async Task SetQuestionPendingAsync(string id, bool pending, CancellationToken ct = default)
     {
-        await using var cmd = _db.CreateCommand("UPDATE sessions SET question_pending=@p, updated_at=now() WHERE id=@id");
+        // Opening a session clears the hint but must not retire the chat's answer claim.
+        // Another reason to wait (such as a secret request) can set the same flag again.
+        await using var cmd = _db.CreateCommand("""
+            UPDATE sessions SET question_pending=@p, updated_at=now(),
+                cleared_chat_question=CASE WHEN @p THEN cleared_chat_question ELSE chat_question END
+            WHERE id=@id
+            """);
         cmd.Parameters.AddWithValue("p", pending);
         cmd.Parameters.AddWithValue("id", id);
         await cmd.ExecuteNonQueryAsync(ct);
