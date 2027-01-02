@@ -133,8 +133,14 @@ function isResumeCommand(command) {
     args[at] === 'resume' && isResumeArgument(args[at + 1]);
 }
 
+function resumeOffset(args, offset) {
+  // The driver can insert just this pair between its fixed flags and resume.
+  return args[offset] === '-c' && /^model_reasoning_effort="(low|medium|high|xhigh|max|ultra)"$/.test(args[offset + 1])
+    ? offset + 2 : offset;
+}
+
 function isTuiResume(args) {
-  const at = TUI_FLAGS.length;
+  const at = resumeOffset(args, TUI_FLAGS.length);
   const withModel = args[at + 2] === '--model' && typeof args[at + 3] === 'string' && args[at + 3].length > 0;
   return args.length === at + (withModel ? 4 : 2) &&
     TUI_FLAGS.every((flag, index) => args[index] === flag) &&

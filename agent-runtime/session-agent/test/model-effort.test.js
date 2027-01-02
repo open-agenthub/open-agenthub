@@ -62,6 +62,7 @@ for (const agent of ['Claude', 'Codex']) {
       assert.equal(harness.spawns.length, 1);
       const args = harness.spawns[0].args;
       assert.ok(args.includes(agent === 'Claude' ? '--resume' : 'resume'));
+      assert.equal(driver.isResumeCommand({ cmd: harness.spawns[0].cmd, args }), true);
       assert.equal(args.includes(agent === 'Claude' ? 'high' : 'model_reasoning_effort="high"'), available);
     });
   }
