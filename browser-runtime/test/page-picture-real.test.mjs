@@ -30,8 +30,10 @@ test('real browser: a picture covers a value the page shows as text', {
   const page = session.page;
   await page.setViewportSize({ width: 800, height: 600 });
   let frame = '';
-  await session.context.route('https://**/*', route => route.fulfill({ contentType: 'text/html',
-    body: route.request().url().startsWith(OTHER) || route.request().url().endsWith('/frame') ? frame : '<p>start</p>' }));
+  await session.context.route('https://**/*', route => {
+    const { origin, pathname } = new URL(route.request().url());
+    return route.fulfill({ contentType: 'text/html', body: origin === OTHER || pathname === '/frame' ? frame : '<p>start</p>' });
+  });
   const reader = await session.context.newPage();
 
   const show = async (html, frameHtml = '') => {
@@ -287,7 +289,7 @@ test('real browser: a picture covers a value the page shows as text', {
       await show(`<p id="it">${VALUE}</p><iframe src="${SITE}/frame"></iframe><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
       for (let count = 0; count < 30; count++) await session.screenshot('png', count % 2 === 0);
       assert.equal(await worlds(page), 1, `${round}: for the scrollbar`);
-      assert.equal(await worlds(page.frames().find(item => item.url().startsWith(OTHER))), 0, `${round}: the frame of another site`);
+      assert.equal(await worlds(page.frames().find(item => new URL(item.url()).origin === OTHER)), 0, `${round}: the frame of another site`);
     }
   });
 
@@ -299,8 +301,9 @@ test('real browser: a picture covers a value the page shows as text', {
   });
 
   await t.test('a page that does not answer ends in a timeout, and nothing stays in it', async () => {
-    const stop = { 'busy page': ['page', () => { const end = Date.now() + 1500; while (Date.now() < end); }],
-      'busy frame': ['frame', () => { const end = Date.now() + 1500; while (Date.now() < end); }], dialog: ['page', () => alert('synthetic')] };
+    // Later, so that the call which starts it ends first.
+    const busy = () => { setTimeout(() => { const end = Date.now() + 1500; while (Date.now() < end); }, 20); };
+    const stop = { 'busy page': ['page', busy], 'busy frame': ['frame', busy], dialog: ['page', () => { setTimeout(() => alert('synthetic'), 20); }] };
     const dialogs = [];
     const keep = dialog => dialogs.push(dialog);
     page.on('dialog', keep);
@@ -310,7 +313,7 @@ test('real browser: a picture covers a value the page shows as text', {
       const target = where === 'page' ? page : page.frames()[1];
       // Not the empty document that a frame has before its own.
       await page.frames()[1].waitForSelector('p');
-      await target.evaluate(source => { setTimeout(`(${source})()`, 20); }, action.toString());
+      await target.evaluate(action);
       await new Promise(resolve => setTimeout(resolve, 200));
       const began = performance.now();
       await assert.rejects(takeCovered(pageText, page, type => page.screenshot({ type, fullPage: true }), true, 500), { name: 'TimeoutError' }, name);
