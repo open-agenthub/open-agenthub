@@ -298,6 +298,29 @@ test('real browser: a picture covers a value the page shows as text', {
     assert.ok(performance.now() - began < 3000);
   });
 
+  await t.test('a page that does not answer ends in a timeout, and nothing stays in it', async () => {
+    const stop = { 'busy page': ['page', () => { const end = Date.now() + 1500; while (Date.now() < end); }],
+      'busy frame': ['frame', () => { const end = Date.now() + 1500; while (Date.now() < end); }], dialog: ['page', () => alert('synthetic')] };
+    const dialogs = [];
+    const keep = dialog => dialogs.push(dialog);
+    page.on('dialog', keep);
+    for (const [name, [where, action]] of Object.entries(stop)) {
+      await show(`<div style="height:3000px">${VALUE}</div><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
+      const target = where === 'page' ? page : page.frames()[1];
+      await target.evaluate(source => { setTimeout(`(${source})()`, 20); }, action.toString());
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const began = performance.now();
+      await assert.rejects(takeCovered(pageText, page, type => page.screenshot({ type, fullPage: true }), true, undefined, 500), { name: 'TimeoutError' }, name);
+      assert.ok(performance.now() - began < 1200, name);
+      for (const dialog of dialogs.splice(0)) await dialog.accept();
+      await target.evaluate(() => 'answers again');
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      assert.equal(await page.evaluate(() => document.adoptedStyleSheets.length), 0, name);
+      await session.screenshot('png', true);
+    }
+    page.off('dialog', keep);
+  });
+
   await t.test('two pictures at the same time', async () => {
     await show(`<p id="it">${VALUE}</p>`);
     meanwhile = count => new Promise(resolve => setTimeout(resolve, count * 150));

@@ -90,3 +90,20 @@ test('real browser: a page that gets shorter before its picture says how many pa
     await assert.rejects(session.screenshot('png', true, 2), { message: 'no picture' });
   }
 });
+
+test('real browser: a part of a page that does not answer ends in a timeout', {
+  skip: !process.env.AGENTHUB_TEST_BROWSER_EXECUTABLE, timeout: 60_000,
+}, async t => {
+  const cleanup = [];
+  t.after(async () => { for (const step of cleanup.reverse()) await step(); });
+  const endpoint = await launchBrowser(t, cleanup);
+  const session = new BrowserSession({ start: async () => ({ cdpEndpoint: endpoint }) }, chromium);
+  cleanup.push(() => session.drop());
+  await session.start();
+  await session.page.setContent(page(lines(300)));
+  await session.page.evaluate(() => { setTimeout(() => { const end = Date.now() + 24_000; while (Date.now() < end); }, 20); });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const began = performance.now();
+  await assert.rejects(session.screenshot('png', true, 1), { name: 'TimeoutError' });
+  assert.ok(performance.now() - began < 22_000);
+});
