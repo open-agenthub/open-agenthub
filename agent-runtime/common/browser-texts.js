@@ -15,7 +15,8 @@ const USE = 'browser_navigate opens a URL and starts the browser if needed; brow
   + 'For a file use browser_click with download set to true, then browser_download_status with the transferId.';
 
 const ALONE = 'It starts signed out in every run, and nobody can help. Do not solve a captcha, guess a code '
-  + 'or repeat a refused password. If a sign-in, a code or a captcha stops the work, begin your last message '
+  + 'or repeat a refused password. If a sign-in, a code or a captcha makes the task impossible, call browser_blocked '
+  + 'while that page is open. It ends the run as failed, so do not call it for one source you can do without. Then begin your last message '
   + 'with "Stopped at a sign-in:", the site and what it asked for. Call browser_stop when you no longer need '
   + 'the browser.';
 
