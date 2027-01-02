@@ -322,7 +322,7 @@ const note = computed(() => isOrg.value
             <input v-model="form.secret" data-mcp-secret type="password" autocomplete="off" placeholder="token or JSON object" />
           </div>
         </template>
-        <McpEntryForm v-else :key="at" :draft="draft" :stored="stored" />
+        <McpEntryForm v-else :key="draft.id" :draft="draft" :stored="stored" />
 
         <p v-if="!isApi && draft.view === 'json' && hasLiteralMcpValues(draft.json)" class="literal-warning" role="note" data-mcp-literal-warning>{{ literalWarning }}</p>
         </div>

@@ -147,3 +147,10 @@ describe('what the strict agents leave out, against the runtimes themselves', ()
       expect(asksForInput(config)).toBe(!('it' in onlyServers({ mcpServers: { it: config } }).mcpServers))
   })
 })
+
+it('looks for examples in a long hostile value without holding up the page', () => {
+  const started = performance.now()
+  for (const part of ['your ', 'your-', '{', '${', '<a ', '{{a']) placeholderIn(part.repeat(60000 / part.length))
+  expect(performance.now() - started).toBeLessThan(1500)
+  expect(placeholderIn('Bearer your personal access token')).toBe('your personal access token')
+})
