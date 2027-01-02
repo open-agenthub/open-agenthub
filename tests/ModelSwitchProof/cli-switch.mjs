@@ -31,6 +31,10 @@ const reuse = process.env.REUSE ? path.resolve(process.env.REUSE) : null
 const home = reuse ? fs.readFileSync(path.join(reuse, 'home'), 'utf8') : fs.mkdtempSync(path.join(out, 'home-'))
 const work = reuse ? fs.readFileSync(path.join(reuse, 'work'), 'utf8') : fs.mkdtempSync(path.join(out, 'work-'))
 const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|AGENTHUB|ANTHROPIC|OPENAI|CODEX|OPENCODE|CURSOR|OPENCLAW)/.test(k)))
+if (agent === "claude" && steps.some(step => step.efforts)) {
+  fs.mkdirSync(path.join(home, ".claude"), { recursive: true })
+  fs.writeFileSync(path.join(home, ".claude/settings.json"), JSON.stringify({ effortLevel: "high" }), { flag: "wx" })
+}
 const prepared = prepareAgent(agent, { home, work, port: mock.port, clis: CLIS, startModel: process.env.START_MODEL,
   customEndpoint: !!process.env.CUSTOM_ENDPOINT, sessionId: process.env.SESSION_ID })
 const env = { ...base, HOME: home, TERM: 'xterm-256color', COLORTERM: 'truecolor', PATH: CLIS + ':' + process.env.PATH, ...prepared.env }
@@ -63,7 +67,10 @@ const dump = name => {
 // which would be built from the command line.
 const shows = alternatives => alternatives.split('|').some(text => screen().includes(text))
 for (const step of steps) {
-  if (step.ready) {
+  if (step.efforts) {
+    const { verify } = await import('../ModelEffortProof/verify.mjs')
+    await verify({ agent, home, screen, wait, write: data => p.write(data), step })
+  } else if (step.ready) {
     const end = Date.now() + (step.ms || 90000)
     while (!shows(step.ready) && Date.now() < end && !exited) await wait(250)
     if (!shows(step.ready)) console.log('!! not ready: ' + step.ready)

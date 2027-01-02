@@ -7,6 +7,7 @@ const { listSlashCommands } = require('./slash-commands');
 const { createModelCatalog, MODEL_ID } = require('./model-catalog');
 const { detectMenu } = require('./cli-menu');
 const { openDialog } = require('./input-guard');
+const { switchEffort } = require('./model-effort');
 const { switchModel, renderLines, ModelSwitchError, RENDER_BYTES: MODEL_SWITCH_RENDER_BYTES } = require('./model-switch');
 const { slimRecord } = require('./transcript-records');
 
@@ -2715,7 +2716,7 @@ function createCommonServer(options = {}) {
     return null;
   }
 
-  async function runModelSwitch(model) {
+  async function runModelSwitch(model, effort) {
     const target = term;
     const size = lastSize || { cols: 120, rows: 32 };
     const Terminal = headlessTerminal();
@@ -2737,6 +2738,7 @@ function createCommonServer(options = {}) {
     };
     outputTaps.add(tap);
     try {
+      if (effort !== undefined) return await switchEffort(driver.name, model, effort, tools, { now, wait });
       const confirmed = await switchModel(driver.modelSwitch, model, tools, { now, wait });
       models?.reset(now(), model);
       return confirmed;
@@ -2785,34 +2787,37 @@ function createCommonServer(options = {}) {
     if (exited || !term || restartReason !== null || runtimeDraining) return fileError(response, 409, 'agent_not_running');
     const raw = await readBoundedBody(request, 4 * 1024);
     if (!raw) return fileError(response, 413, 'request_too_large');
-    let model;
+    let model, effort;
     try {
       const input = JSON.parse(raw.toString('utf8'));
-      if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'model')) throw new Error();
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => key !== 'model' && key !== 'effort')) throw new Error();
       model = input.model;
+      effort = input.effort;
     } catch { return fileError(response, 400, 'invalid_model'); }
     if (typeof model !== 'string' || !MODEL_ID.test(model)) return fileError(response, 400, 'invalid_model');
     const blocker = await modelSwitchBlocker();
     if (blocker) return fileError(response, 409, blocker);
     modelSwitching = true;
     try {
-      const result = await atSafePoint(() => runModelSwitch(model));
+      const result = await atSafePoint(() => runModelSwitch(model, effort));
       console.log('[agent] Model switched to ' + model);
       // The hub stores the model now, but this pod's environment still holds the one it started
       // with, and an agent restart inside the pod (an account switch, a resume fallback) builds
       // its command from that: a CLI that reads its model at start would come back on the old
       // one while the Workspace shows the new one. The next restart starts from what the hub
       // stores.
+      if (result.effort) env.AGENTHUB_MODEL_EFFORT = result.effort;
+      else delete env.AGENTHUB_MODEL_EFFORT;
       env.AGENTHUB_MODEL_NAME = model;
       agentEnv.AGENTHUB_MODEL_NAME = model;
       if (typeof driver.modelSwitch.childEnv === 'function') Object.assign(agentEnv, driver.modelSwitch.childEnv(model));
-      sendJson(response, 200, { model, confirmation: secretMask.mask(result.confirmation || '').slice(0, 200) });
+      sendJson(response, 200, { model, ...(result.effort && { effort: result.effort }), confirmation: secretMask.mask(result.confirmation || '').slice(0, 200) });
     } catch (error) {
       const code = error instanceof ModelSwitchError ? error.code : 'model_switch_failed';
       console.warn('[agent] Model switch to ' + model + ' failed: ' + code);
       const status = code === 'model_refused' || code === 'model_switch_wrong_model' ? 422
         : code === 'model_switch_not_confirmed' || code === 'model_picker_not_shown' ? 504
-        : code === 'invalid_model' || code === 'model_not_in_catalog' || code === 'model_name_ambiguous' ? 400
+        : code === 'invalid_model' || code === 'invalid_effort' || code === 'model_not_in_catalog' || code === 'model_name_ambiguous' ? 400
         : code === 'model_switch_failed' ? 500 : 409;
       const detail = error instanceof ModelSwitchError && error.detail ? secretMask.mask(String(error.detail)).slice(0, 200) : undefined;
       sendJson(response, status, { error: code, ...(detail ? { detail } : {}) });

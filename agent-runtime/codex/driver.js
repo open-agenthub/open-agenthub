@@ -89,6 +89,7 @@ function buildCommand(env, allowResume) {
     env.AGENTHUB_STATE_RESTORED === '1';
   if (mode === 'interactive') {
     const args = [...TUI_FLAGS];
+    if (env.AGENTHUB_MODEL_EFFORT) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(env.AGENTHUB_MODEL_EFFORT));
     if (restoredResume) args.push('resume', resumeTarget(env), ...resumeModelArgs(env));
     // `codex [OPTIONS] [PROMPT]` — the CLI's own help calls the positional the "optional user
     // prompt to start the session", and it keeps the TUI, so an API-created session is already

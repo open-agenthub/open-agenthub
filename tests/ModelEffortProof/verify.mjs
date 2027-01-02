@@ -1,0 +1,31 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+import effort from '../../agent-runtime/common/model-effort.js'
+
+export async function verify({ agent, home, screen, wait, write, step }) {
+  const claude = agent === 'claude'
+  const settings = path.join(home, '.claude/settings.json')
+  const saved = () => fs.existsSync(settings) ? fs.readFileSync(settings) : null
+  const original = saved()
+  const lines = async () => screen().split('\n')
+  const model = claude ? 'opus' : 'gpt-6-sol'
+  const tools = {
+    type: async text => { write('\x1b[200~' + text + '\x1b[201~'); await wait(150); write('\r') },
+    keys: write, before: lines, lines, screen: lines,
+    catalog: () => ({ models: [{ id: model, label: claude ? 'Opus' : 'GPT-6-Sol',
+      capabilities: { reasoningEfforts: step.efforts } }] })
+  }
+  for (const level of step.efforts) {
+    try {
+      const result = await effort.switchEffort(claude ? 'Claude' : 'Codex', model, level, tools, { now: Date.now, wait })
+      assert.equal(result.effort, level)
+      console.log(result.confirmation)
+      await wait(400)
+      if (claude) assert.deepEqual(saved(), original)
+    } catch (error) {
+      console.error(screen())
+      throw error
+    }
+  }
+}
