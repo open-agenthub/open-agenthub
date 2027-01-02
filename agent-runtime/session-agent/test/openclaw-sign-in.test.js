@@ -6,17 +6,20 @@ const os = require('node:os');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
-const { exportStore, importPending, leaveForStart, provider, readStore, removeCopies, validStore, waiting } = require('../../openclaw/sign-in');
-const { baselineFile, readBaselineHash, sha256 } = require('../../common/credential-install');
+const { exportStore, importPending, leaveForStart, prepare, provider, readStore, removeCopies, resolvePaths, runDoctor, validStore, waiting } = require('../../openclaw/sign-in');
+const { watchCredential } = require('../../openclaw/auth-watcher');
+const { spawn, spawnSync } = require('node:child_process');
 
-const store = (id, secret) => ({ version: 1, profiles: { [id]: { type: 'oauth', provider: id.split(':')[0], refresh: secret } } });
+const store = (id, secret, expires = 1000) => ({ version: 1, profiles: { [id]: { type: 'oauth', provider: id.split(':')[0], refresh: secret, expires } } });
+const both = (...stores) => ({ version: 1, profiles: Object.assign({}, ...stores.map(item => item.profiles)) });
+const SCRIPT = path.join(__dirname, '../../openclaw/sign-in.js');
 
 function place(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'openclaw-sign-in-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const stateDir = path.join(root, '.openclaw'), agentDir = path.join(stateDir, 'agents/main/agent'), shared = path.join(stateDir, 'state/openclaw.sqlite');
   fs.mkdirSync(agentDir, { recursive: true });
-  const env = { HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: agentDir, OPENCLAW_AUTH_FILE: path.join(stateDir, 'auth-profiles.json'), AGENTHUB_OPENCLAW_PENDING_SIGN_IN: path.join(root, 'pending.json') };
+  const env = { HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: agentDir, OPENCLAW_AUTH_FILE: path.join(stateDir, 'auth-profiles.json'), AGENTHUB_OPENCLAW_SIGN_IN_DIR: path.join(root, 'sign-in') };
   const save = (value, table = 'config_machine_state') => {
     fs.mkdirSync(path.dirname(shared), { recursive: true });
     const db = new DatabaseSync(shared);
@@ -26,18 +29,19 @@ function place(t) {
   };
   // Imports as OpenClaw does: it adds to what is there, and keeps the file under another name.
   const calls = [];
-  const doctor = (command, args, options) => {
-    calls.push({ command, args, shared: fs.existsSync(shared) || fs.existsSync(path.join(stateDir, 'client')), config: JSON.parse(fs.readFileSync(options.env.OPENCLAW_CONFIG_PATH, 'utf8')) });
-    const file = path.join(agentDir, 'auth-profiles.json');
-    save(JSON.parse(fs.readFileSync(file, 'utf8')));
+  const doctor = async (environment, refuse = []) => {
+    calls.push({ shared: fs.existsSync(shared) || fs.existsSync(path.join(stateDir, 'client')), config: JSON.parse(fs.readFileSync(environment.OPENCLAW_CONFIG_PATH, 'utf8')) });
+    const file = path.join(agentDir, 'auth-profiles.json'), { order, ...given } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const id of refuse) delete given.profiles[id];
+    save(given);
     fs.renameSync(file, file + '.migrated-2027');
-    return { status: 0 };
+    return { code: 0, late: false };
   };
   const text = name => fs.readFileSync(name, 'utf8');
   return { root, env, agentDir, shared, save, doctor, calls, text, auth: () => JSON.parse(text(env.OPENCLAW_AUTH_FILE)) };
 }
 
-test('a saved sign-in goes in through OpenClaw, and nothing of it stays beside the conversations', t => {
+test('a saved sign-in goes in through OpenClaw, and nothing of it stays beside the conversations', async t => {
   const { env, agentDir, doctor, calls, save, auth, text } = place(t);
   save(store('openai:old', 'refresh-old')); // of another account
   fs.mkdirSync(path.join(env.OPENCLAW_STATE_DIR, 'client')); // belongs to that database
@@ -46,28 +50,124 @@ test('a saved sign-in goes in through OpenClaw, and nothing of it stays beside t
   leaveForStart(body, env);
   assert.ok(waiting(env));
   assert.equal(exportStore(env), false, 'the old account must not replace the new file');
-  importPending(env, { run: doctor });
+  assert.equal(await importPending(env, { run: doctor }), 0);
   assert.equal(waiting(env), false);
-  assert.deepEqual(calls.map(call => [call.command, ...call.args, call.shared]), [['openclaw', 'doctor', '--fix', '--non-interactive', false]]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].shared, false);
   assert.equal(calls[0].config.plugins.entries.codex.enabled, false);
   assert.deepEqual(Object.keys(readStore(env).profiles), ['openai:new']);
   assert.equal(provider(env), 'openai');
   assert.deepEqual(fs.readdirSync(agentDir), []);
-  assert.deepEqual(auth().order, { openai: ['openai:new'] });
-  assert.equal(readBaselineHash(baselineFile(env)), sha256(Buffer.from(text(env.OPENCLAW_AUTH_FILE))));
+  // Nothing is renewed, so the file stays as the hub sent it.
+  assert.equal(exportStore(env), false);
+  assert.equal(text(env.OPENCLAW_AUTH_FILE), body.toString());
+  save(store('openai:new', 'refresh-renewed'));
+  assert.equal(exportStore(env), true);
+  assert.deepEqual([auth().profiles['openai:new'].refresh, auth().order], ['refresh-renewed', { openai: ['openai:new'] }]);
 });
 
-test('a failed import leaves no copy, keeps the sign-in for the next try, and does not touch the file of the hub', t => {
+test('a failed import leaves no copy, keeps the sign-in for the next try, and does not touch the file of the hub', async t => {
   const { env, agentDir, text } = place(t), body = Buffer.from(JSON.stringify(store('openai:new', 'refresh-new')));
   fs.writeFileSync(env.OPENCLAW_AUTH_FILE, body);
   leaveForStart(body, env);
-  const broken = [() => ({ status: 1 }), () => ({ status: null, error: { code: 'ETIMEDOUT' } }), () => { fs.renameSync(path.join(agentDir, 'auth-profiles.json'), path.join(agentDir, 'auth-profiles.json.migrated-1')); throw new Error('stopped'); }];
+  const broken = [async () => ({ code: 1, late: false }), async () => ({ code: null, late: true }), async () => { fs.renameSync(path.join(agentDir, 'auth-profiles.json'), path.join(agentDir, 'auth-profiles.json.migrated-1')); throw new Error('stopped'); }];
   for (const run of broken) {
-    assert.throws(() => importPending(env, { run }), error => !error.message.includes('refresh-new'));
+    await assert.rejects(importPending(env, { run }), error => !error.message.includes('refresh-new'));
     assert.deepEqual(fs.readdirSync(agentDir), []);
     assert.ok(waiting(env));
+    assert.equal(exportStore(env), false);
   }
   assert.equal(text(env.OPENCLAW_AUTH_FILE), body.toString());
+});
+
+test('an account OpenClaw does not take blocks nothing and is never lost', async t => {
+  const { env, doctor, save, auth, text } = place(t);
+  const body = Buffer.from(JSON.stringify(both(store('openai:one', 'refresh-1'), store('anthropic:odd', 'refresh-odd'))));
+  fs.writeFileSync(env.OPENCLAW_AUTH_FILE, body);
+  leaveForStart(body, env);
+  assert.equal(await importPending(env, { run: given => doctor(given, ['anthropic:odd']) }), 1);
+  assert.equal(exportStore(env), false);
+  assert.equal(text(env.OPENCLAW_AUTH_FILE), body.toString());
+  save(store('openai:one', 'refresh-2'));
+  assert.equal(exportStore(env), true);
+  assert.deepEqual(Object.fromEntries(Object.entries(auth().profiles).map(([id, profile]) => [id, profile.refresh])), { 'openai:one': 'refresh-2', 'anthropic:odd': 'refresh-odd' });
+  leaveForStart(body, env);
+  await assert.rejects(importPending(env, { run: given => doctor(given, ['openai:one', 'anthropic:odd']) }));
+});
+
+test('a token that doctor renews during the import reaches the hub, also when the import then fails', async t => {
+  const { env, save, doctor, auth } = place(t), body = Buffer.from(JSON.stringify(store('openai:one', 'refresh-old')));
+  fs.writeFileSync(env.OPENCLAW_AUTH_FILE, body);
+  leaveForStart(body, env);
+  const renew = late => async () => { save(store('openai:one', 'refresh-renewed', 2000)); return { code: late ? null : 0, late }; };
+  await assert.rejects(importPending(env, { run: renew(true) }), /too long/);
+  await importPending(env, { run: doctor });
+  assert.equal(exportStore(env), true);
+  assert.equal(auth().profiles['openai:one'].refresh, 'refresh-renewed');
+  fs.writeFileSync(env.OPENCLAW_AUTH_FILE, body);
+  leaveForStart(body, env);
+  await importPending(env, { run: renew(false) });
+  assert.equal(exportStore(env), true);
+  assert.equal(auth().profiles['openai:one'].refresh, 'refresh-renewed');
+});
+
+test('a container that ended without a word does not lose a token renewed just before', async t => {
+  const { root, env, doctor, save, auth, text } = place(t), secret = path.join(root, 'secret.json');
+  const body = JSON.stringify(both(store('openai:one', 'refresh-old', 1000), store('openai:two', 'refresh-two', 5000)));
+  fs.writeFileSync(secret, body);
+  save(both(store('openai:one', 'refresh-renewed', 2000), store('openai:two', 'refresh-stale', 3000), store('openai:gone', 'refresh-gone', 9000)));
+  prepare(secret, env);
+  assert.equal(readStore(env), null);
+  assert.equal(text(env.OPENCLAW_AUTH_FILE), body, 'the watcher starts from what the hub has');
+  prepare(secret, env); // cut off before the import, and started again
+  await importPending(env, { run: doctor });
+  assert.equal(exportStore(env), true);
+  assert.deepEqual(Object.fromEntries(Object.entries(auth().profiles).map(([id, profile]) => [id, profile.refresh])), { 'openai:one': 'refresh-renewed', 'openai:two': 'refresh-two' });
+  // Without a sign-in of the hub nothing is left.
+  prepare(undefined, env);
+  assert.ok(!waiting(env) && readStore(env) === null);
+});
+
+test('no message quotes a sign-in', async t => {
+  const { root, env, save, shared } = place(t), MARK = 'MARKER-refresh', seen = [];
+  const broken = `{"profiles":{"a":${MARK}`;
+  const script = (...args) => { const run = spawnSync(process.execPath, [SCRIPT, ...args], { env: { PATH: process.env.PATH, ...env }, encoding: 'utf8' }); assert.notEqual(run.status, 0, args[0]); seen.push(run.stdout + run.stderr); };
+  assert.throws(() => JSON.parse(broken), new RegExp(MARK.slice(0, 5)), 'JSON.parse does quote it');
+  save({});
+  const db = new DatabaseSync(shared); db.prepare('UPDATE config_machine_state SET value_json = ?').run(broken); db.close();
+  for (const command of ['export', 'provider']) script(command);
+  const warn = text => seen.push(text);
+  const watcher = watchCredential({ source: env.OPENCLAW_AUTH_FILE, callbackUrl: 'http://127.0.0.1:9', callbackToken: 't', exportImpl: () => exportStore(env), logger: { warn, info: warn } });
+  await watcher.ready; await watcher.poll(); watcher.stop();
+  assert.equal(seen.filter(text => text.includes('cannot be read')).length, 1);
+  fs.writeFileSync(path.join(root, 'secret'), broken); script('prepare', path.join(root, 'secret'));
+  fs.mkdirSync(path.dirname(resolvePaths(env).pending), { recursive: true }); fs.writeFileSync(resolvePaths(env).pending, broken); script('import');
+  assert.throws(() => leaveForStart(Buffer.from(broken), env), error => { seen.push(error.message); return true; });
+  assert.ok(seen.length >= 6);
+  for (const text of seen) assert.ok(!/MARK|refresh/.test(text), text);
+});
+
+test('a doctor that takes too long ends with everything it has started', async t => {
+  const { root, env } = place(t), bin = path.join(root, 'bin'), mark = path.join(root, 'still-there');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'openclaw'), `#!/bin/sh\n(sleep 1.5; touch '${mark}') &\nsleep 30\n`, { mode: 0o755 });
+  assert.deepEqual(await runDoctor({ ...env, PATH: bin + ':/usr/bin:/bin' }, 300), { code: null, late: true });
+  await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.equal(fs.existsSync(mark), false);
+});
+
+test('on SIGTERM the watcher sends a token renewed since its last look', async t => {
+  const { env, save } = place(t), got = [];
+  const server = require('node:http').createServer((request, response) => { let body = ''; request.on('data', part => { body += part; }); request.on('end', () => { got.push(body); response.end(); }); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const child = spawn(process.execPath, [path.join(__dirname, '../../openclaw/auth-watcher.js')], { stdio: 'ignore', env: { PATH: process.env.PATH, ...env, AGENTHUB_CALLBACK_URL: `http://127.0.0.1:${server.address().port}`, AGENTHUB_CALLBACK_TOKEN: 't', AGENTHUB_OPENCLAW_AUTH_EXPECT_CREATE: '1' } });
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(got.length, 0);
+  save(store('openai:one', 'refresh-last-second'));
+  child.kill('SIGTERM');
+  await new Promise(resolve => child.on('exit', resolve));
+  assert.equal(JSON.parse(got[0]).profiles['openai:one'].refresh, 'refresh-last-second');
 });
 
 test('a renewed sign-in reaches the file once, and no sign-in or an unknown database never does', t => {

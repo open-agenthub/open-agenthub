@@ -140,3 +140,16 @@ test('the entrypoint selects the model before starting the agent', () => {
   // session whose key works through the environment.
   assert.match(entrypoint, /paste-api-key[\s\S]{0,400}falling back/);
 });
+
+test('a provider that is not in the stored catalogue yet is asked for once', t => {
+  const os = require('node:os'), { spawnSync } = require('node:child_process');
+  const runtime = path.join(__dirname, '..', '..', 'openclaw'), bin = fs.mkdtempSync(path.join(os.tmpdir(), 'openclaw-model-'));
+  t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
+  const log = path.join(bin, 'log');
+  const openclaw = `#!/bin/sh\necho "$*" >> '${log}'\ncase "$*" in *"list"*anthropic) case "$*" in *--refresh*) echo "Gateway is not running."; echo anthropic/claude-sonnet-5;; esac;; *"list"*openai) echo openai/gpt-5.5;; esac\n`;
+  fs.writeFileSync(path.join(bin, 'openclaw'), openclaw, { mode: 0o755 });
+  const apply = provider => { fs.writeFileSync(log, ''); const run = spawnSync('bash', ['-c', 'source "$1"; apply_default_model "$2"', 'x', path.join(runtime, 'apply-default-model.sh'), provider], { env: { PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }); return [run.status, fs.readFileSync(log, 'utf8').split('\n').filter(line => /refresh|set /.test(line))]; };
+  assert.deepEqual(apply('openai'), [0, ['models set openai/gpt-5.5']]);
+  assert.deepEqual(apply('anthropic'), [0, ['models list --all --plain --refresh --provider anthropic', 'models set anthropic/claude-sonnet-5']]);
+  assert.equal(apply('cursor')[0], 1);
+});

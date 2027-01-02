@@ -6,6 +6,8 @@ const { KnownHashes, baselineFile, sha256 } = require('../common/credential-inst
 const { exportStore, validStore } = require('./sign-in');
 
 const MAX_CREDENTIAL_BYTES = 64 * 1024;
+// Below the time the server waits for it (WATCHER_FLUSH_WAIT_MS).
+const SHUTDOWN_FLUSH_MS = 5000;
 
 // The sign-ins as OpenClaw 2026.12 stores and imports them:
 // { version?: number, profiles: { [id]: credential }, order?: { [provider]: string[] } }
@@ -116,6 +118,11 @@ function watchCredential(options) {
   return {
     ready,
     poll,
+    /** One last look before the pod goes away. A provider can spend the old token when it renews one, and OpenClaw's database is not saved. */
+    async flush() {
+      if (stopped) return;
+      await Promise.race([poll(), new Promise(resolve => setTimeout(resolve, SHUTDOWN_FLUSH_MS).unref?.())]);
+    },
     stop() {
       stopped = true;
       clearIntervalImpl(timer);
@@ -134,7 +141,8 @@ if (require.main === module) {
     unrefTimer: false
   });
   for (const signal of ['SIGTERM', 'SIGINT']) {
-    process.once(signal, () => {
+    process.once(signal, async () => {
+      await watcher.flush();
       watcher.stop();
       process.exit(0);
     });

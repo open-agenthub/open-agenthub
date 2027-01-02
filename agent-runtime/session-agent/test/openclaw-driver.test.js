@@ -303,7 +303,8 @@ test('OpenClaw entrypoint owns state dir, auth mode, watcher, and stale-auth ord
   assert.match(entrypoint, /agents\/\*\/agent\/auth-profiles\.json/);
   assert.match(entrypoint, /agents\/\*\/agent\/openclaw-agent\.sqlite/);
   assert.match(entrypoint, /\/secrets\/openclaw\/auth-profiles\.json/);
-  assert.ok(entrypoint.indexOf('sign-in.js" clean') < entrypoint.indexOf('/secrets/openclaw/auth-profiles.json'));
+  assert.match(entrypoint, /sign-in\.js" prepare \/secrets\/openclaw\/auth-profiles\.json/);
+  assert.match(entrypoint, /auth-watcher\.js" &\n.*\n\s*echo "\$!" > \/tmp\/agenthub-auth-watcher\.pid/);
   assert.match(entrypoint, /auth-watcher\.js/);
   assert.match(entrypoint, /AGENTHUB_OPENCLAW_AUTH_EXPECT_CREATE/);
   assert.match(entrypoint, /AGENTHUB_OPENCLAW_AUTH_BASELINE_SHA256/);
@@ -339,7 +340,7 @@ test('OpenClaw installCredential leaves the new sign-in for the next start, whic
   const env = {
     HOME: root, OPENCLAW_STATE_DIR: stateDir, OPENCLAW_AGENT_DIR: agentDir,
     OPENCLAW_AUTH_FILE: path.join(stateDir, 'auth-profiles.json'), AGENTHUB_OPENCLAW_AGENT_ID: 'main',
-    AGENTHUB_OPENCLAW_PENDING_SIGN_IN: path.join(root, 'pending.json'), AGENTHUB_MODE: 'interactive'
+    AGENTHUB_OPENCLAW_SIGN_IN_DIR: path.join(root, 'sign-in'), AGENTHUB_MODE: 'interactive'
   };
   const body = Buffer.from(JSON.stringify({
     version: 1, profiles: { 'anthropic:work': { type: 'api_key', provider: 'anthropic', key: 'synthetic-key-swapped' } }
@@ -358,7 +359,7 @@ test('OpenClaw installCredential leaves the new sign-in for the next start, whic
   assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [script, 'tui', '--local', '--session', 'agent:main:main'] }), true);
   assert.equal(driver.isResumeCommand({ cmd: 'bash', args: [script, 'tui', '--local'] }), false);
   // A restart in the same pod does not pay for it again.
-  fs.rmSync(env.AGENTHUB_OPENCLAW_PENDING_SIGN_IN);
+  fs.rmSync(env.AGENTHUB_OPENCLAW_SIGN_IN_DIR, { recursive: true });
   assert.deepEqual(driver.buildCommand(env, false), { cmd: 'openclaw', args: ['tui', '--local'] });
 });
 

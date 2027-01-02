@@ -72,10 +72,10 @@ rm -f "$OPENCLAW_AUTH_FILE" \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-wal \
   "$OPENCLAW_STATE_DIR"/agents/*/agent/openclaw-agent.sqlite-shm
-# OpenClaw's own places for sign-ins, and copies of an imported one that an interrupted start left behind.
-node "$RUNTIME/openclaw/sign-in.js" clean
 case "${AGENTHUB_AUTH_MODE:-}" in
 apikey)
+  # OpenClaw's own places for sign-ins, and copies of an imported one that an interrupted start left behind.
+  node "$RUNTIME/openclaw/sign-in.js" prepare
   if [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${CURSOR_API_KEY:-}" ]; then
     echo "[entrypoint] ERROR: OpenClaw ApiKey mode requires ANTHROPIC_API_KEY, OPENAI_API_KEY, or CURSOR_API_KEY." >&2
     exit 1
@@ -118,11 +118,9 @@ apikey)
 subscription)
   AUTH_EXPECT_CREATE=1
   AUTH_BASELINE_SHA256=""
-  if [ -f /secrets/openclaw/auth-profiles.json ]; then
-    cp /secrets/openclaw/auth-profiles.json "$OPENCLAW_AUTH_FILE"
-    chmod 600 "$OPENCLAW_AUTH_FILE"
-    # Imported in the session's terminal, before OpenClaw starts (sign-in.sh).
-    install -m 600 "$OPENCLAW_AUTH_FILE" "${AGENTHUB_OPENCLAW_PENDING_SIGN_IN:-/tmp/agenthub-openclaw-sign-in.json}"
+  # Removes what an earlier start left and keeps the secret for the import in the session's terminal (sign-in.sh).
+  node "$RUNTIME/openclaw/sign-in.js" prepare /secrets/openclaw/auth-profiles.json
+  if [ -f "$OPENCLAW_AUTH_FILE" ]; then
     AUTH_BASELINE_SHA256="$(node -e '
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -136,6 +134,8 @@ process.stdout.write(crypto.createHash("sha256").update(fs.readFileSync(process.
     AGENTHUB_OPENCLAW_AUTH_EXPECT_CREATE="$AUTH_EXPECT_CREATE" \
       AGENTHUB_OPENCLAW_AUTH_BASELINE_SHA256="$AUTH_BASELINE_SHA256" \
       node "$RUNTIME/openclaw/auth-watcher.js" &
+    # Only the server gets SIGTERM on pod stop; it reads this to let the watcher send a sign-in renewed just before.
+    echo "$!" > /tmp/agenthub-auth-watcher.pid
   fi
   # Interactive subscription login runs in the session PTY via driver (not here).
   if [ ! -f "$OPENCLAW_AUTH_FILE" ] && [ "${AGENTHUB_MODE:-interactive}" = "interactive" ]; then
