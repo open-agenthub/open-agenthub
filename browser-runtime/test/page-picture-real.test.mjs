@@ -278,6 +278,23 @@ test('real browser: a picture covers a value the page shows as text', {
     assert.equal(await page.evaluate(() => document.querySelectorAll('[popover]').length), 0);
   });
 
+  await t.test('many pictures of an open page leave one world in each document', async () => {
+    const worlds = async target => {
+      const cdp = await session.context.newCDPSession(target);
+      const names = [];
+      cdp.on('Runtime.executionContextCreated', ({ context }) => names.push(context.name));
+      await cdp.send('Runtime.enable');
+      await cdp.detach();
+      return names.filter(name => name.startsWith('agenthub-picture')).length;
+    };
+    for (const round of ['first', 'after a navigation']) {
+      await show(`<p id="it">${VALUE}</p><iframe src="${SITE}/frame"></iframe><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
+      for (let count = 0; count < 30; count++) await session.screenshot();
+      assert.equal(await worlds(page), 2, `${round}: the page and the frame of the same site`);
+      assert.equal(await worlds(page.frames().find(item => item.url().startsWith(OTHER))), 1, `${round}: the frame of another site`);
+    }
+  });
+
   await t.test('two pictures at the same time', async () => {
     await show(`<p id="it">${VALUE}</p>`);
     meanwhile = count => new Promise(resolve => setTimeout(resolve, count * 150));

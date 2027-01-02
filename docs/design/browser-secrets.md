@@ -130,6 +130,10 @@ picture is taken. What remains is the time that drawing the boxes takes, which i
 If no secret was typed, nothing is searched and there is no sheet. With one, a page of 20,000 elements took about 0.45
 instead of 0.05 seconds, and one of 10 million letters about 1.7 seconds.
 
+Chromium keeps an isolated world as long as the frame, even over a navigation. With a new one for every picture the
+process of a page with one frame grew by 0.44 MB each time. So a picture takes the lowest free world, and 500 pictures of an open page leave its memory as it was
+after the first hundred. Only pictures taken at the same time need more than one.
+
 - *Rejected: comparing inside the page.* The page can replace the functions that compare, and a frame of another site
   would learn the value.
 - *Rejected: the overlay of the debugging protocol.* The page could not see it, but it is not in the picture either.

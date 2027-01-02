@@ -156,7 +156,7 @@ function coverInPage() {
   };
   place(sheet, { left: -before, top: 0, ...size });
   const range = sheet.getBoundingClientRect();
-  return globalThis.rects.every(rect => {
+  return (globalThis.rects ?? []).every(rect => {
     // Outside the document nothing can be scrolled to or pictured.
     if (rect.right <= range.left || rect.bottom <= range.top || rect.left >= range.right || rect.top >= range.bottom) return true;
     const box = create({ background: '#808080' });
@@ -175,7 +175,8 @@ function uncoverInPage() {
   const intact = !!host?.isConnected && host.matches(':popover-open');
   host?.remove();
   if (globalThis.style) document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter(sheet => sheet !== globalThis.style);
-  globalThis.cover = globalThis.style = undefined;
+  // The world stays and the next picture uses it.
+  globalThis.cover = globalThis.style = globalThis.rects = undefined;
   return intact;
 }
 
@@ -191,7 +192,6 @@ function hideScrollbarInPage() {
 class Part {
   worlds = new Map();
 
-  // A world of its own for each picture: two at the same time must not remove each other's sheet.
   constructor(session, world) { Object.assign(this, { session, world }); }
 
   async capture() {
@@ -247,10 +247,7 @@ class Part {
   }
 }
 
-let pictures = 0;
-
-async function partsOf(page) {
-  const world = `agenthub-picture-${++pictures}`;
+async function partsOf(page, world) {
   const context = page.context();
   const parts = [new Part(await context.newCDPSession(page), world)];
   try {
@@ -270,6 +267,18 @@ async function partsOf(page) {
 
 const close = parts => Promise.all(parts.map(({ session }) => session.detach().catch(() => undefined)));
 
+// Chromium keeps an isolated world as long as the frame, even over a navigation, about 0.2 MB each. It gives the same one for
+// the same name, also to another connection: reuse the free ones. Only pictures at the same time get different ones, so that none
+// removes the sheet of another. Not a queue per page: each client has a page object of its own for the same page.
+const worlds = new Set();
+
+function takeWorld() {
+  let number = 1;
+  while (worlds.has(number)) number++;
+  worlds.add(number);
+  return number;
+}
+
 /** Takes the picture with every value covered, or refuses. The page can change meanwhile, so it is searched
  * again afterwards, and a picture counts only if everything found then was covered. */
 export async function takeCovered(pageText, page, take, fullPage = false) {
@@ -281,6 +290,7 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
       if (revision === pageText.revision) return picture;
       continue;
     }
+    const world = takeWorld();
     let parts = [];
     let picture;
     let failure;
@@ -294,7 +304,7 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
     const search = step => step().catch(() => { refused = true; });
     const all = async step => { if ((await Promise.all(parts.map(step))).includes(false)) refused = true; };
     try {
-      parts = await partsOf(page);
+      parts = await partsOf(page, `agenthub-picture-${world}`);
       await all(part => part.open());
       if (fullPage) await parts[0].call(parts[0].main, hideScrollbarInPage);
       await all(part => part.capture());
@@ -321,6 +331,7 @@ export async function takeCovered(pageText, page, take, fullPage = false) {
       for (const event of FRAMES) page.off(event, move);
       for (const part of parts) await part.each(uncoverInPage);
       await close(parts);
+      worlds.delete(world);
     }
     // No picture at all, such as after 20 seconds: trying again would only triple the wait.
     if (failure) throw failure;
