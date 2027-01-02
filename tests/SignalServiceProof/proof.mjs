@@ -103,5 +103,9 @@ same('a quote finds its session', sent(mark), ['⚠️ Session is not running �
 sql(`UPDATE chat_session_bindings SET status_ref='1752900000001' WHERE session_id='aaaa1111'`); mark = requests.length
 await agent('POST', 'notify', { event: 'question', message: 'Anything else?' }); await quiet()
 same('no message without text', requests.slice(mark).map(r => [r.method, Boolean(r.params.message)]).filter(([m, text]) => m === 'send' && !text), [])
+// 0.94 answers 404 here. From 0.95 signal-cli is asked to delete.
+same('the service was asked to delete it', fs.readFileSync(file('service.log'), 'utf8').split('\n').filter(l => l.includes('DELETE') && l.includes(`/v1/remote-delete/${BOT}`)).length, 1)
 console.log('signal-cli was asked to', requests.slice(mark).map(r => r.method).join(', '))
+const hubLog = fs.readFileSync(file('hub.log'), 'utf8')
+same('no phone number in the log of the hub', [BOT, ALICE].filter(n => hubLog.includes(n.slice(1))), [])
 console.log(failed ? `${failed} failed, logs in ${home}` : 'ALL PASS'); process.exit(failed ? 1 : 0)
