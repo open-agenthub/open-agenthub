@@ -15,6 +15,7 @@ public interface IBrowserLeaseStore
     Task<IReadOnlyDictionary<string, BrowserLease>> ListBySessionsAsync(
         IReadOnlyCollection<string> sessionIds, CancellationToken ct = default);
     Task<IReadOnlyCollection<BrowserLease>> ListAsync(CancellationToken ct = default);
+    Task RefreshPendingAsync(string leaseId, CancellationToken ct);
     Task SetRunningAsync(string leaseId, string podIp, CancellationToken ct = default);
     Task SetFailedAsync(string leaseId, string failureCode, CancellationToken ct = default);
     Task SetStoppingAsync(string leaseId, CancellationToken ct = default);
@@ -117,6 +118,14 @@ public sealed class PostgresBrowserLeaseStore(IConfiguration configuration) : IB
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct)) result.Add(Map(reader));
         return result;
+    }
+
+    public async Task RefreshPendingAsync(string leaseId, CancellationToken ct)
+    {
+        await using var command = _db.CreateCommand(
+            "UPDATE browser_leases SET updated_at=now() WHERE lease_id=@lease AND phase='Pending'");
+        command.Parameters.AddWithValue("lease", leaseId);
+        await command.ExecuteNonQueryAsync(ct);
     }
 
     public Task SetRunningAsync(string leaseId, string podIp, CancellationToken ct = default) =>
