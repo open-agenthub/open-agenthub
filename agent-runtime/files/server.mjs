@@ -85,6 +85,7 @@ export function createFilesToolHandlers(options = {}) {
   const store = options.store ?? new LocalFileStore({ root: managedRoot });
   const schemas = {
     list_display_capabilities: empty, list_files: empty,
+    delete_files: z.object({ fileIds: z.array(id).min(1).max(50) }).strict(),
     read_file: z.object({ fileId: id }).strict(), upload_file: upload,
     present_file: present, dismiss_presentation: empty,
     list_project_files: z.object({ sessionId: sessionId.optional() }).strict(),
@@ -223,6 +224,10 @@ export function createFilesToolHandlers(options = {}) {
       files: await client.list(),
       hint: 'Call read_file with a fileId to put that file on this pod\'s disk and get its path.'
     }),
+    delete_files: async ({ fileIds }) => metadata({
+      ...await client.deleteFiles(fileIds),
+      notice: 'Deleted files are removed immediately and permanently. There is no restore.'
+    }),
     read_file: async ({ fileId }) => {
       const [file] = await client.materialize([fileId]);
       if (!file) throw new Error('file_not_found');
@@ -301,7 +306,10 @@ export function createFilesServer(options = {}) {
   const { handlers, schemas } = createFilesToolHandlers(options);
   const descriptions = {
     list_display_capabilities: 'Report which file types and previews can be displayed.',
-    list_files: 'List ready files in this session: id, name, type and size. Use read_file to get the bytes.',
+    delete_files: 'Permanently remove 1 to 50 explicit file IDs uploaded by this session’s agent. '
+      + 'Only use when a limit is reached or the person asks. Never delete a result the person has not '
+      + 'had a chance to fetch. Deletion is immediate and cannot be undone. Dismiss a presentation first.',
+    list_files: 'List ready files and your failed uploads in this session: id, name, type and size. Use read_file to get the bytes.',
     // The description is what the model reads to decide whether to call the tool, so it has to say
     // that a path comes back — otherwise a model wanting a file on disk looks for another way and
     // concludes there is none. Only the input schema is cached by a connected client, so changing
@@ -358,10 +366,10 @@ const HINTS = {
     + 'the real format (e.g. .png for a PNG) in displayName, or leave displayName out.',
   file_too_large: 'The file is larger than this instance allows for its type '
     + '(list_display_capabilities shows the limits).',
-  session_file_count_exceeded: 'This session has reached its file limit. Ask the user to delete files '
-    + 'in the Files pane, or present one of the existing files by fileId (list_files).',
-  session_file_bytes_exceeded: 'This session has reached its storage limit. Ask the user to delete '
-    + 'files in the Files pane, or present one of the existing files by fileId (list_files).',
+  session_file_count_exceeded: 'This session has reached its file limit. Use delete_files for your own '
+    + 'unneeded uploads or ask the user to delete files in Files. Keep results they have not had a chance to fetch.',
+  session_file_bytes_exceeded: 'This session has reached its storage limit. Use delete_files for your own '
+    + 'unneeded uploads or ask the user to delete files in Files. Keep results they have not had a chance to fetch.',
   file_not_found: 'No such file in this session. Take a fileId from list_files or upload_file.',
   file_not_ready: 'The file has not finished uploading. Upload it again with present_file and a path.',
   file_is_preview: 'That id is a generated preview, not a file. Present the original file\'s id.',

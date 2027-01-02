@@ -133,6 +133,15 @@ public sealed class SessionFilesController(
             .Select(SessionFileApi.Response).ToArray());
     }
 
+    [HttpGet("deletions")]
+    public async Task<IActionResult> Deletions(string id, CancellationToken ct)
+    {
+        var resolved = await ResolveAsync(id, ct);
+        if (resolved is null) return NotFound();
+        if (!SessionAccessRules.CanReadFiles(resolved.Level)) return Forbid();
+        return Ok(await files.DeletionsAsync(id, ct));
+    }
+
     [HttpGet("{fileId}/content")]
     public async Task<IActionResult> Content(
         string id,

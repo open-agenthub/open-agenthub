@@ -1,5 +1,7 @@
 <script setup>
+import { useFileDeletions } from '../lib/file-deletions.js'
 import { sizeLabel } from '../lib/attachments.js'
+const history = useFileDeletions()
 
 defineProps({
   items: { type: Array, default: () => [] },
@@ -17,7 +19,8 @@ defineProps({
       <div class="file-mark" aria-hidden="true">{{ item.mimeType?.startsWith('image/') ? 'IMG' : 'FILE' }}</div>
       <div class="file-copy">
         <strong>{{ item.name }}</strong>
-        <span v-if="item.state === 'uploading'">Uploading · {{ item.progress }}%</span>
+        <span v-if="transcript && history?.deleted.value.has(item.id)">This file was deleted</span>
+        <span v-else-if="item.state === 'uploading'">Uploading · {{ item.progress }}%</span>
         <span v-else-if="item.state === 'ready' || transcript">{{ sizeLabel(item.size) }}</span>
         <span v-else-if="item.state === 'queued'">Waiting…</span>
         <span v-if="item.error" class="attachment-error" data-attachment-error>{{ item.error }}</span>
