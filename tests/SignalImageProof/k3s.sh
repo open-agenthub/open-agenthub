@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# k3s.sh <chart of this branch> <old chart>: the update and the way back on a real kubelet and a real volume with fsGroup.
+# k3s.sh <chart of this branch> <old chart> [<chart of the release before>]: the update and the way back on a real kubelet and a real volume with fsGroup.
 # For a disposable machine: installs k3s and cuts the pod network off from everything outside.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo 'Only for a GitHub runner: it installs k3s and changes the firewall.'; exit 1; }
@@ -72,6 +72,11 @@ check 'versions after the update' "$(versions "$volume/data")" '11 32'
 
 before=$(sudo stat -c %Y.%i "$copy"); k rollout restart $name >/dev/null; check 'second start: service answers' "$(ready)" yes
 check 'copies nothing' "$(k logs $name -c keep-account | wc -l) $([ "$before" = "$(sudo stat -c %Y.%i "$copy")" ] && echo same)" '0 same'
+
+if [ -n "${3:-}" ]; then
+  render "$3" > "$work/between.yaml"; k apply -f "$work/between.yaml" >/dev/null; check 'rollback to the release before: service answers' "$(ready)" yes
+  k apply -f "$work/new.yaml" >/dev/null; check 'update from it: service answers' "$(ready)" yes; check 'opens the account' "$(says "$loaded")" yes
+fi
 
 down; k apply -f "$work/old.yaml" >/dev/null; k scale $name --replicas=1 >/dev/null
 check 'rollback without the copy: refused' "$(says "$refused")" yes
