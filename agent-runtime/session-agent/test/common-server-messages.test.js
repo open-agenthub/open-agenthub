@@ -298,7 +298,7 @@ function turnHarness(environment = {}, options = {}) {
   const hub = { waiting: [], takes: [] };
   const timers = [];
   const harness = createHarness({ AGENTHUB_CALLBACK_TOKEN: 'correct-token', AGENTHUB_CALLBACK_URL: CALLBACK, ...environment },
-    { turnHooks: true }, {
+    { turnHooks: true, ...options.driver }, {
       now: () => clock,
       setTimeout: options.holdTimers ? (callback => { timers.push(callback); return timers.length; }) : undefined,
       fetchResponse: url => {
@@ -545,11 +545,12 @@ const chatReply = async world => {
   await pending;
   return answer;
 };
-async function finishedTurn() {
-  const world = turnHarness({}, { holdTimers: true });
+async function finishedTurn(driver) {
+  const world = turnHarness({}, { holdTimers: true, driver });
   const socket = new FakeSocket();
   world.harness.runtime.webSocketServer.connect(socket, '/');
-  world.type = data => { world.advance(10); socket.emit('message', JSON.stringify({ type: 'input', data })); };
+  world.socket = socket;
+  world.type = (data, extra) => { world.advance(10); socket.emit('message', JSON.stringify({ type: 'input', data, ...extra })); };
   await turn(world.harness, 'prompt');
   await turn(world.harness, 'stop');
   world.advance(5_000);
@@ -603,4 +604,82 @@ test('keys pressed while a chat reply is typed hold the next one (#1210)', async
   assert.deepEqual(await first, { delivered: 'pty' });
   await turn(world.harness, 'stop');
   assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' });
+});
+
+// What the page does itself leaves nothing in the prompt and must not hold a reply hours later.
+const pageCommand = async (world, text, enter = true) => {
+  const sent = world.socket.sent;
+  for (const data of ['\x1b[200~' + text + '\x1b[201~', ...(enter ? ['\r'] : [])]) {
+    world.advance(10);
+    const before = sent.length;
+    world.socket.emit('message', JSON.stringify({ type: 'input', data, guard: true }));
+    await eventually(() => sent.slice(before).some(frame => frame.includes('"accepted":true')));
+  }
+};
+const COMMANDS = { slashCommands: { cli: 'Fixture 1', builtins: [{ name: 'model', description: 'Pick a model' },
+  { name: 'rewind', description: 'Go back', fillsPrompt: true }] } };
+
+test('the page\'s commands and menu buttons do not hold a chat reply (#1210)', async () => {
+  const acts = {
+    'a command': world => pageCommand(world, '/model'),
+    'a command with an argument': world => pageCommand(world, '/model fast'),
+    'a command and its menu': async world => { await pageCommand(world, '/model'); world.type('\x1b[B', { menu: true }); world.type('\r', { menu: true }); }
+  };
+  for (const [name, act] of Object.entries(acts)) {
+    const world = await finishedTurn(COMMANDS);
+    await act(world);
+    world.advance(5_000);
+    assert.deepEqual(await chatReply(world), { delivered: 'pty' }, name);
+
+    const draft = await finishedTurn(COMMANDS);
+    draft.type('my draft');
+    await act(draft);
+    assert.deepEqual(await chatReply(draft), { delivered: 'unavailable', reason: 'person_typed' }, name + ' after a draft');
+  }
+});
+
+test('a command that leaves text in the prompt holds a chat reply (#1210)', async () => {
+  const acts = {
+    'an unknown command': world => pageCommand(world, '/foo'),
+    'a command that fills the prompt': async world => { await pageCommand(world, '/rewind'); world.type('\r', { menu: true }); },
+    'a command without its Enter': world => pageCommand(world, '/model', false),
+    'a key between the command and its Enter': async world => {
+      await pageCommand(world, '/model', false);
+      world.type('x');
+      world.socket.emit('message', JSON.stringify({ type: 'input', data: '\r', guard: true }));
+      await settle();
+    },
+    'Escape during a turn': async world => {
+      await turn(world.harness, 'prompt');
+      world.type('\x1b');
+      await turn(world.harness, 'stop');
+    }
+  };
+  for (const [name, act] of Object.entries(acts)) {
+    const world = await finishedTurn(COMMANDS);
+    await act(world);
+    assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' }, name);
+  }
+});
+
+test('a command from the page does not hide what somebody else types at the same moment (#1210)', async () => {
+  const cases = { 'before the command': 0, 'between the command and its Enter': 1, 'after its Enter': 2 };
+  for (const [name, when] of Object.entries(cases)) {
+    const world = await finishedTurn(COMMANDS);
+    const other = new FakeSocket();
+    world.harness.runtime.webSocketServer.connect(other, '/');
+    // No time passes: both can be in the same millisecond.
+    const otherTypes = () => other.emit('message', JSON.stringify({ type: 'input', data: 'x' }));
+    const page = async data => {
+      const before = world.socket.sent.length;
+      world.socket.emit('message', JSON.stringify({ type: 'input', data, guard: true }));
+      await eventually(() => world.socket.sent.slice(before).some(frame => frame.includes('"accepted":true')));
+    };
+    if (when === 0) otherTypes();
+    await page('\x1b[200~/model\x1b[201~');
+    if (when === 1) otherTypes();
+    await page('\r');
+    if (when === 2) otherTypes();
+    assert.deepEqual(await chatReply(world), { delivered: 'unavailable', reason: 'person_typed' }, name);
+  }
 });

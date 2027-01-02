@@ -335,10 +335,20 @@ A reply is typed only into a prompt nobody has used since the last submitted one
 between sessions follow (`docs/priority-messages.md`). Rejected: following what is in the prompt from the keys. That
 missed a draft with a line break and one brought back with the Up key, and the reply was sent together with them.
 Reading the screen instead would mean knowing every CLI's prompt, its hints and its placeholders. The price is that
-text typed and erased holds replies too, until a message is sent in the session; the person in the chat reads that.
-Keys that answer a dialog do not count, because they leave nothing in the prompt: otherwise an answer given in a chat
-would refuse the next reply from there, and nobody could free the prompt from the chat. This needs the CLI's prompt
-hook. Cursor and OpenClaw have none, so nothing is checked there.
+text typed and erased, and a command typed by hand, hold replies too, until a message is sent in the session; the
+person in the chat reads that. A message from the web app joins a draft in the prompt, so the chat says to send or
+clear the draft first.
+
+Keys that leave nothing in the prompt do not count. Otherwise an answer given in a chat would refuse the next reply
+from there, and somebody who chose a model in the web app and went away would be refused hours later. These are keys
+that answer a dialog, the page's buttons for a menu (the page marks them with `menu: true`), and a recorded command
+sent from the page's composer. Every other key a person presses in the terminal counts, also Escape and Shift+Tab. No prompt hook follows such a command. The page's
+own model switch is typed by the session agent and was never counted. What was in the prompt before still counts.
+Commands that do leave text there are marked `fillsPrompt` in `agent-runtime/<agent>/slash-commands.js`; an unknown
+command counts as text, because Codex keeps it in the prompt. Every offered command was sent to the real CLIs for
+this; repeat it when a list is recorded anew.
+
+This needs the CLI's prompt hook. Cursor and OpenClaw have none, so nothing is checked there.
 
 A schedule has no single conversation to resume. Start an interactive copy with
 automatic approval off and reuse it for three minutes to group quick replies.

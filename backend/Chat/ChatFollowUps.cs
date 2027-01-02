@@ -351,7 +351,7 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
                 await sessions.TouchActivityAsync(source.Owner, id, _abort.Token);
                 return null;
             }
-            // Nothing was typed. Clearing the text does not free the prompt, only a message sent there does.
+            // Nothing was typed.
             if (result?.Reason == "person_typed") return PersonTyped;
             if (result?.Reason != "agent_starting")
                 return "Could not confirm submission. Check the agent prompt in the web app.";
@@ -359,8 +359,10 @@ public sealed class ChatFollowUps(ISessionService sessions, ISessionStore store,
         }
     }
 
-    public const string PersonTyped = "Your message was not delivered, because somebody is typing in this session. "
-        + "Send a message there in the web app first; after that, replies from here arrive again.";
+    // A message from the web app joins a draft in the prompt, and both are sent: the draft has to go first.
+    public const string PersonTyped = "Your message was not delivered: somebody has used the agent's prompt in the terminal since the last message, "
+        + "and a draft may still be there. Open the session in the web app, send or clear the draft, then send your message there. "
+        + "After that, replies from here arrive again.";
 
     private sealed record Delivery(string Delivered, string? Reason);
 }

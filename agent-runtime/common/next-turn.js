@@ -111,9 +111,12 @@ function createNextTurnDelivery(options) {
   let startup = null;
   let lastPrompt = 0;
   let lastPersonInput = 0;
-  // The same without keys that answered a dialog, which leave nothing in the prompt box. A person who answers a
-  // question from a chat would otherwise be refused the next reply there, and could not free the prompt from the chat.
+  // The same without keys that leave nothing in the prompt box, such as the answer to a dialog. A person who answers
+  // a question from a chat would otherwise be refused the next reply there, and could not free the prompt from there.
   let lastPromptKey = 0;
+  // Counts them: two people can press a key in the same millisecond.
+  let promptKeys = 0;
+  const countPromptKey = at => { lastPromptKey = at; promptKeys++; };
   let lastOutput = 0;
   let chained = 0;
   // A message the hub said this pod would deliver and nothing has taken yet.
@@ -176,7 +179,8 @@ function createNextTurnDelivery(options) {
         if (typing) typedSubmitted = true;
         if (keysDuringTyping) {
           keysDuringTyping = false;
-          lastPersonInput = lastPromptKey = lastPrompt;
+          lastPersonInput = lastPrompt;
+          countPromptKey(lastPrompt);
         }
       }
       state = 'busy';
@@ -331,7 +335,7 @@ function createNextTurnDelivery(options) {
       // take a key such as Ctrl+C, which interrupts a turn that did start and quits an OpenCode
       // whose box is already empty.
       held = messages.concat(held);
-      if (submitted === false) lastPersonInput = lastPromptKey = now();
+      if (submitted === false) countPromptKey(lastPersonInput = now());
       state = 'idle';
       log('next-turn: typed message not submitted; ' + messages.length + ' message(s) wait for the next Stop');
       return false;
@@ -363,7 +367,7 @@ function createNextTurnDelivery(options) {
     try {
       const submitted = await typing;
       if (submitted === false) {
-        lastPersonInput = lastPromptKey = now();
+        countPromptKey(lastPersonInput = now());
         log('next-turn: typed priority message not submitted');
       }
       return Boolean(submitted);
@@ -436,12 +440,19 @@ function createNextTurnDelivery(options) {
       keysDuringTyping = false;
     },
     agentOutput() { lastOutput = now(); },
-    personInput(data, { answersDialog = false } = {}) {
+    personInput(data, { leavesPrompt = false } = {}) {
       if (isTerminalReply(data)) return;
       lastPersonInput = now();
-      if (!answersDialog) lastPromptKey = lastPersonInput;
+      if (!leavesPrompt) countPromptKey(lastPersonInput);
       if (typing && !typedSubmitted) keysDuringTyping = true;
     },
+    /** What the keys tell about the prompt now, for forgetPromptInput. */
+    promptInput() { return { at: lastPromptKey, keys: promptKeys }; },
+    /**
+     * Takes a text that did not stay in the prompt out of the count. What was there `before` it still counts, and a key
+     * that anybody pressed since `after` it does too.
+     */
+    forgetPromptInput(before, after) { if (promptKeys === after.keys) lastPromptKey = before.at; },
     /** True while text is being typed in: person keys held back meanwhile go in after Enter. */
     isTyping() { return typing !== null; },
     get state() { return state; }

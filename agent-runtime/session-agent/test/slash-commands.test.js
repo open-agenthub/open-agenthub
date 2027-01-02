@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const fs = require('node:fs/promises');
@@ -48,6 +49,23 @@ test('the conversation-switching commands are marked, so the composer can warn b
   assert.ok(effects('openclaw').includes('reset'));
   assert.ok(effects('cursor').includes('clear'));
   assert.equal(effects('claude').includes('compact'), false);
+});
+
+test('what each command leaves in the prompt was measured for exactly this list (#1210)', () => {
+  // A chat reply is typed after a listed command unless it is marked `fillsPrompt`. When this fails, send the new or
+  // renamed commands to the real CLI, set the marks, then put the new fingerprint here (docs/agent-runtime-updates.md).
+  const measured = {
+    claude: ['0d41a064c7eb', ['rewind']],
+    codex: ['a3d927fe7c6b', ['fast', 'mention', 'skills']],
+    opencode: ['fc1ceb29df10', ['init', 'review', 'skills']]
+  };
+  for (const [agent, [fingerprint, fills]] of Object.entries(measured)) {
+    const { builtins } = require(`../../${agent}/driver.js`).slashCommands;
+    const names = builtins.map(entry => entry.name).sort();
+    assert.equal(crypto.createHash('sha256').update(names.join(' ')).digest('hex').slice(0, 12), fingerprint,
+      `${agent}: the command list changed, measure what the new commands leave in the prompt`);
+    assert.deepEqual(builtins.filter(entry => entry.fillsPrompt).map(entry => entry.name), fills, agent);
+  }
 });
 
 test('frontmatter reads flat keys and unquotes values', () => {

@@ -48,6 +48,9 @@ const builtins = [
   ['subagents', "Switch between this session's subagents"],
   ['theme', 'Choose a syntax highlighting theme'],
   ['warnings', 'View retained warnings and diagnostic details']
-].map(([name, description, argumentHint, effect]) => ({ name, description, argumentHint, effect }));
+].map(([name, description, argumentHint, effect]) => ({ name, description, argumentHint, effect,
+  // The first stays in the prompt as unknown where the account does not have it. The second puts an "@" there, the
+  // third the chosen skill.
+  ...(['fast', 'mention', 'skills'].includes(name) ? { fillsPrompt: true } : {}) }));
 
 module.exports = { cli: 'Codex 0.165.0', builtins };

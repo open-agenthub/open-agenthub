@@ -25,7 +25,9 @@ const builtins = [
   ['skills', 'Skills'],
   ['status', 'View status'],
   ['themes', 'Switch theme']
-].map(([name, description, argumentHint, effect]) => ({ name, description, argumentHint, effect }));
+].map(([name, description, argumentHint, effect]) => ({ name, description, argumentHint, effect,
+  // The first two stay in the prompt and wait for a second Enter; a chosen skill is put there.
+  ...(['init', 'review', 'skills'].includes(name) ? { fillsPrompt: true } : {}) }));
 
 // The user config the entrypoint writes (AGENTHUB_OPENCODE_CONFIG), the project's own config,
 // and the command directories OpenCode reads in both places.

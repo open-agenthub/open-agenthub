@@ -59,7 +59,9 @@ const builtins = [
   ['tasks', 'View and manage everything running in the background'],
   ['theme', 'Change the theme'],
   ['usage', 'Show session cost, plan usage, and activity stats']
-].map(([name, description, argumentHint, effect]) => ({ name, description, argumentHint, effect }));
+].map(([name, description, argumentHint, effect]) => ({ name, description, argumentHint, effect,
+  // It puts the message it goes back to into the prompt.
+  ...(name === 'rewind' ? { fillsPrompt: true } : {}) }));
 
 // Where Claude Code loads custom commands and skills from: the user's and the project's
 // .claude directory. Skills are invoked as /<name> like commands.

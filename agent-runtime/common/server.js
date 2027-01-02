@@ -787,6 +787,13 @@ function createCommonServer(options = {}) {
   function noDialog(typed) { return mayType(typed); }
   // The last text each connection wrote through the guard, for the Enter that follows it.
   const guardedText = new WeakMap();
+  // A command of the CLI sent from the page's composer. No prompt hook follows it, and it leaves the prompt empty.
+  // Only the recorded ones: a CLI can keep an unknown command in the prompt, and a few put text there.
+  const pageCommands = new WeakMap();
+  function emptiesPrompt(data) {
+    const name = /^\/(\S+)(?: [^\n]*)?$/.exec(data.replace(/\x1b\[20[01]~/g, '').trim())?.[1];
+    return Boolean(name) && Boolean(driver.slashCommands?.builtins.some(command => command.name === name && !command.fillsPrompt));
+  }
   // `guard: true` in an input message is text for the prompt, a number the answer to that question. Only who
   // sends it gets an answer: an older page would draw the frame into its terminal.
   async function guardedInput(socket, message) {
@@ -805,7 +812,11 @@ function createCommonServer(options = {}) {
       const data = message.launch === undefined || message.data === '\r' ? message.data
         : typedReply(message.data, question === null && driver.pastesReplies === true);
       guardedText.set(socket, data === '\r' ? '' : data);
-      personInput(data);
+      const command = data === '\r' ? pageCommands.get(socket) : null, before = nextTurn?.promptInput();
+      personInput(data, { keepsPrompt: Boolean(command) });
+      pageCommands.delete(socket);
+      if (command) nextTurn?.forgetPromptInput(command.before, command.after);
+      else if (nextTurn && data !== '\r' && emptiesPrompt(data)) pageCommands.set(socket, { before, after: nextTurn.promptInput() });
     }
     safeSend(socket, agenthubEvent('input', { accepted }));
   }
@@ -1983,10 +1994,11 @@ function createCommonServer(options = {}) {
       .finally(() => { pendingChatDeliveries -= 1; });
   }
   let guardedInputs = Promise.resolve();
-  function personInput(data) {
+  function personInput(data, { keepsPrompt = false } = {}) {
     signInPrivacy.personInput(data);
-    // Read before the key itself closes the dialog below.
-    const answersDialog = Boolean(activityWaitingFor);
+    // What leaves nothing in the prompt, so that a chat reply may still be typed there (#1210): an answer to a dialog,
+    // read before the key closes it below, and what the page does itself.
+    const leavesPrompt = keepsPrompt || Boolean(activityWaitingFor);
     // The driver's interruption key cancels the whole turn inside a permission or question
     // dialog too, as it does while the turn works, and no hook follows (verified with the
     // pinned CLI, #252). Kept waiting, the Workspace asked for an approval at an idle prompt
@@ -2008,7 +2020,7 @@ function createCommonServer(options = {}) {
     }
     trackPromptDraft(data);
     if (nextTurn) {
-      nextTurn.personInput(data, { answersDialog });
+      nextTurn.personInput(data, { leavesPrompt });
       if (nextTurn.isTyping()) {
         inputHeldForTyping.push(data);
         return;
@@ -2080,7 +2092,7 @@ function createCommonServer(options = {}) {
       }
       if (message.type === 'input' && typeof message.data === 'string') {
         if (message.guard !== undefined) guardedInputs = guardedInputs.then(() => guardedInput(socket, message)).catch(() => {});
-        else personInput(message.data);
+        else personInput(message.data, { keepsPrompt: message.menu === true });
       } else if (message.type === 'interrupt') {
         // Stop can race a completed turn or a second tap. At an idle prompt Ctrl+C can
         // discard a draft or quit. Without hooks a quiet CLI may still be working (#686).

@@ -337,6 +337,13 @@ PTY. After a bump, read the menu of the new version the same way and update the 
 `cli` label. A stale list fails nothing: a removed command is still offered and the CLI answers it
 as unknown, a new one is missing from the completion but still runs when typed.
 
+The list also says what a command leaves in the prompt (#1210, `docs/chat-relay.md`). A reply from a chat is typed after
+a command of the list, but not after one marked `fillsPrompt`, and never after an unknown one. A missing mark lets the
+reply join the text that the command left there, and nothing fails. After a bump send every command of the list to the
+new version, also choose something in the menus that can put text there (rewind, skills), and set the marks. The
+`page` scenario of the skill `hub-pod-cli-text-rig` does it in about half an hour. A test fails when a list changes, and
+names this step.
+
 ### Model list probes
 
 Each runtime's `model-catalog.js` asks the pinned CLI for the account's models
