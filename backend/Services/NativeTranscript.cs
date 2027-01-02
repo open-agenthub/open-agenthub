@@ -73,8 +73,40 @@ public static partial class NativeTranscript
     // side. Its terminal shows the paste without them; left in, every pasted log or stack trace
     // reads as markup in the Workspace. The id is four hex digits and the closing tag repeats it,
     // so only a wrapper the CLI wrote matches, never angle brackets the person typed.
-    [GeneratedRegex("""\n{0,2}<pasted_content id="([0-9a-f]{4})">\n([\s\S]*?)\n</pasted_content id="\1">\n{0,2}""")]
-    private static partial Regex PastedContent();
+    [GeneratedRegex("""<(/?)pasted_content id="([0-9a-f]{4})">""")]
+    private static partial Regex PasteTag();
+
+    /// <summary>The pastes of a prompt: where each starts and ends with the newlines around it, and its text.</summary>
+    private static List<(int Start, int End, string Body)> Pastes(string text)
+    {
+        // All tags are found first and the end of a paste is looked up, so the text is read once.
+        var tags = PasteTag().Matches(text);
+        var ends = new Dictionary<string, Queue<int>>();
+        foreach (Match tag in tags)
+            if (tag.Groups[1].Length > 0 && tag.Index > 0 && text[tag.Index - 1] == '\n')
+            {
+                if (!ends.TryGetValue(tag.Groups[2].Value, out var queue)) ends[tag.Groups[2].Value] = queue = new();
+                queue.Enqueue(tag.Index - 1);
+            }
+        var found = new List<(int, int, string)>();
+        var last = 0;
+        foreach (Match tag in tags)
+        {
+            var body = tag.Index + tag.Length + 1;
+            if (tag.Groups[1].Length > 0 || tag.Index < last || body > text.Length || text[body - 1] != '\n' ||
+                !ends.TryGetValue(tag.Groups[2].Value, out var queue)) continue;
+            while (queue.TryPeek(out var early) && early < body) queue.Dequeue();
+            if (!queue.TryPeek(out var close)) continue;
+            var start = tag.Index;
+            while (start > last && tag.Index - start < 2 && text[start - 1] == '\n') start--;
+            // The closing tag is one character longer than the opening one, and a newline stands before it.
+            var after = close + 1 + tag.Length + 1;
+            last = after;
+            while (last < text.Length && last - after < 2 && text[last] == '\n') last++;
+            found.Add((start, last, text[body..close]));
+        }
+        return found;
+    }
 
     public static IReadOnlyList<TranscriptEntry> Parse(string? jsonl)
     {
@@ -93,6 +125,7 @@ public static partial class NativeTranscript
     {
         var entries = previous.ToList();
         if (string.IsNullOrEmpty(jsonl)) return entries;
+        var tasks = new TaskEnds(entries);
         // Line by line rather than Split: Split holds a second copy of the whole text, which
         // doubled what a long transcript cost the backend's heap (#620).
         foreach (var range in jsonl.AsSpan().Split('\n'))
@@ -116,7 +149,7 @@ public static partial class NativeTranscript
                 {
                     var first = entries.Count;
                     ParseClaudeLine(root, entries);
-                    AddClaudeView(root, first, entries);
+                    AddClaudeView(root, first, entries, tasks);
                 }
             }
             catch (Exception error) when (error is JsonException or InvalidOperationException or FormatException or ArgumentException)
@@ -327,14 +360,13 @@ public static partial class NativeTranscript
         var sb = new StringBuilder();
         var last = 0;
         var previousMultiline = false;
-        foreach (Match match in PastedContent().Matches(text))
+        foreach (var (start, end, body) in Pastes(text))
         {
-            var body = match.Groups[2].Value;
             var multiline = body.Contains('\n');
-            var typed = text[last..match.Index];
+            var typed = text[last..start];
             Join(sb, typed, previousMultiline, typed: true);
             Join(sb, body, multiline || (typed.Length == 0 && previousMultiline), typed: false);
-            last = match.Index + match.Length;
+            last = end;
             previousMultiline = multiline;
         }
         Join(sb, text[last..], previousMultiline, typed: true);

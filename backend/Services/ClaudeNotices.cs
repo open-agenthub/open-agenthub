@@ -30,17 +30,18 @@ public static partial class NativeTranscript
     [GeneratedRegex(@"\bexit code (-?\d{1,10})\b")]
     private static partial Regex ExitCode();
 
-    [GeneratedRegex(@"^\s*(?:<command-message>[^<]*</command-message>\s*)?<command-name>(/[^<\s]+)</command-name>\s*(?:<command-message>[^<]*</command-message>\s*)?(?:<command-args>([\s\S]*)</command-args>)?\s*$")]
+    // (?>\s*) takes the space between two parts as a whole.
+    [GeneratedRegex(@"^(?>\s*)(?:<command-message>[^<]*</command-message>(?>\s*))?<command-name>(/[^<\s]+)</command-name>(?>\s*)(?:<command-message>[^<]*</command-message>(?>\s*))?(?:<command-args>([\s\S]*)</command-args>)?(?>\s*)$")]
     private static partial Regex CommandLine();
 
     /// <summary>
     /// Says how the Workspace shows what a line just became, <paramref name="first"/> being its first entry,
     /// and adds an entry for what 1.41 passed over. Never changes what the entries themselves say.
     /// </summary>
-    private static void AddClaudeView(JsonElement root, int first, List<TranscriptEntry> entries)
+    private static void AddClaudeView(JsonElement root, int first, List<TranscriptEntry> entries, TaskEnds tasks)
     {
         // The session agent's copy of what a person sent in chat mode is theirs whatever it contains.
-        if (IsTrue(root, "isSidechain") || IsTrue(root, "agenthub_echo") || ClaudeView(root, entries) is not { } found) return;
+        if (IsTrue(root, "isSidechain") || IsTrue(root, "agenthub_echo") || ClaudeView(root, tasks.Until(first)) is not { } found) return;
         var at = Timestamp(root, "timestamp");
         // One line of the CLI is one message, so one entry. More, and it is something else.
         if (entries.Count == first + 1 && entries[first].Role is "user" or "note") entries[first] = entries[first] with { View = found.View, Task = found.Task };
@@ -48,7 +49,7 @@ public static partial class NativeTranscript
             entries.Add(new TranscriptEntry(found.View.Role, found.View.Text, at) { View = found.View, Task = found.Task, WorkspaceOnly = true });
     }
 
-    private static (WorkspaceView View, (string, bool)? Task)? ClaudeView(JsonElement root, List<TranscriptEntry> entries)
+    private static (WorkspaceView View, (string, bool)? Task)? ClaudeView(JsonElement root, TaskEnds tasks)
     {
         switch (StringOr(root, "type"))
         {
@@ -56,14 +57,14 @@ public static partial class NativeTranscript
             // /tasks is recorded without an origin; its mode names it then. A person's own message never is one.
             case "attachment" when root.TryGetProperty("attachment", out var queued) && StringOr(queued, "type") == "queued_command" &&
                                    (OriginKind(queued) ?? StringOr(queued, "commandMode")) == "task-notification":
-                return Task(ContentText(queued, "prompt"), duringTurn: true, entries);
+                return Task(ContentText(queued, "prompt"), duringTurn: true, tasks);
             case "system" when StringOr(root, "subtype") == "local_command":
                 return Only(Command(StringOr(root, "content") ?? ""));
             // Chat mode's stream, which is read here when there is no native file, says it in fields.
             case "system" when StringOr(root, "subtype") == "task_notification":
                 return Only(TaskView(StringOr(root, "summary") ?? "", StringOr(root, "status"), StringOr(root, "task_id"), StringOr(root, "output_file"), "", ""));
             case "user" when root.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object:
-                return User(root, message, entries);
+                return User(root, message, tasks);
             default:
                 return null;
         }
@@ -71,7 +72,7 @@ public static partial class NativeTranscript
 
     private static (WorkspaceView, (string, bool)?)? Only(WorkspaceView? view) => view is null ? null : (view, null);
 
-    private static (WorkspaceView, (string, bool)?)? User(JsonElement root, JsonElement message, List<TranscriptEntry> entries)
+    private static (WorkspaceView, (string, bool)?)? User(JsonElement root, JsonElement message, TaskEnds tasks)
     {
         if (IsTrue(root, "isMeta"))
             // Without a line for it the agent seems to start working by itself. Other meta lines are
@@ -98,7 +99,7 @@ public static partial class NativeTranscript
         if (IsTrue(root, "isCompactSummary") || IsTrue(root, "isSynthetic") && text.StartsWith("This session is being continued from a previous conversation", StringComparison.Ordinal))
             return Only(Note("compaction", "Earlier conversation was summarised", null, text, MaxSummaryChars));
         if (IsTrue(root, "isSynthetic")) return Only(Note("system", "System message", null, text, MaxToolChars));
-        if (origin == "task-notification") return Task(text, duringTurn: false, entries);
+        if (origin == "task-notification") return Task(text, duringTurn: false, tasks);
         // A plugin submits what somebody sent: messages from other agents arrive this way.
         if (origin == "plugin") return null;
         // A source this version does not know is still not the person. A line that names no source at all
@@ -144,13 +145,29 @@ public static partial class NativeTranscript
     // both, one is shown. The whole text decides, not the task's id: an agent that is sent on its
     // way again ends a second time under the same id. One against one: a second line needs a second
     // attachment to be a repetition.
-    private static (WorkspaceView, (string, bool)?) Task(string text, bool duringTurn, List<TranscriptEntry> entries)
+    private static (WorkspaceView, (string, bool)?) Task(string text, bool duringTurn, TaskEnds tasks)
     {
-        var open = 0;
-        foreach (var other in entries.Where(other => other.Task?.Text == text))
-            open += (other.Task!.Value.DuringTurn != duringTurn, other.View!.Notice!.Repeated) switch { (true, false) => 1, (false, true) => -1, _ => 0 };
         var view = TaskView(text);
-        return (open > 0 ? view with { Notice = view.Notice! with { Repeated = true } } : view, (text, duringTurn));
+        return (tasks.Open(text, duringTurn) > 0 ? view with { Notice = view.Notice! with { Repeated = true } } : view, (text, duringTurn));
+    }
+
+    /// <summary>The ends of tasks read so far, counted by their text, so that each entry is read once.</summary>
+    private sealed class TaskEnds(List<TranscriptEntry> entries)
+    {
+        private readonly Dictionary<(string Text, bool DuringTurn, bool Repeated), int> _count = [];
+        private int _read;
+
+        /// <summary>Counts the entries before <paramref name="first"/>; those of the line being read are not finished yet.</summary>
+        public TaskEnds Until(int first)
+        {
+            for (; _read < first; _read++)
+                if (entries[_read] is { Task: { } task, View.Notice: { } notice })
+                    _count[(task.Text, task.DuringTurn, notice.Repeated)] = _count.GetValueOrDefault((task.Text, task.DuringTurn, notice.Repeated)) + 1;
+            return this;
+        }
+
+        public int Open(string text, bool duringTurn)
+            => _count.GetValueOrDefault((text, !duringTurn, false)) - _count.GetValueOrDefault((text, duringTurn, true));
     }
 
     // <task-notification> with the parts id, output-file, status, summary and, depending on the task,
