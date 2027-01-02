@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The browser itself blocks every connection except downloads from the model host. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' blob:; worker-src blob:; style-src 'unsafe-inline'; media-src blob:; connect-src blob: https://huggingface.co https://*.huggingface.co https://*.hf.co">
+<title>Speech model test</title>
+<style>
+:root { color-scheme: light dark; --line: #8886; --soft: #8881; --accent: #2563eb; --bad: #b91c1c; --good: #15803d }
+@media (prefers-color-scheme: dark) { :root { --accent: #60a5fa; --bad: #f87171; --good: #4ade80 } }
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 0 auto; padding: 1.5rem 1rem 4rem }
+h1 { font-size: 1.6rem; margin: 0 0 .5rem } h2 { font-size: 1.15rem; margin: 2rem 0 .5rem }
+.box { background: var(--soft); border: 1px solid var(--line); border-radius: .5rem; padding: .75rem 1rem }
+button, select { font: inherit; max-width: 100%; min-height: 2.75rem; padding: .4rem 1rem; border-radius: .4rem; border: 1px solid var(--line) }
+button.primary { background: #2563eb; color: #fff; border-color: #2563eb; font-weight: 600 }
+summary { padding: .5rem 0; cursor: pointer }
+button:disabled { opacity: .5 }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px }
+label.row { display: flex; gap: .6rem; padding: .35rem 0; align-items: baseline }
+.actions { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin: .75rem 0 }
+.scroll { overflow-x: auto } table { border-collapse: collapse; width: 100%; font-size: .92rem }
+th, td { text-align: left; padding: .35rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top }
+.bad { color: var(--bad) } .good { color: var(--good) } .muted { opacity: .75 }
+progress { width: 100%; height: 1rem } textarea { width: 100%; height: 14rem; font: .8rem/1.4 monospace }
+p { margin: .4rem 0 }
+</style>
+</head>
+<body>
+<h1>Speech model test</h1>
+<p>This page runs Whisper speech recognition inside your browser and measures how fast and how accurate it is on this computer.</p>
+<p class="box"><strong>Privacy:</strong> your voice and all results stay on this computer. Nothing is uploaded and there is no tracking.
+The only network traffic is downloading the model files from the model host, huggingface.co, which sees your IP address like any website does.</p>
+
+<h2>1. This computer</h2>
+<div id="computer" class="box" aria-live="polite">Checking the graphics card…</div>
+
+<h2>2. What to test</h2>
+<label class="row"><input type="radio" name="mode" value="compare" checked><span><strong>Compare models.</strong> Runs every ticked model, one after the other.</span></label>
+<label class="row"><input type="radio" name="mode" value="auto"><span><strong>Automatic.</strong> Tries the larger model on the graphics card and switches to the small one on the processor if that does not work. Shows which one it took and why.</span></label>
+<div id="auto-options" class="actions" hidden><label for="auto-model">Larger model to try</label><select id="auto-model"></select></div>
+<div id="models" class="box"><details id="more"><summary>More variants</summary></details></div>
+<p id="download"></p>
+<div class="actions">
+  <button id="run" class="primary" disabled>Run test</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="forget">Delete downloaded models</button>
+</div>
+<p id="status" role="status"></p>
+<progress id="progress" max="1" value="0" hidden aria-label="Progress"></progress>
+
+<h2>3. Results</h2>
+<div id="path" class="box" hidden></div>
+<div id="results" class="scroll"><p class="muted">No results yet.</p></div>
+
+<h2>4. Your own voice (optional)</h2>
+<p>Record one or two sentences, then every ticked model (or the automatic choice) transcribes the same recording. The recording is kept in this tab only.</p>
+<div class="actions">
+  <label for="language">Language</label><select id="language"></select>
+  <button id="record" disabled>Start recording</button>
+  <button id="transcribe" disabled>Transcribe recording</button>
+</div>
+<audio id="playback" controls hidden></audio>
+<div id="voice" class="scroll"></div>
+
+<h2>5. Send the results back</h2>
+<p>Copies plain text that you can paste into a message.</p>
+<label class="row"><input type="checkbox" id="include-voice"><span>Also include the text of my own recording</span></label>
+<div class="actions"><button id="copy" class="primary" disabled>Copy results</button><span id="copied" role="status"></span></div>
+<textarea id="text" readonly aria-label="Results as text"></textarea>
+
+<p class="muted">Test recordings: Multilingual LibriSpeech, LibriSpeech ASR and MInDS-14 (all CC BY 4.0; re-encoded).
+Software: Transformers.js (Apache-2.0), ONNX Runtime Web (MIT). Models: OpenAI Whisper, converted to ONNX.</p>
+<!--DATA-->
+<script>
+/*SCRIPT*/
+</script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+{
+  "host": "https://huggingface.co/",
+  "common": ["config.json", "generation_config.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"],
+  "repos": {
+    "base": { "id": "Xenova/whisper-base", "revision": "64da57285918e20ea79ea5c88eed7197933abaa8", "licence": "Apache-2.0" },
+    "small": { "id": "Xenova/whisper-small", "revision": "2d67713f236afa48a18992566e7647f6ca848e13", "licence": "Apache-2.0" },
+    "medium": { "id": "Xenova/whisper-medium", "revision": "8c5b90880ab9f79487ab33613413431bf661d595", "licence": "Apache-2.0" },
+    "large-v3-turbo": { "id": "onnx-community/whisper-large-v3-turbo", "revision": "20ccdf3fb3c2a33b7f66a4da0ce50b4b1c2db0c0", "licence": "MIT" }
+  },
+  "candidates": [
+    { "key": "base-cpu", "repo": "base", "device": "wasm", "encoder": "q8", "decoder": "q8", "note": "reference, runs without a GPU", "selected": true },
+    { "key": "small-cpu", "repo": "small", "device": "wasm", "encoder": "q8", "decoder": "q8", "note": "slow, for comparison" },
+    { "key": "base-gpu", "repo": "base", "device": "webgpu", "encoder": "q4f16", "decoder": "q4f16", "note": "reference on the GPU", "selected": true },
+    { "key": "small-gpu", "repo": "small", "device": "webgpu", "encoder": "q4f16", "decoder": "q4f16", "note": "compact", "selected": true },
+    { "key": "medium-gpu", "repo": "medium", "device": "webgpu", "encoder": "q4f16", "decoder": "q4f16", "note": "compact", "selected": true },
+    { "key": "turbo-gpu", "repo": "large-v3-turbo", "device": "webgpu", "encoder": "q4f16", "decoder": "q4f16", "note": "compact", "selected": true },
+    { "key": "small-gpu-fp16", "repo": "small", "device": "webgpu", "encoder": "fp16", "decoder": "q4", "note": "larger, less quantised" },
+    { "key": "medium-gpu-fp16", "repo": "medium", "device": "webgpu", "encoder": "fp16", "decoder": "q4", "note": "larger, less quantised" },
+    { "key": "turbo-gpu-fp16", "repo": "large-v3-turbo", "device": "webgpu", "encoder": "fp16", "decoder": "q4", "note": "larger, less quantised" },
+    { "key": "base-gpu-q4", "repo": "base", "device": "webgpu", "encoder": "q4", "decoder": "q4", "note": "for GPUs without half-float support" },
+    { "key": "small-gpu-q4", "repo": "small", "device": "webgpu", "encoder": "q4", "decoder": "q4", "note": "for GPUs without half-float support" },
+    { "key": "medium-gpu-q4", "repo": "medium", "device": "webgpu", "encoder": "q4", "decoder": "q4", "note": "for GPUs without half-float support" },
+    { "key": "turbo-gpu-q4", "repo": "large-v3-turbo", "device": "webgpu", "encoder": "q4", "decoder": "q4", "note": "for GPUs without half-float support" }
+  ]
+}
