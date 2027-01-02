@@ -13,6 +13,10 @@ an interactive one asks in the terminal. Cursor takes permissions from two files
 `cursor/project-permissions.js` copies the `deny` entries of both files into the session's own list. The entries that no longer
 allow anything are named to the agent and in the session's menu, so that somebody can add them to the session. They are written there in the same way.
 
+A refusal that names an MCP server of the session, `Mcp(docs.example:ping)`, holds under the name the session gives that server as well
+([mcp-server-names.md](mcp-server-names.md)). Cursor compares the names as text, so the entry for `docs_example` is added to the list. *Rejected:
+replacing the entry*, because the project can have a server of its own with the written name.
+
 With `--force` the list does not count, and then the Claude file stays. That is only an unattended session with auto-approve.
 An interactive one goes by the list in any case.
 

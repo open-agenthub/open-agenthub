@@ -345,3 +345,24 @@ test('folders in place of the files do no harm', t => {
   fs.mkdirSync(path.join(dir, CLAUDE), { recursive: true }); fs.mkdirSync(path.join(dir, '.cursor/cli.json'), { recursive: true });
   assert.deepEqual(apply(env).notAllowed, []);
 });
+
+test('a refusal for a server holds under its name in the session too', t => {
+  const names = JSON.stringify({ docs_example: 'docs.example', 'a_b-2': 'a:b' });
+  const refused = (rules, env = { AGENTHUB_MCP_NAMES: names }) => denied(project(t, { '.cursor/cli.json': list([], rules) }).dir, env);
+  assert.deepEqual(refused(['Mcp(docs.example:ping)', 'Shell(rm)']), ['Mcp(docs.example:ping)', 'Mcp(docs_example:ping)', 'Shell(rm)']);
+  for (const server of ['docs.*', 'DOCS.Example', '*.example', 'd*s*e', '*']) assert.ok(refused([` Mcp( ${server} : * ) `]).includes('Mcp(docs_example:*)'), server);
+  for (const server of ['docsXexample', 'docs.exampl', 'docs', 'docs.example*e', 'notes', '']) assert.deepEqual(refused([`Mcp(${server}:*)`]), [`Mcp(${server}:*)`], server);
+  assert.deepEqual(refused(['Mcp(a:b:ping)']), ['Mcp(a:b:ping)', 'Mcp(a_b-2:ping)']);
+  assert.deepEqual(refused(['Mcp(docs.example)', 'Mcp()']), ['Mcp(docs.example)', 'Mcp()']);
+  assert.deepEqual(refused(['Mcp(docs.example:ping)'], {}), ['Mcp(docs.example:ping)']);
+  const began = Date.now(); refused([`Mcp(${'*e'.repeat(5000)}x:*)`]); assert.ok(Date.now() - began < 3000);
+});
+
+test('the line for renamed files goes into the exclude file once, after a last line without an end', t => {
+  const { dir, env, put, has } = project(t, {}), exclude = path.join(dir, '.git/info/exclude');
+  fs.writeFileSync(exclude, 'mine');
+  for (const name of ['x', 'y']) { put(CLAUDE, list([`Bash(${name})`], [])); apply(env); assert.ok(!has(CLAUDE)); }
+  assert.equal(fs.readFileSync(exclude, 'utf8'), 'mine\n*.agenthub-set-aside*\n');
+  fs.rmSync(path.dirname(exclude), { recursive: true }); put(CLAUDE, list(['Bash(z)'], [])); apply(env);
+  assert.equal(fs.readFileSync(exclude, 'utf8'), '*.agenthub-set-aside*\n');
+});

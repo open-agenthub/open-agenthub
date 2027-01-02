@@ -123,4 +123,4 @@ function main(input, { agent = '', output = OUTPUT, env = process.env } = {}) {
 if (require.main === module)
   process.stdout.write(JSON.stringify(main(process.argv[2], { agent: process.argv[3] })));
 
-module.exports = { OUTPUT, SPELLING, configuredServer, configuredTool, main, plan, ruleParts };
+module.exports = { OUTPUT, SPELLING, configuredNames, configuredServer, configuredTool, main, plan, ruleParts };
