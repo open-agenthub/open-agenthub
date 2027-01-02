@@ -12,6 +12,7 @@ const { slimRecord } = require('./transcript-records');
 
 const { loadDriver, validateDriver } = require('./driver-contract');
 const { assertTaskIsText } = require('./prompt-argument');
+const { startLine } = require('./start-line');
 const { LocalFileStore, LocalFileError } = require('../files/local-store');
 const { AttachmentMaterializer } = require('../files/materialize');
 const credentials = require('./credential-install');
@@ -1852,7 +1853,7 @@ function createCommonServer(options = {}) {
     agentReady = chatMode || typeof driver.inputReadyScreen !== 'function';
     console.log('[agent] driver=' + driver.name + ' mode=' + mode + ' resume=' + attemptedResume +
       (chatMode ? ' ui=chat' : '') +
-      ' cwd=' + cwd + ' cmd=' + command.cmd + ' ' + command.args.join(' '));
+      ' cwd=' + cwd + ' cmd=' + startLine(command));
 
     if (chatMode) {
       startPiped(command);
