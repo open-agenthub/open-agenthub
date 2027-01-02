@@ -311,15 +311,18 @@ const close = parts => Promise.all(parts.map(({ session }) => session.detach().c
 // A page that is busy or has a dialog open does not answer. Then the work goes on alone, and cleans up when it does.
 async function inTime(work, limit) {
   const timer = new AbortController();
-  const late = sleep(limit, undefined, { signal: timer.signal })
-    .then(() => { throw Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' }); });
-  try { return await Promise.race([work(), late]); }
+  let late = false;
+  const end = sleep(limit, undefined, { signal: timer.signal }).then(() => {
+    late = true;
+    throw Object.assign(new Error('The page does not answer'), { name: 'TimeoutError' });
+  });
+  try { return await Promise.race([work(() => late), end]); }
   finally { timer.abort(); }
 }
 
 // Nothing was typed, so nothing is looked for. But without the style Chromium cuts off the right edge, and the scrollbar
 // does not come back to the person's view (#1183).
-async function takeWhole(page, take) {
+async function takeWhole(page, take, isLate) {
   let part;
   let hidden = false;
   try {
@@ -328,7 +331,8 @@ async function takeWhole(page, take) {
     hidden = true;
     await runInMain(part, hideScrollbarInPage);
   } catch { /* The picture is worth more than its edge, and its own error says more than this one. */ }
-  try { return await take(); }
+  // Nobody waits for it any more, and it would hold up the next one.
+  try { return isLate() ? undefined : await take(); }
   finally {
     if (hidden) await runInMain(part, showScrollbarInPage).catch(() => undefined);
     if (part) await close([part]);
@@ -341,7 +345,7 @@ export async function takeCovered(pageText, page, take, fullPage = false, clip =
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     const revision = pageText.revision;
     if (!pageText.active) {
-      const picture = await (fullPage ? inTime(() => takeWhole(page, take), limit) : take());
+      const picture = await (fullPage ? inTime(isLate => takeWhole(page, take, isLate), limit) : take());
       // Typed meanwhile, perhaps in another tab of the same site.
       if (revision === pageText.revision) return picture;
       continue;

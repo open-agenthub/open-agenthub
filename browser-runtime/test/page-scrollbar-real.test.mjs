@@ -51,7 +51,10 @@ test('real browser: a picture of the whole page has its right edge, and the scro
   assert.equal(await styles(), 0);
   await page.evaluate(() => { setTimeout(() => { const end = Date.now() + 1500; while (Date.now() < end); }, 20); });
   await new Promise(resolve => setTimeout(resolve, 200));
-  await assert.rejects(takeCovered(nothing, page, () => page.screenshot({ fullPage: true }), true, undefined, 400), { name: 'TimeoutError' });
+  let taken = 0;
+  const take = () => { taken++; return page.screenshot({ fullPage: true }); };
+  await assert.rejects(takeCovered(nothing, page, take, true, undefined, 400), { name: 'TimeoutError' });
   await new Promise(resolve => setTimeout(resolve, 2500));
+  assert.equal(taken, 0, 'no picture that nobody waits for, it would hold up the next one');
   assert.equal(await styles(), 0);
 });
