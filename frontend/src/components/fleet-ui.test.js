@@ -315,6 +315,18 @@ describe('messaging the agent from the session view', () => {
     expect(wrapper.get('[data-send-message-note]').text()).toBe('Nothing was stopped.')
   })
 
+  // The form tells how to stop the run, and only who manages the session may pause or delete it.
+  it.each([['Collaborator', {}, false], ['Viewer', {}, false], ['Owner', { sharedToken: 'token' }, false], ['Owner', {}, true]])(
+    'the form of an unattended run is only for who manages the session: %s %o', async (accessRole, props, offered) => {
+      const wrapper = mountTerminal({ session: session({ mode: 'Autonomous', agent: 'Codex', accessRole }), ...props })
+      await flushPromises()
+      const toggle = wrapper.find('[data-send-message-toggle]')
+      expect(toggle.exists()).toBe(offered)
+      if (offered) await toggle.trigger('click')
+      expect(wrapper.find('[data-send-message-form]').exists()).toBe(offered)
+      expect(wrapper.text().includes('pause or delete the session')).toBe(offered)
+    })
+
   it('says nothing about an unattended run in an interactive session', async () => {
     const wrapper = await openForm({ agent: 'Codex' })
     expect(wrapper.find('[data-send-message-unattended]').exists()).toBe(false)
