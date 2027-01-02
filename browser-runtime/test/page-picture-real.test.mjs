@@ -307,6 +307,8 @@ test('real browser: a picture covers a value the page shows as text', {
     for (const [name, [where, action]] of Object.entries(stop)) {
       await show(`<div style="height:3000px">${VALUE}</div><iframe src="${OTHER}"></iframe>`, '<p>in a frame</p>');
       const target = where === 'page' ? page : page.frames()[1];
+      // Not the empty document that a frame has before its own.
+      await page.frames()[1].waitForSelector('p');
       await target.evaluate(source => { setTimeout(`(${source})()`, 20); }, action.toString());
       await new Promise(resolve => setTimeout(resolve, 200));
       const began = performance.now();
