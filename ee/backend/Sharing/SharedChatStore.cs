@@ -11,7 +11,7 @@ using Npgsql;
 namespace AgentHub.Api.Ee.Sharing;
 
 public sealed record SharedTarget(string Session, string Owner, string Recipient, Guid Grant, Guid Link,
-    string Chat, bool Introduced, string Platform, string? Address = null, string Source = SharedChatStore.FromShare, string? Project = null);
+    string Chat, bool Introduced, string Platform, string? Address = null, string Source = SharedChatStore.FromShare, string? Project = null, Guid? QuestionId = null, string? DecisionId = null, bool Fallback = false);
 public sealed record SharedReceipt(SharedTarget Target, string Message, string? Decision, Guid? Question = null);
 
 public sealed partial class SharedChatStore(IConfiguration configuration, ISessionAccessService access)

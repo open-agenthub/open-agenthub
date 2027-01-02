@@ -54,7 +54,8 @@ public sealed record PushAgentMessageRequest(bool? Interrupt = null);
 /// <summary>What the sender is told about where the message went, and in <c>Note</c> whether secret values were
 /// replaced in it or the running agent could not take it.</summary>
 public sealed record AgentMessageSendResult(string Id, string To, string DeliveredVia, string? Reason = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeliveryNote = null);
 
 /// <summary>The ways a message reaches its agent, as reported back to the sender and stored in
 /// <c>session_messages.delivered_via</c>.</summary>

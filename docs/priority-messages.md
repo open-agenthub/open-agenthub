@@ -1,5 +1,19 @@
 # Priority messages between sessions
 
+## What the sender knows
+
+The mod can accept a plain message in milliseconds while a busy agent takes
+another turn to see it. In a local Claude Code run the sender got a response
+in 10 ms and the first model request containing the message followed nearly
+18 seconds later. A priority message can still wait for a running tool.
+
+Keep `deliveredVia` and the stored timestamp as handoff information. The two
+agent tools add `deliveryNote` for `mod` and `next_turn` so clients can keep
+the separate `note` about replaced values. The web form explains the handoff
+from the returned route and the flags it sent, including with an older hub.
+Replaying an accepted message could duplicate it. Tracing model requests
+would add work and still could not establish that the agent acted on it.
+
 ## The gap this closes
 
 The project agent fleet (`docs/superpowers/specs/2026-09-20-project-agent-fleet-design.md`)
@@ -11,7 +25,7 @@ hand a running chat-mode session a note without a terminal to type into. Codex's
 the thing we want: type while the agent works and the text queues as the next turn.
 
 A message can now be sent as **priority**: it is still stored, but the hub then pushes it
-into the running agent instead of waiting for the poll. **interrupt** additionally stops the
+into the running agent instead of waiting for the poll. **interrupt** additionally asks to stop the
 agent's current turn first and implies priority. The sender learns where the message went
 (`deliveredVia`: `inbox`, `injected`, `mod`) and the same row records it (`delivered_via`),
 so the web app can say "delivered to the agent" or "waiting in inbox" instead of guessing.

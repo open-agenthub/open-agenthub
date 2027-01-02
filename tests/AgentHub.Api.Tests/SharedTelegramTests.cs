@@ -395,7 +395,7 @@ public partial class SharedTelegramTests
             var deliveries = new ChatDeliveries(NullLogger<ChatDeliveries>.Instance) { SharedPause = pause };
             var signalOptions = new SignalOptions { Enabled = signal is not null, ApiUrl = "http://signal.example.com", Number = "+15550000000" };
             var signalClient = new SignalClient(new Factory(signal ?? bot), signalOptions, NullLogger<SignalClient>.Instance);
-            Relay = new(Store, [new SharedTelegramChat(options, telegram, users), Slack, new SharedSignalChat(signalOptions, signalClient, users)], Cluster,
+            Relay = new(Store, [new SharedTelegramChat(options, telegram, users), Slack, new SharedSignalChat(signalOptions, signalClient, users, signal is null ? null : Notices(db))], Cluster,
                 Requests, license, NullLogger<SharedChatRelay>.Instance, () => Decisions!, new ChatTitles(() => Cluster), deliveries, pods,
                 new Microsoft.Extensions.Configuration.ConfigurationManager { ["AgentHub:AgentPort"] = port.ToString(), ["FrontendOrigin"] = "https://example.com" });
             Decisions = new(Requests, db.Sessions, access, Cluster, [], [Relay]);

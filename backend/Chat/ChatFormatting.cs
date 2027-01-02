@@ -290,8 +290,13 @@ public static class ChatFormatting
     /// hub shuts down in between.
     /// </summary>
     /// <returns>Whether every part arrived.</returns>
+    public static Task<bool> SendPartsAsync(IReadOnlyList<string> parts, Func<CancellationToken, Task<bool>> allowed,
+        Func<int, string, CancellationToken, Task<bool>> send, CancellationToken ct, int paceMs = 1100) =>
+        SendPartsAsync(parts, allowed, (i, text, _, token) => send(i, text, token), ct, paceMs);
+
+    /// <summary>The third argument distinguishes the fallback from an actual part with the same text.</summary>
     public static async Task<bool> SendPartsAsync(IReadOnlyList<string> parts, Func<CancellationToken, Task<bool>> allowed,
-        Func<int, string, CancellationToken, Task<bool>> send, CancellationToken ct, int paceMs = 1100)
+        Func<int, string, bool, CancellationToken, Task<bool>> send, CancellationToken ct, int paceMs = 1100)
     {
         for (var i = 0; i < parts.Count; i++)
         {
@@ -303,13 +308,13 @@ public static class ChatFormatting
                     await Task.Delay(paceMs, ct); // The chats tolerate about one message per second.
                     if (!await allowed(ct)) return false;
                 }
-                sent = await send(i, parts[i], ct);
+                sent = await send(i, parts[i], false, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             if (sent) continue;
             if (i == 0) return false;
             using var last = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            if (await allowed(last.Token)) await send(i, PartMissing, last.Token);
+            if (await allowed(last.Token)) await send(i, PartMissing, true, last.Token);
             return false;
         }
         return true;

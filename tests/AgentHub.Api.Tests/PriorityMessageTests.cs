@@ -24,6 +24,26 @@ public class PriorityMessageTests
 {
     private const string Owner = "alice";
 
+    [Theory]
+    [InlineData("mod", false, false, "Queued.")]
+    [InlineData("mod", true, false, "Handed over.")]
+    [InlineData("mod", true, true, "Interruption requested.")]
+    [InlineData("next_turn", false, false, "Waiting for the next turn")]
+    [InlineData("inbox", false, false, null)]
+    public async Task BothAgentToolsExplainTheSameHandoff(string via, bool priority, bool interrupt, string? prefix)
+    {
+        var world = new ControllerWorld { Delivery = { Answer = new MessageDelivery(via) } };
+        var result = await world.Internal("reviewer").SendMessage("reviewer",
+            new SendAgentMessageRequest("coder", "review", priority, interrupt), CancellationToken.None);
+        var sent = Assert.IsType<AgentMessageSendResult>(Assert.IsType<OkObjectResult>(result).Value);
+        var remote = await world.Mcp(Owner).SendToAgent("Coder", "review", null,
+            priority ? "true" : null, interrupt ? "true" : null);
+        Assert.Equal(via, sent.DeliveredVia);
+        Assert.Equal(sent.DeliveryNote, remote.DeliveryNote);
+        if (prefix is null) Assert.Null(sent.DeliveryNote);
+        else Assert.StartsWith(prefix, sent.DeliveryNote);
+    }
+
     // ------------------------------------------------------------------ flags
 
     [Theory]

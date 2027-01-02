@@ -55,6 +55,7 @@ public sealed class InternalController : AgentResponseController
     private readonly ICompletionObserver[] _observers;
     private readonly DecisionRequestService? _decisions;
     private readonly RunReports? _runs;
+    private readonly RunStops? _stops;
     private readonly RunBlocks? _blocks;
     private readonly AccountNotices? _accountNotices;
 
@@ -70,11 +71,12 @@ public sealed class InternalController : AgentResponseController
         ISessionModelCatalogs? modelCatalogs = null, ISessionExecutionStore? executions = null, IProviderSwitchStore? providerSwitches = null,
         ISessionInterruptionStore? interruptions = null,
         DecisionRequestService? decisions = null, ChatCompletions? completions = null, RunReports? runs = null,
-        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null)
+        AccountNotices? accountNotices = null, ChatDeliveries? deliveries = null, RunBlocks? blocks = null, RunStops? stops = null)
     {
         _accountNotices = accountNotices;
         _deliveries = deliveries;
         _runs = runs;
+        _stops = stops;
         _blocks = blocks;
         _interruptions = interruptions;
         _observers = notifiers.OfType<ICompletionObserver>().Where(o => o.Enabled).OrderBy(o => o is SharedChatRelay).ToArray();
@@ -107,7 +109,7 @@ public sealed class InternalController : AgentResponseController
 
     private SharedChatRelay? SharedQuestions => _notifiers.OfType<SharedChatRelay>().FirstOrDefault();
 
-    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null)
+    private async Task NotifyAllAsync(SessionRecord rec, string ev, string message, CancellationToken ct, bool skipChat = false, Guid? ordinary = null, AgentDialog.Identity? dialog = null, Guid? signalQuestion = null)
     {
         var question = ordinary is { } id ? new SharedChatRelay.Prompt(id, dialog) : null;
         // Now, not at the delivery: a prompt that comes in between is not answered by this.
@@ -121,6 +123,8 @@ public sealed class InternalController : AgentResponseController
                 await telegram.NotifyAsync(rec, ev, message, token, question.RecordAsync, prompts);
                 await SharedQuestions!.AskAsync(rec, message, question);
             }
+            else if (signalQuestion is not null && notifier is AgentHub.Api.Chat.Signal.SignalNotifier signal)
+                await signal.NotifyAsync(rec, ev, message, token, null, signalQuestion);
             else if (prompts is not null && notifier is ICompletionObserver chat) await chat.NotifyAsync(rec, ev, message, prompts, token);
             else await notifier.NotifyAsync(rec, ev, message, token);
         }
@@ -186,7 +190,7 @@ public sealed class InternalController : AgentResponseController
     /// <summary>The session agent's report that a run starts or has ended.</summary>
     /// <param name="Summary">What an unattended run answered, when its transcript ends with the skill reminder's
     /// turn and its last text is no longer that (#1090). Older runtimes do not send it.</param>
-    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null);
+    public record StatusBody(string Status, string? Reason = null, bool? HasTranscript = null, string? Summary = null, string? StopId = null);
     /// <summary>A hook's "the agent waits" notification, relayed to the chat bridges.</summary>
     /// <param name="Message">What the relays post.</param>
     /// <param name="Event">The relay event, "question" for every hook today.</param>
@@ -239,7 +243,16 @@ public sealed class InternalController : AgentResponseController
         if (rec is null) return Unauthorized();
         if (rec.Mode == SessionMode.Scheduled && _runs is not null) return await RunStatusAsync(rec, body, _runs, ct);
 
-        await _store.UpdateStatusAsync(id, body.Status, ct);
+        if (body.StopId is not null)
+        {
+            if (_stops is null || body.Status != SessionStatus.Succeeded || Uid("X-Agent-Launch") is not { } launch)
+                return NoContent();
+            var stop = rec.RunStop is { } pending && pending.Id == body.StopId && pending.Launch == launch ? pending : null;
+            var confirmed = await _stops.FinishAsync(rec, launch, stop, ct);
+            if (confirmed is null) return NoContent();
+            if (!confirmed.Value) body = body with { StopId = null };
+        }
+        else await _store.UpdateStatusAsync(id, body.Status, ct);
         if (body.Status == "Running" && _completions is not null)
             await _completions.ResetAsync(id, true, ct);
         if (body.Status is "Succeeded" or "Failed")
@@ -257,6 +270,7 @@ public sealed class InternalController : AgentResponseController
                     await _completions!.QueueAsync(rec, platform, text, ct, new(Failed: body.Status == "Failed"));
             }
             await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+                body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
                 body.Status == "Succeeded" ? "Task completed." : "Session failed.", ct, skipChat: unattended);
         }
         return NoContent();
@@ -266,14 +280,17 @@ public sealed class InternalController : AgentResponseController
     private async Task<IActionResult> RunStatusAsync(SessionRecord rec, StatusBody body, RunReports runs, CancellationToken ct)
     {
         var ends = body.Status is "Succeeded" or "Failed";
+        if (body.StopId is not null && (body.Status != SessionStatus.Succeeded ||
+            rec.RunStop is not { } stop || stop.Id != body.StopId || stop.Launch != Run || stop.Pod != PodUid))
+            body = body with { StopId = null };
         // Whatever the agent's exit code says: its task was not done.
-        var blocked = ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
+        var blocked = body.StopId is null && ends && Run is { } reporting && _blocks is not null ? await _blocks.GetAsync(rec.Id, reporting, ct) : null;
         if (blocked is not null) body = body with { Status = "Failed", Reason = blocked };
         // The runtime then ends with an error code, so that the Job counts as failed as well.
         IActionResult Answer() => blocked is null ? NoContent() : Ok(new { status = "Failed" });
         var notices = _completions is null ? null : ends ? await FinalNoticesAsync(rec, body, ct) : [];
         bool applied;
-        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null, blocked), ct); }
+        try { applied = await runs.ApplyAsync(rec, Run, new(body.Status, notices, _interruptions is not null, blocked, body.StopId), ct); }
         catch (Exception e) when (ClusterSilent(e, ct)) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
         if (!applied || !ends) return Answer();
         // The end is stored, and a repeated report changes nothing. A pod that stops waiting for the answer
@@ -284,12 +301,15 @@ public sealed class InternalController : AgentResponseController
             && await _browsers.RunLeaseAsync(rec.Id, new(job, pod), CancellationToken.None) is { } lease)
             await _browsers.StopLeaseAsync(rec.Id, lease.LeaseId, CancellationToken.None);
         await NotifyAllAsync(rec, body.Status == "Succeeded" ? "finished" : "failed",
+            body.StopId is not null ? $"Stopped by {rec.RunStop!.Person}" :
             body.Status == "Succeeded" ? "Task completed." : blocked ?? "Session failed.", CancellationToken.None, skipChat: _completions is not null);
         return Answer();
     }
 
     private async Task<IReadOnlyList<(string Platform, string Text)>> FinalNoticesAsync(SessionRecord rec, StatusBody body, CancellationToken ct)
     {
+        if (body.StopId is not null && rec.RunStop is { } stop)
+            return await CompletionNoticesAsync(rec, $"Stopped by {stop.Person}", null, null, ct);
         if (body.Status == "Succeeded" && !string.IsNullOrWhiteSpace(body.Summary))
             return await CompletionNoticesAsync(rec, "done", body.Summary, null, ct);
         // Only a blocked run fails with an answer of its own.
@@ -370,16 +390,19 @@ public sealed class InternalController : AgentResponseController
         // An idle notification still opens the chat thread (the relays create one only on a
         // "question"), but it asks nothing: pending, it put "waiting on you" on every idle Claude
         // session in agents_list, the sidebar and the Workspace until the next prompt (#343).
-        Guid? ordinary = null;
+        Guid? ordinary = null, signalQuestion = null;
         if (body.Idle != true)
         {
             if (rec.Agent != AgentKind.Cursor && (body.Event ?? "question") == "question" && SharedQuestions?.Enabled == true)
                 ordinary = Guid.NewGuid();
+            // The owner can get questions on Signal even when there are no shared copies.
+            if ((body.Event ?? "question") == "question" && _notifiers.OfType<AgentHub.Api.Chat.Signal.SignalNotifier>().Any(n => n.Enabled))
+                signalQuestion = ordinary ?? Guid.NewGuid();
             if (rec.Mode == SessionMode.Scheduled && _runs is not null)
             {
-                if (!await _runs.AskAsync(id, _run, ct, ordinary)) return NoContent();
+                if (!await _runs.AskAsync(id, _run, ct, ordinary ?? signalQuestion)) return NoContent();
             }
-            else if (ordinary is { } key) await _store.AskAsync(id, key, ct);
+            else if ((ordinary ?? signalQuestion) is { } key) await _store.AskAsync(id, key, ct);
             else await _store.SetQuestionPendingAsync(id, true, ct);
         }
         // Codex's and Cursor's turn hooks send the agent's last message, which may quote a secret
@@ -390,7 +413,7 @@ public sealed class InternalController : AgentResponseController
         if (!string.IsNullOrWhiteSpace(body.Earlier))
             message = ChatFormatting.WithEarlier(await _svc.MaskSessionSecretsAsync(id, body.Earlier, ct), message);
         await NotifyAllAsync(rec, body.Event ?? "question", message, ct, skipChat: completion,
-                ordinary: ordinary, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
+                ordinary: ordinary, signalQuestion: signalQuestion, dialog: rec.Agent == AgentKind.Claude && body.SingleReply &&
                     body.QuestionNumber is > 0 && Request.Headers["X-Agent-Launch"].ToString() is { Length: > 0 and <= 128 } launch
                     ? new(launch, body.QuestionNumber.Value) : null);
         // Cursor reports a turn end without the idle flag. Let the owner's hook finish
@@ -1648,7 +1671,8 @@ public sealed class InternalController : AgentResponseController
         await NotifyAllAsync(target, "agent-message", await AgentMessageNoticeAsync(rec, message, target, text, ct), ct);
         var delivery = await AgentMessageDispatch.PushAsync(_delivery,
             crossOwner ? null : all.FirstOrDefault(s => s.Id == target.Id), message, rec.Title, ct);
-        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced));
+        return Ok(new AgentMessageSendResult(message.Id, target.Id, delivery.Via, delivery.Reason, replaced,
+            AgentMessageDispatch.DeliveryNote(message, delivery)));
     }
 
     /// <summary>

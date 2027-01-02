@@ -385,6 +385,9 @@ public sealed record CreatedShareLinkResponse(SessionShareLink Link, string Url)
 public sealed record SharedSessionInfo
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SignalNotice { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReportedModel { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentAuthMode? AuthMode { get; init; }
@@ -396,6 +399,7 @@ public sealed record SharedSessionInfo
     public required string Owner { get; init; }
     public required SessionMode Mode { get; init; }
     public string UiMode { get; init; } = SessionUiMode.Terminal;
+    public string? StoppedBy { get; init; }
     public required string Phase { get; init; }
     public DateTime CreatedAt { get; init; }
     public string? Schedule { get; init; }
@@ -494,6 +498,7 @@ public static class SharedSessionSanitizer
             Owner = session.Owner,
             Mode = session.Mode,
             UiMode = session.UiMode,
+            StoppedBy = access.Level is SessionAccessLevel.Collaborator ? session.RunStop?.StoppedBy : null,
             Phase = session.Status,
             CreatedAt = session.CreatedAt,
             Schedule = session.Schedule,

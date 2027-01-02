@@ -27,6 +27,16 @@ public interface ISessionMessageDelivery
 /// "no delivery service, no running pod → it waits in the inbox" rule cannot drift between them.</summary>
 public static class AgentMessageDispatch
 {
+    // A mod acknowledgement can precede the model request by an entire turn.
+    public static string? DeliveryNote(SessionMessageRecord message, MessageDelivery delivery) => delivery.Via switch
+    {
+        MessageDeliveryVia.Mod when message.Interrupt => "Interruption requested. The message is in the session.",
+        MessageDeliveryVia.Mod when message.Priority => "Handed over. The agent may finish a running tool before reading it.",
+        MessageDeliveryVia.Mod => "Queued. The message can wait until the current turn ends. For urgent messages use priority: true.",
+        MessageDeliveryVia.NextTurn => "Waiting for the next turn or agent_inbox.",
+        _ => null
+    };
+
     public static Task<MessageDelivery> PushAsync(ISessionMessageDelivery? delivery, SessionInfo? target,
         SessionMessageRecord message, string? fromTitle, CancellationToken ct)
         => delivery is null || target is null

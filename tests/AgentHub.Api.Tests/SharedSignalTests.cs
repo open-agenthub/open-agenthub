@@ -2,6 +2,8 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using AgentHub.Api.Chat;
+using AgentHub.Api.Chat.Signal;
+using Microsoft.Extensions.Logging.Abstractions;
 using AgentHub.Api.Ee.Sharing;
 using AgentHub.Api.Models;
 using AgentHub.Api.Permissions;
@@ -20,6 +22,7 @@ public partial class SharedTelegramTests
     {
         var db = await Setup();
         await new ChatBindingStore(db.Configuration).InitializeAsync();
+        await Notices(db).InitializeAsync();
         await new PermissionStore(db.Configuration).InitializeAsync();
         var users = new UserDirectory(db.Configuration);
         foreach (var (name, number) in new[] { ("one", NumberOne), ("two", NumberTwo), ("reader", NumberReader) })
@@ -341,9 +344,105 @@ public partial class SharedTelegramTests
         Assert.Equal(parts, signal.Sent.Count);
     }
 
+    private static SignalNotices Notices(PostgresSharingDatabase db) => new(db.Configuration,
+        new SignalOptions { Enabled = true, ApiUrl = "http://signal.example.com", Number = "+15550000000" },
+        NullLogger<SignalNotices>.Instance);
+
+    [PostgreSqlFact]
+    public async Task SignalFailureIsPersonalEvenWhenAnotherChatGotTheDecision()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        await new UserDirectory(db.Configuration).SetTelegramLinkAsync("one", "11", false);
+        var bot = new DecisionRelayPostgresTests.RecordingTelegram();
+        var a = With(db, signal, bot);
+        signal.Failure = "UNREGISTERED_FAILURE";
+        var request = await a.Ask();
+        var receipts = await a.Store.ReceiptsAsync(request.Id, null, null, Ct);
+        Assert.Equal(2, receipts.Count);
+        Assert.Contains(receipts, r => r.Target.Platform == "signal" && r.Target.Recipient == "two");
+        Assert.Contains(receipts, r => r.Target.Platform == "telegram" && r.Target.Recipient == "one");
+        var read = Notices(db);
+        Assert.Equal("failed", (await read.ReadAsync("one", ["s"], Ct))["s"]);
+        foreach (var other in new[] { "owner", "two", "reader" })
+            Assert.Empty(await read.ReadAsync(other, ["s"], Ct));
+        await a.Decisions.AnswerAsync("owner", request.Id, new(0, null), "web", Ct);
+        await a.Drain();
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+        signal.Failure = null;
+        await a.Relay.CompleteAsync((await db.Sessions.GetByIdAsync("s"))!, "Finished", Ct);
+        await a.Drain();
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalQuestionRetriesOnlyTheFailedPersonAndEndsWithTheQuestion()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        var a = With(db, signal);
+        signal.Failure = "NETWORK_FAILURE";
+        await a.AskQuestion("Which size?");
+        Assert.Equal(2, signal.To(NumberOne).Count);
+        Assert.Single(signal.To(NumberTwo));
+        var read = Notices(db);
+        Assert.Equal("failed-question", (await read.ReadAsync("one", ["s"], Ct))["s"]);
+        await db.Sessions.SetQuestionPendingAsync("s", false, Ct);
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+        await db.Sessions.SetQuestionPendingAsync("s", true, Ct);
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+        await db.Sessions.AskAsync("s", Guid.NewGuid(), Ct);
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalHintsCanBeSkippedWhileTheTableIsBusy()
+    {
+        var (db, _) = await SetupSignal();
+        await using var database = db;
+        await using var conn = await PostgresDataSources.Shared(db.Configuration).OpenConnectionAsync(Ct);
+        await using var tx = await conn.BeginTransactionAsync(Ct);
+        await using var cmd = new Npgsql.NpgsqlCommand("LOCK TABLE signal_notices IN ACCESS EXCLUSIVE MODE", conn, tx);
+        await cmd.ExecuteNonQueryAsync(Ct);
+        Assert.Empty(await Notices(db).ReadAsync("one", ["s"], Ct).WaitAsync(TimeSpan.FromSeconds(4)));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalLateSendAfterAnswerWritesNoNotice()
+    {
+        var (db, _) = await SetupSignal();
+        await using var database = db;
+        var read = Notices(db);
+        var first = Guid.NewGuid();
+        await db.Sessions.AskAsync("s", first, Ct);
+        await db.Sessions.SetQuestionPendingAsync("s", false, Ct);
+        await db.Sessions.SetQuestionPendingAsync("s", true, Ct);
+        await read.RecordAsync("s", "owner", "one", NumberOne, DateTime.UtcNow, default, first);
+        await db.Sessions.AskAsync("s", Guid.NewGuid(), Ct);
+        await read.RecordAsync("s", "owner", "one", NumberOne, DateTime.UtcNow, default, first);
+        await using var cmd = PostgresDataSources.Shared(db.Configuration).CreateCommand("SELECT count(*) FROM signal_notices");
+        Assert.Equal(0L, await cmd.ExecuteScalarAsync(Ct));
+    }
+
+    [PostgreSqlFact]
+    public async Task SignalFallbackDoesNotClearAPartialFailure()
+    {
+        var (db, signal) = await SetupSignal();
+        await using var _ = db;
+        signal.Failure = "UNREGISTERED_FAILURE";
+        signal.FailPart = 2;
+        await With(db, signal).AskQuestion(string.Concat(Enumerable.Repeat("a long answer first\n", 500)) + "Which one?");
+        var parts = signal.To(NumberOne);
+        Assert.Equal(3, parts.Count);
+        Assert.EndsWith(ChatFormatting.PartMissing, parts.Last().Text);
+        Assert.Equal("failed-question", (await Notices(db).ReadAsync("one", ["s"], Ct))["s"]);
+    }
+
     private sealed class SignalService : HttpMessageHandler
     {
         private readonly ConcurrentQueue<(string To, string Text, string Id)> _sent = new();
+        public int? FailPart { get; set; }
+        public string? Failure { get; set; }
         private long _clock = 1752900000000;
         public List<(string To, string Text, string Id)> Sent => _sent.ToList();
         public List<(string To, string Text, string Id)> To(string number) => Sent.Where(m => m.To == number).ToList();
@@ -353,6 +452,10 @@ public partial class SharedTelegramTests
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(ct));
             var id = Interlocked.Increment(ref _clock).ToString();
             _sent.Enqueue((body.RootElement.GetProperty("recipients")[0].GetString()!, body.RootElement.GetProperty("message").GetString()!, id));
+            if (Failure is not null && (FailPart is null || To(NumberOne).Count == FailPart) && body.RootElement.GetProperty("recipients")[0].GetString() == NumberOne)
+                return new(HttpStatusCode.Created) { Content = new StringContent(JsonSerializer.Serialize(new[] {
+                    new { timestamp = id, errors = new { recipients = new[] { new { number = NumberOne, reason = Failure } } } }
+                })) };
             return new(HttpStatusCode.Created) { Content = new StringContent($$"""{"timestamp":"{{id}}"}""") };
         }
     }
