@@ -277,7 +277,9 @@ and loads it from there, so both folders are in an `emptyDir` that `keep-account
 
 An image up to 0.100 starts as root and needs eight capabilities for that. The chart gave them until the release that
 brought image 0.102, for installations with an image of their own. Such an image no longer starts: `keep-account` sees its
-start program (`/entrypoint.sh`), stops before it changes anything and names the version to set.
+start program (`/entrypoint.sh`), stops before it changes anything and says what to set. The file is only a sign: an image
+of one's own that runs without root but has a file at that path is stopped as well. It starts once the file has another
+path.
 
 - *Rejected: a setting that gives the rights back.* It would keep images with an old Java in use.
 - *Rejected: refusing by the version in `helm`.* In a mirror the tag can have another name or be missing.

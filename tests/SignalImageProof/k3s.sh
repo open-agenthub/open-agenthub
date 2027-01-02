@@ -85,6 +85,6 @@ check 'rollback with the copy: service answers' "$(ready)" yes; check 'opens the
 
 # ---- an image that starts as root, set by hand with the new chart
 down; yq "(select(.kind==\"Deployment\") | .spec.template.spec[\"containers\",\"initContainers\"][0].image) = \"$old\"" "$work/new.yaml" | k apply -f - >/dev/null; k scale $name --replicas=1 >/dev/null
-check 'old image, new chart: stopped with the reason' "$(for _ in $(seq 30); do k logs $name -c keep-account 2>/dev/null | grep -F 'Set chat.signal.image to 0.102 or later' >/dev/null && { echo yes; break; }; sleep 2; done)" yes
+check 'old image, new chart: stopped with the reason' "$(for _ in $(seq 30); do k logs $name -c keep-account 2>/dev/null | grep -F 'Remove chat.signal.image from your values, or set it to the full name of an image from 0.102 on' >/dev/null && { echo yes; break; }; sleep 2; done)" yes
 check 'versions are as before' "$(versions "$volume/data")" '10 27'
 finish

@@ -34,7 +34,7 @@ account 10; chmod 555 "$r"; run; expect 'volume not writable' 1 no 'writing the 
 printf '#!/bin/sh\necho h; echo "x 1 1 500 1 /"\n' > "$work/stub/df"; chmod 755 "$work/stub/df"; account 10; STUB=$work/stub run; expect 'too little room' 1 no 'KB are needed'
 rm "$work/stub/df"; printf '#!/bin/sh\nexit 1\n' > "$work/stub/cp"; chmod 755 "$work/stub/cp"; account 10; STUB=$work/stub run; expect 'copying fails' 1 no 'writing the copy failed'
 account 10; echo port > "$r/jsonrpc2.yml"; chmod 400 "$r/jsonrpc2.yml"; run; expect 'file of the older image' 0 yes 'was copied'; check 'it is removed' "$([ -e "$r/jsonrpc2.yml" ] || echo yes)" yes
-echo > "$work/entrypoint.sh"; account 10; echo port > "$r/jsonrpc2.yml"; chmod 400 "$r/jsonrpc2.yml"; ENTRYPOINT=entrypoint.sh IMAGE=old run; expect 'image that starts as root' 1 no 'Set chat.signal.image to 0.102 or later'
+echo > "$work/entrypoint.sh"; account 10; echo port > "$r/jsonrpc2.yml"; chmod 400 "$r/jsonrpc2.yml"; ENTRYPOINT=entrypoint.sh IMAGE=old run; expect 'image that starts as root' 1 no 'Remove chat.signal.image from your values, or set it to the full name of an image from 0.102 on'
 check 'its file is left alone' "$([ -e "$r/jsonrpc2.yml" ] && echo yes)" yes
 rm -rf "$r"; mkdir "$r"; run; check 'no account yet' "$code ${out:-silent}" '0 silent'
 mkdir "$d"; echo '{"accounts":[]}' > "$d/accounts.json"; run; check 'folder without an account' "$code ${out:-silent}" '0 silent'

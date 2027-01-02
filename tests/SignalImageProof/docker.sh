@@ -69,7 +69,7 @@ start_old; check 'old image opens the copy' "$(says "$loaded")" yes; check 'and 
 
 # ---- an installation that keeps the old image with the new chart
 account; before=$(sudo find "$work/account" -type f -exec sha256sum {} + | sort | sha256sum)
-check 'old image, new chart: stopped with the reason' "$(init "$old" 2>&1 | grep -c 'Set chat.signal.image to 0.102 or later')" 1
+check 'old image, new chart: stopped with the reason' "$(init "$old" 2>&1 | grep -c 'Remove chat.signal.image from your values, or set it to the full name of an image from 0.102 on')" 1
 check 'nothing changed' "$([ "$before" = "$(sudo find "$work/account" -type f -exec sha256sum {} + | sort | sha256sum)" ] && echo yes)" yes
 scratch; sudo mkdir "$work/scratch/run" "$work/scratch/tmp"; sudo chown 1000:1000 "$work/scratch/run" "$work/scratch/tmp"
 start "$old"; check 'without that the old image would end by itself' "$(timeout 60 docker wait service >/dev/null && echo yes || echo no)" yes; docker logs service 2>&1 | words
