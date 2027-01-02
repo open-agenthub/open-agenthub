@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { orderedSessions } from './lib/session-order.js'
 import { api, auth } from './api.js'
+import ActionDialog from './components/ActionDialog.vue'
 import ProjectSidebar from './components/ProjectSidebar.vue'
 import StartFilesWaiting from './components/StartFilesWaiting.vue'
 import { startUploads } from './lib/start-uploads.js'
@@ -403,7 +404,20 @@ async function pause(id) {
   } catch (error) { await progressDialog.value?.ask('', error.message || 'Pause failed') }
   await refresh()
 }
-async function remove(id) { if (!confirm('Really delete this session? Its conversation and files are deleted with it.')) return; await api.deleteSession(id); if (activeId.value === id) activeId.value = null; await refresh() }
+const deleteDialog = ref(null)
+function remove(id) {
+  const session = sessions.value.find(item => item.id === id)
+  deleteDialog.value.open({
+    title: `Delete session “${session?.title || id}”?`, action: 'Delete session', cancel: 'Keep', danger: true,
+    message: 'Any running work stops. The conversation and files are deleted. Child sessions stay.' +
+      (session?.mode === 'Scheduled' ? ' The schedule is removed.' : ''),
+    run: async () => {
+      await api.deleteSession(id)
+      if (activeId.value === id) activeId.value = null
+      await refresh()
+    }
+  })
+}
 // From the Inbox's old failures, which has asked already and named every session.
 async function removeMany(ids) {
   try { for (const id of ids) await api.deleteSession(id) }
@@ -688,6 +702,7 @@ onBeforeUnmount(() => {
       </nav>
     </div>
   </div>
+  <ActionDialog ref="deleteDialog" />
 </template>
 <style scoped>
 .login { height: 100%; display: flex; align-items: center; justify-content: center; }

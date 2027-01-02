@@ -67,6 +67,8 @@ public sealed record CreateProjectRequest(string Name, string? Color, List<strin
 public sealed record UpdateProjectRequest(string? Name, string? Color, int? SortOrder, List<string>? SecretIds = null,
     List<string>? McpServerIds = null, string? SecretsVersion = null, string? McpVersion = null, bool? AgentControls = null)
 {
+    /// <summary>A null color alone leaves the existing color unchanged on a partial update.</summary>
+    public bool ClearColor { get; init; }
     /// <summary>What is stored for <see cref="McpServerIds"/>, resolved by the controller. Not read from a request:
     /// a name is only ever the library's.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

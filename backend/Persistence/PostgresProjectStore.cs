@@ -136,7 +136,7 @@ public sealed class PostgresProjectStore : IProjectStore
         await using var cmd = new NpgsqlCommand("""
             UPDATE projects SET
                 name = COALESCE(@name, name),
-                color = COALESCE(@color, color),
+                color = CASE WHEN @clearColor THEN NULL ELSE COALESCE(@color, color) END,
                 sort_order = COALESCE(@sortOrder, sort_order),
                 secret_ids = COALESCE(@secretIds, secret_ids),
                 agent_controls = COALESCE(@agentControls, agent_controls),
@@ -149,6 +149,7 @@ public sealed class PostgresProjectStore : IProjectStore
         cmd.Parameters.AddWithValue("id", id);
         cmd.Parameters.AddWithValue("name", (object?)(request.Name?.Trim()) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("color", (object?)request.Color ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("clearColor", request.ClearColor);
         cmd.Parameters.AddWithValue("sortOrder", (object?)request.SortOrder ?? DBNull.Value);
         cmd.Parameters.AddWithValue("secretIds", (object?)Services.SessionSecretSelection.Serialize(request.SecretIds) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("mcpServers", (object?)(request.McpServers is null ? null : JsonSerializer.Serialize(request.McpServers)) ?? DBNull.Value);
