@@ -48,7 +48,10 @@ const cols = Number(process.env.PROOF_COLS || 120)
 const rows = Number(process.env.PROOF_ROWS || 40)
 const term = new Terminal({ cols, rows, allowProposedApi: true })
 const p = pty.spawn(prepared.cmd, args, { name: 'xterm-256color', cols, rows, cwd: work, env })
-p.onData(d => term.write(d))
+// Keep a second renderer at the actual phone size through the temporary resize.
+const phone = steps.some(step => step.efforts) && (cols < 44 || rows < 24)
+  ? new Terminal({ cols, rows, allowProposedApi: true }) : null
+p.onData(d => { term.write(d); phone?.write(d) })
 term.onData(d => p.write(d))
 let exited = null
 p.onExit(e => { exited = e })
@@ -69,7 +72,26 @@ const shows = alternatives => alternatives.split('|').some(text => screen().incl
 for (const step of steps) {
   if (step.efforts) {
     const { verify } = await import('../ModelEffortProof/verify.mjs')
-    await verify({ cols, rows, agent, home, screen, wait, write: data => p.write(data), step })
+    const resize = (width, height) => { term.resize(width, height); p.resize(width, height) }
+    try {
+      if (phone) {
+        resize(Math.max(80, cols), Math.max(24, rows))
+        await wait(600)
+      }
+      await verify({ cols: term.cols, rows: term.rows, agent, home, screen, wait, write: data => p.write(data), step })
+    } finally {
+      if (phone) {
+        resize(cols, rows)
+        await wait(800)
+        const b = phone.buffer.active
+        const visible = Array.from({ length: rows }, (_, i) => b.getLine(b.viewportY + i).translateToString(true)).join('\n')
+        if (!/^[❯›]/m.test(visible) || /Select model|Select Model and Effort|Select Reasoning Level/.test(visible))
+          throw new Error('Phone prompt did not return: ' + visible)
+        const old = Array.from({ length: b.viewportY }, (_, i) => b.getLine(i).translateToString(true))
+        console.log('Restored phone prompt', cols, rows, 'picker titles in scrollback',
+          old.filter(line => /Select model|Select Model and Effort|Select Reasoning Level/.test(line)).length)
+      }
+    }
   } else if (step.ready) {
     const end = Date.now() + (step.ms || 90000)
     while (!shows(step.ready) && Date.now() < end && !exited) await wait(250)

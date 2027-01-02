@@ -43,7 +43,7 @@ const REASONS = {
   session_not_running: 'The session is not running. This agent switches only in a running conversation; start it, then switch.',
   agent_restarted: 'The agent restarted during the switch. Check which model it runs on, then try again.',
   model_refused: 'The agent refused this model.',
-  effort_screen_small: 'The terminal is too small to change thinking effort. Close the keyboard or enlarge the terminal, then try again.',
+  effort_screen_small: 'The thinking effort picker needs more space. Open Terminal, close the keyboard and try again.',
   model_switch_not_confirmed: 'The agent did not confirm the switch. Check the agent terminal for what it shows.',
   model_picker_not_shown: 'The agent’s model picker did not open. Check the agent terminal.',
   model_switch_wrong_model: 'The agent switched to another model than the one picked.',

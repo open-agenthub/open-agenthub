@@ -2036,17 +2036,20 @@ function createCommonServer(options = {}) {
   }
   const visibleSizes = new Map();
   let restoreSizeTimer = null;
+  let enlargedPicker = null;
 
   function resizeAgent(cols, rows) {
     signInPrivacy.resize(cols, rows);
-    try { term?.resize(cols, rows); } catch {}
-    try { terminalScreen?.resize(cols, rows); } catch {}
+    let resized = true;
+    try { term?.resize(cols, rows); } catch { resized = false; }
+    try { terminalScreen?.resize(cols, rows); } catch { resized = false; }
+    return resized;
   }
 
   function applySize(cols, rows) {
     if (lastSize?.cols === cols && lastSize.rows === rows) return;
     lastSize = { cols, rows };
-    if (!exited && !waitingForFiles) resizeAgent(cols, rows);
+    if (!exited && !waitingForFiles && term !== enlargedPicker) resizeAgent(cols, rows);
   }
 
   function fitVisibleTerminals() {
@@ -2770,19 +2773,22 @@ function createCommonServer(options = {}) {
 
   async function runModelSwitch(model, effort) {
     const target = term;
-    const size = lastSize || { cols: 120, rows: 32 };
+    const original = lastSize || { cols: 120, rows: 32 };
+    const enlarge = effort !== undefined && (original.cols < 44 || original.rows < 24);
+    const size = enlarge ? { cols: Math.max(original.cols, 80), rows: Math.max(original.rows, 24) } : original;
     const Terminal = headlessTerminal();
     const base = scrollback.slice(-MODEL_SWITCH_RENDER_BYTES);
     let added = '';
     const tap = data => { added += data; if (added.length > MAX_BUFFER) added = added.slice(-MAX_BUFFER); };
     const assertTarget = () => {
-      if (term !== target || exited || restartReason !== null || runtimeDraining) throw new ModelSwitchError('agent_restarted');
+      if (term !== target || exited || shuttingDown || restartReason !== null || runtimeDraining) throw new ModelSwitchError('agent_restarted');
     };
     const wait = ms => new Promise(resolve => setTimeoutImpl(resolve, ms));
     const tools = {
       type: async text => { assertTarget(); if (!await injectTerminalInput(target, text, { wait, guard: noDialog })) throw new ModelSwitchError('menu_open'); },
       keys: async data => { assertTarget(); target.write(data); },
-      before: () => renderLines(base, size, Terminal, effort !== undefined),
+      // The enlargement can reprint an old confirmation before the first key.
+      before: () => renderLines(enlarge ? base + added : base, size, Terminal, effort !== undefined),
       lines: () => renderLines(base + added, size, Terminal, effort !== undefined),
       screen: () => renderScreen(base + added, size, Terminal, effort !== undefined),
       size, catalog: () => modelCatalog.get(),
@@ -2790,12 +2796,34 @@ function createCommonServer(options = {}) {
     };
     outputTaps.add(tap);
     try {
-      if (effort !== undefined) return await switchEffort(driver.name, model, effort, tools, { now, wait });
+      if (enlarge) {
+        // Compact pickers can hide their session-only shortcut. Keep tracking
+        // real viewer dimensions in lastSize while the CLI redraws.
+        enlargedPicker = target;
+        if (!resizeAgent(size.cols, size.rows)) throw new ModelSwitchError('effort_screen_small');
+        await wait(600);
+        assertTarget();
+      }
+      if (effort !== undefined) {
+        const confirmed = await switchEffort(driver.name, model, effort, tools, { now, wait });
+        assertTarget();
+        return confirmed;
+      }
       const confirmed = await switchModel(driver.modelSwitch, model, tools, { now, wait });
       models?.reset(now(), model);
       return confirmed;
     }
-    finally { outputTaps.delete(tap); }
+    finally {
+      outputTaps.delete(tap);
+      if (enlarge) {
+        enlargedPicker = null;
+        // A replacement process already started at the latest shared size.
+        if (term === target) {
+          const { cols, rows } = lastSize || original;
+          resizeAgent(cols, rows);
+        }
+      }
+    }
   }
 
   // Runs `work` as the next safe-point action, so the person's keys are held while it types (the
@@ -2849,6 +2877,8 @@ function createCommonServer(options = {}) {
     if (typeof model !== 'string' || !MODEL_ID.test(model)) return fileError(response, 400, 'invalid_model');
     const blocker = await modelSwitchBlocker();
     if (blocker) return fileError(response, 409, blocker);
+    // Another switch may have acquired the terminal while the screen was read.
+    if (modelSwitching) return fileError(response, 409, 'model_switch_pending');
     modelSwitching = true;
     try {
       const result = await atSafePoint(() => runModelSwitch(model, effort));
