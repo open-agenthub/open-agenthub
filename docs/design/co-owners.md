@@ -17,7 +17,8 @@ covers only the sessions shared with that person.
 | See and change attached secrets in settings | No | No | Yes | Yes |
 | See costs for shared work | No | No | Yes | Yes |
 | Approve a command once in the app | No | No | Yes | Yes |
-| Pause work, stop a run or disable future runs | No | No | Yes | Yes |
+| Stop one unattended run (#1215) | No | Yes, signed in | Yes | Yes |
+| Pause a session or disable future runs | No | No | Yes | Yes |
 | Restart or adjust resources within limits | No | No | Yes | Yes |
 | Invite a Viewer or Collaborator | No | No | Within scope | Yes |
 | Start a new session in this project | No | No | No | Yes |
@@ -329,6 +330,14 @@ hubs against one database, including old owner moves and deletion.
 ## What changes can reach the creator's account
 
 ### Stopping costs while the creator is away
+
+**Dependency on #1215.** The Stop run row assumes [#1215](https://github.com/open-agenthub/open-agenthub/pull/1215)
+at `a63d679a`, outside the pinned inventory. In that revision,
+`backend/Controllers/RunStopController.cs` 21–32 permits the creator and
+named Collaborators to stop one autonomous task or one occurrence of a routine.
+Preserve both and add co-owners to the same checks at preview and confirmation.
+A share link never qualifies. Stopping one run does not grant permission to
+pause the session or change its schedule.
 
 A co-owner can **pause a session, stop the current run and disable a
 schedule** without waiting for the creator. Deletion is never required.
