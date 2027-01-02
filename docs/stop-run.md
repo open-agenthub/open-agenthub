@@ -1,0 +1,9 @@
+# Stopping an unattended run
+
+The owner or a named Collaborator can end one autonomous task or one running occurrence of a routine. A share link carries no identity. The hub checks access and finds the current agent pod when the dialog opens and again on confirmation. The confirmation names that launch and pod. For a routine the launch is its Job UID. The runtime checks the Job and pod too. The CronJob stays in place. Older images without the endpoint require a runtime update.
+
+The hub reserves one request ID with the authenticated person's name on the session. A repeat by that person uses the same ID. A concurrent request cannot take credit for the first one. A pending request alone never changes the displayed outcome. Only the matching final callback records who stopped the run. The ordinary successful exit keeps the platform from restarting the task. The conversation, lists and completion message use the person's name. A new execution clears the stop. This is the latest outcome, not a second run history.
+
+Ctrl+C alone is insufficient. Real CLIs returned different exit codes, and a writer in a separate process group survived its CLI. The runtime records the CLI's descendants and their process start times, sends Ctrl+C and allows ten seconds for exit. It escalates to TERM and then KILL after another two seconds. It also stops surviving descendants before final persistence. A process it cannot signal is reported in the runtime log. The last output of interrupted work may be absent from the saved conversation. A task may already have changed files or sent a request elsewhere.
+
+Deleting the pod would skip the final save. Inferring intent from an exit code would mislabel natural failures. Sending keystrokes as a fallback on an older image would give no confirmation and could type into the next run.

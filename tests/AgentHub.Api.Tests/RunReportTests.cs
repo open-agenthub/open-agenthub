@@ -17,6 +17,59 @@ namespace AgentHub.Api.Tests;
 /// PostgreSQL: the first still handles the final report of a run when the next one begins at the second.</summary>
 public class RunReportTests
 {
+    [PostgreSqlTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnlyTheAcknowledgedStopNamesThePerson(bool routine)
+    {
+        await using var db = await SceneAsync();
+        if (!routine)
+        {
+            var task = (await db.Sessions.GetByIdAsync("s1"))!;
+            task.Mode = SessionMode.Autonomous;
+            await db.Sessions.UpsertAsync(task);
+            await db.Sessions.BeginModelLaunchAsync("s1", task.CallbackToken, A);
+        }
+        var runs = new FakeRuns(A);
+        var hub = new Hub(db, runs, routine ? A : null, "pod");
+        await hub.StatusAsync("Running");
+        var current = (await db.Sessions.GetByIdAsync("s1"))!;
+        var first = new RunStops(db.Configuration);
+        var second = new RunStops(db.Configuration);
+        Assert.Null(await first.ReserveAsync(current, "bob", B, "pod", default));
+        var stop = Assert.IsType<RunStop>(await first.ReserveAsync(current, "bob", A, "pod", default));
+        Assert.Null(await second.ReserveAsync(current, "alice", A, "pod", default));
+        Assert.Equal(stop, await second.ReserveAsync(current, "bob", A, "pod", default));
+        Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.RunStop!.StoppedBy);
+        var other = new Hub(db, runs, routine ? A : null, "pod");
+        var end = new InternalController.StatusBody("Succeeded", StopId: stop.Id);
+        await other.Controller.Status("s1", end with { StopId = "wrong" }, default);
+        Assert.Equal("Running", (await db.Sessions.GetByIdAsync("s1"))!.Status);
+        await other.Controller.Status("s1", end, default);
+        await hub.Controller.Status("s1", end, default);
+        var done = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.Equal("Succeeded", done.Status);
+        Assert.Equal("bob", done.RunStop?.StoppedBy);
+        await db.ExecuteAsync("UPDATE chat_completions SET due=now()");
+        var notices = new ChatCompletions(db.Configuration);
+        Assert.Contains("Stopped by bob", (await notices.ClaimAsync(default))?.Text);
+        if (routine) await new Hub(db, new FakeRuns(B), B).StatusAsync("Running");
+        else await db.Sessions.BeginModelLaunchAsync("s1", done.CallbackToken, B);
+        Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.RunStop);
+    }
+
+    [PostgreSqlFact]
+    public async Task NaturalEndWinsWhileTheRequestIsInFlight()
+    {
+        await using var db = await SceneAsync();
+        var hub = new Hub(db, new FakeRuns(A), A, "pod");
+        await hub.StatusAsync("Running");
+        var current = (await db.Sessions.GetByIdAsync("s1"))!;
+        Assert.NotNull(await new RunStops(db.Configuration).ReserveAsync(current, "alice", A, "pod", default));
+        await hub.StatusAsync("Succeeded", "Finished naturally");
+        Assert.Null((await db.Sessions.GetByIdAsync("s1"))!.RunStop);
+    }
+
     [PostgreSqlFact]
     public async Task RoutineUploadsStayWithOneRunAcrossReplicas()
     {
@@ -676,7 +729,7 @@ public class RunReportTests
             if (pod is not null) http.Request.Headers["X-Agent-Pod"] = pod;
             Controller = new InternalController(store, [Chat, Webhook], DispatchProxy.Create<ISessionService, ServiceProxy>(),
                 null!, [], [], null!, null!, browsers, interruptions: new PostgresSessionInterruptionStore(db.Configuration),
-                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this), blocks: blocks ?? new RunBlocks(db.Configuration))
+                completions: new ChatCompletions(db.Configuration), runs: new RunReports(db.Configuration, runs, this), blocks: blocks ?? new RunBlocks(db.Configuration), stops: new RunStops(db.Configuration))
             { ControllerContext = new ControllerContext { HttpContext = http } };
         }
 

@@ -4617,6 +4617,7 @@ public sealed partial class KubernetesSessionService : ISessionService, IExecuti
             : null,
         StartProblem = StartProblem.Describe(phase, r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : r.FailureReason, r.StartProblemAt),
         FailureReason = r.StartFiles?.Expired == true ? StartFiles.TimeoutReason : string.IsNullOrEmpty(r.FailureReason) ? null : SessionStartupFailure.Redact(r.FailureReason),
+        StoppedBy = r.RunStop?.StoppedBy,
         Phase = phase, PodIp = podIp, CreatedAt = r.CreatedAt, Schedule = r.Schedule,
         TimeZone = r.Mode == SessionMode.Scheduled ? r.TimeZone : null,
         NextRunAt = r.Mode == SessionMode.Scheduled ? SessionSchedule.NextRun(r.Schedule, DateTimeOffset.UtcNow, r.TimeZone) : null,

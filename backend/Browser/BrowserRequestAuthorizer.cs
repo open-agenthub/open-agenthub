@@ -3,12 +3,16 @@ using AgentHub.Api.Persistence;
 
 namespace AgentHub.Api.Browser;
 
+public sealed record RunTarget(IPAddress Address, string Launch, string Pod);
+
 public interface IAgentPodIdentityResolver
 {
+    Task<RunTarget?> StopTargetAsync(SessionRecord session, CancellationToken ct) => Task.FromResult<RunTarget?>(null);
+
     Task<bool> IsLiveSessionPodAsync(
         string sessionId, IPAddress sourceIp, CancellationToken ct = default);
 
-    // Generated Job names are valid only for the scheduled credential delivery path.
+    // Scheduled credentials and run controls must also verify the Job and callback token.
     Task<bool> IsLiveScheduledAgentAsync(string sessionId, IPAddress address, string callbackToken, CancellationToken ct)
         => Task.FromResult(false);
 

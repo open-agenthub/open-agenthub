@@ -3166,6 +3166,7 @@ function createCommonServer(options = {}) {
     if (requestPath === '/agenthub/git-credentials') return handleGitCredentialRequest(request, response);
     if (requestPath === '/agenthub/stop-run') {
       if (!tokenMatches(request.headers['x-agent-token'])) return fileError(response, 401, 'unauthorized');
+      if (request.method === 'GET') return sendJson(response, 200, { canStop: mode !== 'interactive' && !!term && !exited && !shuttingDown });
       if (request.method !== 'POST') return fileError(response, 405, 'method');
       const id = request.headers['x-stop-id'];
       const launch = env.AGENTHUB_RUN_UID || env.AGENTHUB_MODEL_LAUNCH;

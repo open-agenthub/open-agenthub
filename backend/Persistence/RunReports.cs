@@ -24,7 +24,7 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
     /// <param name="Blocked">Why the run was blocked (RunBlocks), as read when the notices were written.</param>
     /// <param name="Notices">The completion message per chat platform; null leaves the completions alone.</param>
     public sealed record Report(string Status, IReadOnlyList<(string Platform, string Text)>? Notices, bool EndsInterruption,
-        string? Blocked = null);
+        string? Blocked = null, string? StopId = null);
 
     /// <summary>Whether a report counts, and for which recorded run that was decided; null when none is recorded.</summary>
     public readonly record struct Entry(bool Counts, string? Recorded = null, bool Unrecorded = false);
@@ -52,18 +52,22 @@ public sealed class RunReports(IConfiguration configuration, IScheduledRuns runs
                 question_title = CASE WHEN @ends THEN NULL ELSE question_title END,
                 failure_reason = CASE WHEN NOT @ends THEN failure_reason WHEN @blocked IS NOT NULL THEN @blocked
                     WHEN failure_reason = run_blocked_reason THEN NULL ELSE failure_reason END,
+                run_stop = CASE WHEN @stop IS NOT NULL THEN jsonb_set(run_stop,ARRAY['Confirmed'],'true')
+                    WHEN @ends THEN NULL ELSE run_stop END,
                 run_ended = run_ended OR (@ends AND NOT @unrecorded AND run_uid IS NOT NULL)
             WHERE id = @id AND {Unchanged} AND NOT (@unrecorded AND @ends AND status = @status)
+                AND (@stop IS NULL OR run_stop->>'Id'=@stop)
             RETURNING CASE WHEN run_blocked_uid = run_uid AND NOT @unrecorded THEN run_blocked_reason ELSE '' END
             """, conn, tx))
         {
             Bind(claim, session.Id, entry);
             claim.Parameters.AddWithValue("status", report.Status);
             claim.Parameters.AddWithValue("ends", ends);
+            claim.Parameters.Add(new NpgsqlParameter("stop", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)report.StopId ?? DBNull.Value });
             claim.Parameters.Add(new NpgsqlParameter("blocked", NpgsqlTypes.NpgsqlDbType.Text) { Value = (object?)report.Blocked ?? DBNull.Value });
             if (await claim.ExecuteScalarAsync(ct) is not string blocked) return false;
             // Blocked while the notices were written: they and the status say another end. The pod repeats the report.
-            if (ends && blocked != (report.Blocked ?? "")) throw new RunUnsettledException("the run was blocked meanwhile");
+            if (ends && report.StopId is null && blocked != (report.Blocked ?? "")) throw new RunUnsettledException("the run was blocked meanwhile");
         }
         if (ends && report.EndsInterruption)
         {
