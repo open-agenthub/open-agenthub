@@ -63,6 +63,7 @@ public sealed record ModelCatalogView
     /// or <c>unsupported</c> (ModelSwitchPolicy), and whether this reader may switch at all.</summary>
     public string? SwitchMode { get; init; }
     public bool? CanSwitch { get; init; }
+    public bool? CanSwitchEffort { get; init; }
 }
 
 /// <summary>Who a catalog belongs to: one owner's account (or key, or endpoint) for one agent.</summary>

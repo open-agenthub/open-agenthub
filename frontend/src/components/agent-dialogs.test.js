@@ -4,6 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import NewSessionDialog from './NewSessionDialog.vue'
 import EditSessionDialog from './EditSessionDialog.vue'
 import RoutineBrowserField from './RoutineBrowserField.vue'
+import { resetToasts, toasts } from '../lib/toasts.js'
 import DuplicateSessionDialog from './DuplicateSessionDialog.vue'
 import CredentialsDialog from './CredentialsDialog.vue'
 
@@ -776,6 +777,24 @@ describe('agent-aware session dialogs', () => {
   it('shows no task field when editing an interactive session', () => {
     const wrapper = mount(EditSessionDialog, { props: { session: { ...baseSession, mode: 'Interactive', prompt: 'hello' }, projects: [] }, ...mountOptions })
     expect(wrapper.find('[data-edit-task]').exists()).toBe(false)
+  })
+
+  it.each(['high', null])('requests a best-effort copy and reports a dropped level (%s)', async modelEffort => {
+    resetToasts()
+    mocks.api.duplicateSession.mockResolvedValueOnce({ id: 'copy', modelEffort })
+    const wrapper = mount(DuplicateSessionDialog, {
+      props: { session: { ...baseSession, mode: 'Scheduled', schedule: '0 6 * * *', modelName: 'opus', modelEffort: 'high' }, projects: [] }
+    })
+    await flushPromises()
+    expect(wrapper.get('[data-model-input]').element.value).toBe('opus')
+    await wrapper.get('[data-submit]').trigger('click')
+    await flushPromises()
+    const request = mocks.api.duplicateSession.mock.calls[0][1]
+    expect(request).toMatchObject({ modelName: 'opus', copyModelEffort: true })
+    expect(request.modelEffort).toBeUndefined()
+    expect(toasts.some(item => item.text.includes('default thinking level'))).toBe(!modelEffort)
+    resetToasts()
+    wrapper.unmount()
   })
 
   it('prefills a duplicate’s task as an editable field and requires it for an unattended copy (#724)', async () => {

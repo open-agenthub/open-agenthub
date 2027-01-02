@@ -94,6 +94,7 @@ const form = ref({
   projectId: props.entry.projectId || '',
   mcpConfigJson: '',
   ...defaultAgentForm(),
+  modelEffort: '',
   credentialId: '',
   image: '',
   commitTrailer: null,
@@ -203,6 +204,9 @@ const gitAccess = computed(() => {
   if (!gitPats.value.length) return statusKnown.value ? 'No access token is stored.' : ''
   const chosen = gitPats.value.filter(pat => selectedGitPats.value.includes(pat.id))
   return chosen.length ? `This session can use your Git tokens for ${chosen.map(pat => pat.host).join(', ')}.` : 'This session gets none of your Git tokens.'
+})
+watch(() => [form.value.agent, form.value.authMode, form.value.credentialId, form.value.modelName], (now, before) => {
+  if (now.some((value, i) => value !== before[i])) form.value.modelEffort = ''
 })
 const uiHint = computed(() => UI_OPTIONS.find(u => u.key === form.value.uiMode)?.hint)
 
@@ -467,6 +471,7 @@ async function submit() {
       // preference only picks the view that opens first.
       uiMode: 'terminal',
       ...agentPayload(form.value),
+      ...(form.value.modelEffort ? { modelEffort: form.value.modelEffort } : {}),
       // Null = the default account, resolved at each start; an id pins the session to that login.
       credentialId: form.value.credentialId || null,
       repos: repos.value,
@@ -619,7 +624,7 @@ async function submit() {
         <AgentDecisionCard v-model:agent="form.agent" :auth-mode="form.authMode" @update:auth-mode="chooseBilling"
           :open-claw-api-key-source="form.openClawApiKeySource" @update:open-claw-api-key-source="billingChosen = true; form.openClawApiKeySource = $event" v-model:credential-id="form.credentialId"
           @account-chosen="billingChosen = true"
-          v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName"
+          v-model:model-endpoint-url="form.modelEndpointUrl" v-model:model-name="form.modelName" v-model:model-effort="form.modelEffort"
           :accounts="providerAccounts"
           :mode="form.mode" :credential-status="credentialStatus" :options="agentChoices" />
         </div>

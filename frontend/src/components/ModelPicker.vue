@@ -3,6 +3,7 @@
 // list may be unknown, stale or refused, and a person who knows an id must never be blocked by
 // it. Nothing here switches the chosen model when a list changes.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { levelNames } from '../lib/thinking-levels.js'
 import { api } from '../api.js'
 import { capabilityText, catalogQuery, catalogStatus, modelOptions, unlistedNote } from '../lib/model-catalog.js'
 
@@ -12,11 +13,13 @@ const props = defineProps({
   credentialId: { type: String, default: '' },
   modelEndpointUrl: { type: String, default: '' },
   modelValue: { type: String, default: '' },
+  effort: String,
+  fixedModel: Boolean,
   placeholder: { type: String, default: 'default model' },
   // Injected by tests; the app uses the hub API.
   client: { type: Object, default: () => api }
 })
-const emit = defineEmits(['update:modelValue'])
+const emit = defineEmits(['update:modelValue', 'update:effort'])
 
 const view = ref(null)
 const loading = ref(false)
@@ -27,6 +30,12 @@ const models = computed(() => modelOptions(view.value))
 const status = computed(() => catalogStatus(view.value))
 const unlisted = computed(() => unlistedNote(view.value, props.modelValue))
 const chosen = computed(() => models.value.find(model => model.id === String(props.modelValue || '').trim()) || null)
+const thinking = computed(() => props.effort !== undefined && ['Claude', 'Codex'].includes(props.agent)
+  && props.authMode !== 'CustomEndpoint')
+const levels = computed(() => view.value?.catalog?.state === 'ok' && chosen.value?.id !== 'default'
+  ? (chosen.value?.capabilities?.reasoningEfforts || []).filter(level =>
+    Object.hasOwn(levelNames, level) && (props.agent === 'Codex' || level !== 'ultra')) : [])
+const higher = computed(() => levels.value.filter(level => ['xhigh', 'max', 'ultra'].includes(level)))
 let timer = null
 let generation = 0
 
@@ -68,6 +77,7 @@ async function refresh() {
 // An endpoint URL is typed character by character; one request per pause, not per key.
 watch(() => JSON.stringify(query.value), () => {
   clearTimeout(timer)
+  view.value = null
   if (props.authMode === 'CustomEndpoint') timer = setTimeout(load, 400)
   else load()
 }, { immediate: true })
@@ -76,6 +86,8 @@ onBeforeUnmount(() => clearTimeout(timer))
 
 <template>
   <div class="model-picker" data-model-picker>
+    <span v-if="fixedModel">Model · {{ modelValue }}</span>
+    <template v-else>
     <div class="row">
       <input data-model-input class="mono" :value="modelValue" :list="listId" aria-label="Model"
         :placeholder="placeholder" autocomplete="off" spellcheck="false"
@@ -95,6 +107,23 @@ onBeforeUnmount(() => clearTimeout(timer))
         </button>
       </li>
     </ul>
+    </template>
+    <template v-if="thinking">
+      <small v-if="!modelValue.trim() || modelValue === 'default'">Choose a named model to save a thinking level with it.</small>
+      <template v-else-if="levels.length || effort">
+        <label>Thinking effort
+          <select :value="effort" data-start-effort @change="emit('update:effort', $event.target.value)">
+            <option value="">CLI default</option>
+            <option v-if="effort && !levels.includes(effort)" :value="effort" disabled>{{ levelNames[effort] }} (not listed)</option>
+            <option v-for="level in levels.filter(l => !higher.includes(l))" :key="level" :value="level">{{ levelNames[level] }}</option>
+            <optgroup v-if="higher.length" label="Uses much more of your allowance">
+              <option v-for="level in higher" :key="level" :value="level">{{ levelNames[level] }}</option>
+            </optgroup>
+          </select>
+        </label>
+        <small>Higher levels take longer and use more of your allowance.</small>
+      </template>
+    </template>
     <small class="status" :class="status.tone" data-model-status aria-live="polite">{{ status.text }}</small>
     <small v-if="unlisted" class="status warn" data-model-unlisted>{{ unlisted }}</small>
     <small v-if="notice" class="status warn" data-model-notice>{{ notice }}</small>
@@ -102,6 +131,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 </template>
 
 <style scoped>
+label { display: block; margin-top: var(--space-2, 6px); }
 .row { display: flex; gap: 6px; }
 .row input { flex: 1 1 auto; min-width: 0; }
 .ghost { flex: 0 0 auto; padding: 6px 10px; border: 1px solid var(--border-2); border-radius: 8px; background: none; color: var(--muted-3); font-size: 12px; }

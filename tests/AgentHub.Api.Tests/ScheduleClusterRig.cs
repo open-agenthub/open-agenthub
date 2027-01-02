@@ -340,6 +340,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
             case "test":
                 if (parent[key]!.ToJsonString() != op["value"]!.ToJsonString()) throw new InvalidOperationException("test failed");
                 break;
+            case "remove" when parent is JsonArray items: items.RemoveAt(int.Parse(key)); break;
             case "remove": parent.AsObject().Remove(key); break;
             default:
                 if (parent is JsonArray all && key == "-") all.Add(op["value"]!.DeepClone());
@@ -363,7 +364,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         ISessionSecretCopyLock? copyLock = null, ILogger<KubernetesSessionService>? log = null, ISessionExpiryLock? lifecycle = null,
         AgentHub.Api.Ee.Sharing.ISessionMcpPolicyReader? policies = null, IProjectStore? projectStore = null, ISessionStartMarker? startMarker = null,
         ISessionInterruptionStore? interruptions = null, Microsoft.Extensions.Hosting.IHostApplicationLifetime? lifetime = null,
-        RepositorySettingsChoices? settingsChoices = null, SessionDefaultsStore? defaults = null, bool savedState = false)
+        RepositorySettingsChoices? settingsChoices = null, SessionDefaultsStore? defaults = null, bool savedState = false, IModelCatalogStore? catalogs = null)
     {
         var sources = RuntimeProofProxy.Make<IEphemeralApiMcpStore>((method, args) =>
         {
@@ -417,7 +418,7 @@ internal sealed class ScheduleClusterRig : IAsyncDisposable
         }), browsers, RuntimeProofProxy.Make<IGitAuthService>(),
             new UsageLimitService(RuntimeProofProxy.Make<IUsageStore>(), RuntimeProofProxy.Make<IPersonalUsageLimitSource>(), []),
             new AllowAllAgentsProvider(), new LibraryAccessService(McpServers, new InMemorySkillStore(), McpShares, new FakeEnterpriseLicense(true)), McpServers, sources, McpTokens,
-            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, interruptions: interruptions, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster, settingsChoices: settingsChoices, defaults: defaults, lifetime: lifetime);
+            log ?? NullLogger<KubernetesSessionService>.Instance, secretCopyLock: copyLock, startMarker: startMarker, interruptions: interruptions, mcpPolicies: policies, runtimeUpdateLock: lifecycle ?? (database is null ? new OpenLock() : new PostgresSessionExpiryLock(database.Configuration)), cluster: _cluster, switchCatalogs: catalogs, settingsChoices: settingsChoices, defaults: defaults, lifetime: lifetime);
     }
 
     public List<bool> ScheduleGoneAtBrowserStop { get; } = [];

@@ -88,6 +88,32 @@ public class ModelDiscoveryTests
         Assert.DoesNotContain(none.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_NAME");
     }
 
+    [Theory]
+    [InlineData(AgentKind.Claude)]
+    [InlineData(AgentKind.Codex)]
+    public void ReplacementPodGetsTheConfirmedPair(AgentKind agent)
+    {
+        var record = Record(agent, AgentAuthMode.ApiKey, "model-x");
+        record.ModelEffort = "high";
+        var request = new CreateSessionRequest { Agent = agent, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Interactive };
+        var pod = AgentPodSpecFactory.Build(record, request, Context());
+        Assert.Equal("high", Assert.Single(pod.Containers[0].Env, e => e.Name == "AGENTHUB_MODEL_EFFORT").Value);
+    }
+
+    [Fact]
+    public void OnlyFreshAccountEvidenceDropsAnUnavailableLevel()
+    {
+        var record = Record(AgentKind.Codex, AgentAuthMode.ApiKey, "model-x");
+        record.ModelEffort = "high";
+        var now = DateTimeOffset.UtcNow;
+        var stored = new StoredModelCatalog(Catalog("other"), now);
+        Assert.True(ModelSwitchPolicy.DropEffort(record, stored, now));
+        Assert.False(ModelSwitchPolicy.DropEffort(record, null, now));
+        Assert.False(ModelSwitchPolicy.DropEffort(record, stored, now.AddDays(2)));
+        var model = new CatalogModel { Id = "model-x", Capabilities = new() { ReasoningEfforts = ["high"] } };
+        Assert.False(ModelSwitchPolicy.DropEffort(record, new(Catalog() with { Models = [model] }, now), now));
+    }
+
     // ---------- keys and owners ----------
 
     [Fact]
@@ -318,6 +344,66 @@ public class ModelDiscoveryTests
     }
 
     // ---------- fakes ----------
+
+    [PostgreSqlFact]
+    public async Task ScheduledEffortFollowsTheNamedModelIntoTheNextRun()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        rig.Record.ModelName = "opus";
+        rig.Record.ModelEffort = "high";
+        rig.Record.ProjectId = null;
+        await db.Sessions.UpsertAsync(rig.Record);
+        Assert.Equal("high", (await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
+        var catalogs = new Store();
+        var model = new CatalogModel { Id = "opus", Capabilities = new() { ReasoningEfforts = ["high", "max"] } };
+        await catalogs.PutAsync(ModelCatalogKey.ForSession(rig.Record), Catalog() with { Models = [model] }, DateTimeOffset.UtcNow);
+        var service = rig.CreateService(db, catalogs: catalogs);
+        await Assert.ThrowsAsync<ArgumentException>(() => service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "medium" }));
+        var info = await service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "max" });
+        Assert.Equal("max", info.ModelEffort);
+        Assert.Equal("max", rig.TemplateEnvValue("AGENTHUB_MODEL_EFFORT"));
+        Assert.Equal("max", (await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
+        await service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "high" });
+        Assert.Equal("high", rig.TemplateEnvValue("AGENTHUB_MODEL_EFFORT"));
+        await service.UpdateSessionAsync("owner", "sid", new() { ModelEffort = "" });
+        Assert.DoesNotContain("AGENTHUB_MODEL_EFFORT", rig.TemplateEnvNames);
+        Assert.Null((await db.Sessions.GetAsync("owner", "sid"))!.ModelEffort);
+    }
+
+    [PostgreSqlFact]
+    public async Task DuplicateKeepsAnOfferedLevelButOnlyAnExplicitRequestRequiresIt()
+    {
+        await using var db = await PostgresSharingDatabase.CreateAsync();
+        await using var rig = await ScheduleClusterRig.Start();
+        var catalogs = new Store();
+        var hub = rig.CreateService(db, catalogs: catalogs);
+        await hub.StoreCredentialsAsync("owner", new UserCredentials { AnthropicApiKey = "test-key" });
+        var model = new CatalogModel { Id = "opus", Capabilities = new() { ReasoningEfforts = ["high"] } };
+        var key = ModelCatalogKey.ForSession(rig.Record);
+        await catalogs.PutAsync(key, Catalog() with { Models = [model] }, DateTimeOffset.UtcNow);
+        var original = await hub.CreateSessionAsync("owner", new() { Title = "Original", Prompt = "Go",
+            Agent = AgentKind.Claude, AuthMode = AgentAuthMode.ApiKey, Mode = SessionMode.Scheduled,
+            Schedule = "0 6 * * *", ModelName = "opus", ModelEffort = "high" });
+        var copy = new DuplicateSessionRequest("Copy", null, false, CopyModelEffort: true);
+        Assert.Equal("high", (await hub.DuplicateSessionAsync("owner", original.Id, copy)).ModelEffort);
+        Assert.Null((await hub.DuplicateSessionAsync("owner", original.Id, copy with { ModelName = "sonnet" })).ModelEffort);
+        await catalogs.PutAsync(key, Catalog("opus"), DateTimeOffset.UtcNow);
+        Assert.Null((await hub.DuplicateSessionAsync("owner", original.Id, copy)).ModelEffort);
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            hub.DuplicateSessionAsync("owner", original.Id, copy with { ModelEffort = "high" }));
+    }
+
+    [Fact]
+    public void ACopyOnlyUsesAnExplicitThinkingLevel()
+    {
+        var source = Record(AgentKind.Codex, AgentAuthMode.ApiKey, "one");
+        source.ModelEffort = "high";
+        var copy = new DuplicateSessionRequest("Copy", null, false);
+        Assert.Null(SessionDuplication.CopyableRequest(source, copy).ModelEffort);
+        var changed = SessionDuplication.CopyableRequest(source, copy with { ModelName = "two", ModelEffort = "low" });
+        Assert.Equal(("two", "low"), (changed.ModelName, changed.ModelEffort));
+    }
 
     private static ModelCatalog Catalog(params string[] ids) =>
         new() { State = "ok", Verified = true, Models = ids.Select(id => new CatalogModel { Id = id }).ToList() };

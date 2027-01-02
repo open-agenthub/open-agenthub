@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using AgentHub.Api.Models;
 using AgentHub.Api.Services;
 using Npgsql;
@@ -8,7 +9,8 @@ using NpgsqlTypes;
 namespace AgentHub.Api.Persistence;
 
 public sealed record ProviderSwitchTarget(AgentKind Agent, AgentAuthMode AuthMode, string? CredentialId,
-    string? ModelEndpointUrl, string? ModelName);
+    string? ModelEndpointUrl, string? ModelName,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ModelEffort = null);
 public sealed record ProviderSwitchRequest(Guid RequestId, string SessionId, long SourceGeneration,
     AgentKind SourceAgent, string SourcePodUid, string? ClaimUid, ProviderSwitchTarget Target, string Handover, string? ReviewHash = null,
     RepositoryCheckpoint? Repositories = null);
@@ -204,7 +206,7 @@ public sealed class PostgresProviderSwitchStore(IConfiguration configuration, IE
             throw new InvalidOperationException("Source approvals are still pending; resolve them before target admission.");
         await using (var update = new NpgsqlCommand("""
             UPDATE sessions SET agent=@agent,auth_mode=@auth,credential_id=@credential,resolved_credential_id=@credential,
-                model_endpoint_url=@endpoint,model_name=@model,agent_session_id=@native,callback_token=@token,
+                model_endpoint_url=@endpoint,model_name=@model,model_effort=@effort,agent_session_id=@native,callback_token=@token,
                 execution_generation=execution_generation+1,status='Pending',question_pending=FALSE,question_open=FALSE,question_title=NULL
             WHERE id=@id AND owner=@owner AND execution_generation=@generation AND provider_switch_pending
             """, connection, transaction))
@@ -214,6 +216,7 @@ public sealed class PostgresProviderSwitchStore(IConfiguration configuration, IE
             update.Parameters.AddWithValue("agent", request.Target.Agent.ToString()); update.Parameters.AddWithValue("auth", request.Target.AuthMode.ToString());
             update.Parameters.AddWithValue("credential", (object?)request.Target.CredentialId ?? DBNull.Value);
             update.Parameters.AddWithValue("endpoint", (object?)request.Target.ModelEndpointUrl ?? DBNull.Value);
+            update.Parameters.AddWithValue("effort", (object?)request.Target.ModelEffort ?? DBNull.Value);
             update.Parameters.AddWithValue("model", (object?)request.Target.ModelName ?? DBNull.Value);
             update.Parameters.AddWithValue("native", Guid.NewGuid().ToString());
             update.Parameters.AddWithValue("token", Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant());

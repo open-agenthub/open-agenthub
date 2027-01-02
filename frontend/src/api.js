@@ -76,11 +76,11 @@ async function reqStatus(method, path, body) {
 }
 // A switch is refused with a code and, when the agent sent one, its own line (#478); both are
 // shown in the picker, so they are kept apart instead of folded into the message.
-async function switchSessionModel(id, model) {
-  const res = await send(`/api/sessions/${encodeURIComponent(id)}/model`, {
+async function switchSessionModel(id, model, effort) {
+  const res = await send(`/api/sessions/${encodeURIComponent(id)}/model${effort ? '/effort' : ''}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...(await authHeaders()) },
-    body: JSON.stringify({ model })
+    body: JSON.stringify({ model, effort })
   })
   if (res.status === 401) handle401()
   const body = await res.json().catch(() => ({}))

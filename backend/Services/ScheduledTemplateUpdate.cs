@@ -18,6 +18,22 @@ public static class ScheduledTemplateUpdate
         Field("AGENTHUB_POD_UID", "metadata.uid")
     ];
 
+    /// <summary>Change only the next runs. The current pod keeps its original task and level.</summary>
+    public static IEnumerable<object> EffortOperations(V1PodSpec spec, string? level)
+    {
+        const string name = "AGENTHUB_MODEL_EFFORT";
+        var container = spec.Containers.ToList().FindIndex(c => c.Name == "agent");
+        if (container < 0 || spec.Containers[container].Env is not { Count: > 0 } env)
+            throw new InvalidOperationException("The schedule has no agent environment.");
+        var index = env.ToList().FindIndex(e => e.Name == name);
+        var path = $"/spec/jobTemplate/spec/template/spec/containers/{container}/env/";
+        if (level is not null)
+            yield return new { op = "add", path = path + (index < 0 ? "-" : index + "/value"),
+                value = index < 0 ? (object)new V1EnvVar { Name = name, Value = level } : level };
+        else if (index >= 0)
+            yield return new { op = "remove", path = path + index };
+    }
+
     /// <summary>JSON Patch operations that add what the template lacks. What it has stays as it is.</summary>
     public static IReadOnlyList<object> Operations(V1PodSpec spec)
     {

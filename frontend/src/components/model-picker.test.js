@@ -62,3 +62,19 @@ describe('model picker', () => {
     expect(wrapper.get('[data-model-status]').text()).toMatch(/built-in models/)
   })
 })
+
+it('requires a named model and separates expensive choices for unattended starts', async () => {
+  const view = structuredClone(listed)
+  view.catalog.models[0].capabilities.reasoningEfforts.push('max')
+  const wrapper = mount(ModelPicker, { props: { agent: 'Codex', authMode: 'ApiKey', effort: '',
+    client: client({ modelCatalog: async () => view }) } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('Choose a named model')
+  await wrapper.setProps({ modelValue: 'gpt-6-luna', fixedModel: true })
+  expect(wrapper.get('optgroup').text()).toBe('Max')
+  expect(wrapper.text()).toContain('more of your allowance')
+  await wrapper.get('select').setValue('max')
+  expect(wrapper.emitted('update:effort')).toEqual([['max']])
+  await wrapper.setProps({ agent: 'Cursor' })
+  expect(wrapper.find('[data-start-effort]').exists()).toBe(false)
+})

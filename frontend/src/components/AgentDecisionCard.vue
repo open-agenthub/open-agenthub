@@ -19,11 +19,12 @@ const props = defineProps({
   accounts: { type: Object, default: () => ({}) },
   credentialId: { type: String, default: '' },
   modelEndpointUrl: { type: String, default: '' },
+  modelEffort: String,
   modelName: { type: String, default: '' },
   options: { type: Array, default: null }
 })
 const emit = defineEmits(['update:agent', 'update:authMode', 'update:openClawApiKeySource', 'update:credentialId',
-  'update:modelEndpointUrl', 'update:modelName', 'account-chosen'])
+  'update:modelEndpointUrl', 'update:modelName', 'update:modelEffort', 'account-chosen'])
 const showEndpoint = computed(() => props.authMode === 'CustomEndpoint')
 // The endpoint group carries its own model field; every other mode gets the picker on its own.
 const showModel = computed(() => !showEndpoint.value && supportsModelChoice(props.agent))
@@ -117,6 +118,7 @@ function chooseAgent(agent) {
     <div v-if="showModel" class="decision-group source-group" data-model-choice>
       <div class="decision-label">Model</div>
       <ModelPicker :agent="agent" :auth-mode="authMode" :credential-id="credentialId" :model-value="modelName"
+        :effort="modelEffort" @update:effort="$emit('update:modelEffort', $event)"
         placeholder="empty = the CLI's default" @update:model-value="$emit('update:modelName', $event)" />
     </div>
     <p class="readiness" :class="{ ready: readiness.ready }" data-readiness aria-live="polite">{{ readiness.text }}</p>

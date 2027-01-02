@@ -41,7 +41,7 @@ export async function startMock({ slowMs = 10_000 } = {}) {
       const lastUserText = (typeof content === 'string' ? content
         : Array.isArray(content) ? content.map(part => part?.text || '').join('\n') : '').slice(-300)
       const entry = { at: new Date().toISOString(), url: req.url.split('?')[0], model: json.model, stream: !!json.stream,
-        markerInRequest: text.includes(MARKER), lastUserText }
+        markerInRequest: text.includes(MARKER), lastUserText, effort: json.output_config?.effort ?? json.reasoning?.effort }
       entries.push(entry)
       const delay = lastUser.includes(SLOW) ? slowMs : 0
       setTimeout(() => answer(req, res, json, entry), delay)

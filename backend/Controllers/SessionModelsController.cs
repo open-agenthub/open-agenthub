@@ -48,7 +48,8 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
         return Ok(ModelCatalogSanitizer.View(stored, _time.GetUtcNow(), session.ModelName) with
         {
             SwitchMode = ModelSwitchPolicy.ModeFor(session),
-            CanSwitch = canProbe
+            CanSwitch = canProbe,
+            CanSwitchEffort = canProbe && ModelSwitchPolicy.SupportsEffort(session, "high")
         });
     }
 
@@ -58,6 +59,12 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
     /// for the next start. Owners and collaborators only — collaborators already type into the
     /// terminal, where the CLI's own /model does the same. Viewers read the current model.
     /// </summary>
+    [HttpPost("~/api/sessions/{id}/model/effort")]
+    public Task<IActionResult> SwitchEffort(string id, [FromBody] ModelSwitchRequest request, CancellationToken ct) =>
+        string.IsNullOrWhiteSpace(request?.Effort)
+            ? Task.FromResult<IActionResult>(BadRequest(new { error = "invalid_effort" }))
+            : Switch(id, request, ct);
+
     [HttpPost("~/api/sessions/{id}/model")]
     public async Task<IActionResult> Switch(string id, [FromBody] ModelSwitchRequest request, CancellationToken ct)
     {
@@ -72,7 +79,7 @@ public sealed class SessionModelsController(ISessionAccessService access, ISessi
         if (switcher is null) return StatusCode(503, new { error = "model_switch_unavailable" });
         try
         {
-            return Ok(await switcher.SwitchAsync(session, request?.Model, ct));
+            return Ok(await switcher.SwitchAsync(session, request?.Model, ct, request?.Effort));
         }
         catch (ModelSwitchRefusedException refused)
         {

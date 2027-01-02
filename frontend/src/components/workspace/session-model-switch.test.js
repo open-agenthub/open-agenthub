@@ -421,3 +421,55 @@ describe('closing the picker', () => {
     wrapper.unmount()
   })
 })
+
+describe('live thinking effort', () => {
+  function account() {
+    const view = catalog()
+    view.canSwitchEffort = true
+    view.catalog.models[0].capabilities = { reasoningEfforts: ['low', 'high', 'max', 'persistent'] }
+    return client({ sessionModels: vi.fn().mockResolvedValue(view),
+      switchSessionModel: vi.fn().mockResolvedValue({ mode: 'live', model: session.modelName, effort: 'high' }) })
+  }
+
+  it.each([['Claude', 'opus'], ['Codex', 'gpt-6-sol']])('names the model saved from the %s default', async (agent, id) => {
+    const model = { id, resolvedId: id, capabilities: { reasoningEfforts: ['low', 'high'] } }
+    const models = agent === 'Claude'
+      ? [{ ...model, id: 'default', isDefault: true }, model] : [{ ...model, isDefault: true }]
+    const view = catalog({ canSwitchEffort: true, selected: null })
+    view.catalog.models = models
+    const api = client({ sessionModels: vi.fn().mockResolvedValue(view),
+      switchSessionModel: vi.fn().mockResolvedValue({ mode: 'live', model: id, effort: 'high' }) })
+    const wrapper = await opened({ session: { ...session, modelName: null, agent }, client: api, effort: 'low' })
+    expect(wrapper.text()).toContain('also saves ' + id)
+    await wrapper.get('[data-model-effort]').setValue('high')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', id, 'high')
+    wrapper.unmount()
+  })
+
+  it('only shows a level confirmed by the current terminal', async () => {
+    const api = account()
+    const wrapper = await opened({ session, client: api, effort: 'low' })
+    const select = wrapper.get('[data-model-effort]')
+    expect(select.element.value).toBe('low')
+    expect(select.text()).not.toContain('persistent')
+    await select.setValue('high')
+    await flushPromises()
+    expect(api.switchSessionModel).toHaveBeenCalledWith('s1', session.modelName, 'high')
+    await wrapper.setProps({ effort: 'max' })
+    expect(select.element.value).toBe('max')
+    await wrapper.setProps({ effort: null })
+    expect(select.element.value).toBe('')
+    await wrapper.setProps({ busy: 'turn_running' })
+    expect(select.element.disabled).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('hides the control for old images and unsupported agents', async () => {
+    const wrapper = await opened({ session, client: account() })
+    expect(wrapper.find('[data-model-effort]').exists()).toBe(false)
+    await wrapper.setProps({ effort: 'high', session: { ...session, agent: 'Cursor' } })
+    expect(wrapper.find('[data-model-effort]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})
