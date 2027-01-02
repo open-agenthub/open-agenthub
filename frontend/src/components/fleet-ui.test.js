@@ -359,7 +359,7 @@ describe('messaging the agent from the session view', () => {
       expect(toggle.exists()).toBe(offered)
       if (offered) await toggle.trigger('click')
       expect(wrapper.find('[data-send-message-form]').exists()).toBe(offered)
-      expect(wrapper.text().includes('You can stop the run')).toBe(offered)
+      expect(wrapper.text().includes('Check the chat for how to stop the run')).toBe(offered)
     })
 
   // Where the button is not there: the run has not started, waits for its files, or was stopped.
