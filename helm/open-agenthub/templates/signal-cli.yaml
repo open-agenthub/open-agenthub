@@ -46,6 +46,24 @@ spec:
         seccompProfile: { type: RuntimeDefault }
         # Group-own the PVC for the signal-api user (uid/gid 1000 in the image).
         fsGroup: 1000
+      initContainers:
+        # A newer signal-cli raises the account files and an older one then refuses them, so a rollback would need a new
+        # registration. This keeps one copy from before, on the same volume; see docs/chat-relay.md for the way back.
+        - name: keep-account
+          image: {{ .Values.chat.signal.image | quote }}
+          command: ["/bin/sh", "-c", {{ .Files.Get "files/keep-signal-account.sh" | toJson }}]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: data, mountPath: /home/.local/share/signal-cli }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { cpu: 500m, memory: 128Mi }
       containers:
         - name: signal-cli
           image: {{ .Values.chat.signal.image | quote }}
