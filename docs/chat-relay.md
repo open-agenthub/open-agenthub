@@ -401,7 +401,9 @@ repetition for both. A copy could take the place again, and the person's own mes
 At most 100 copies wait for one person and chat; more are dropped with a line in the log.
 
 `chat_completions.failed` marks a waiting notice as a failure, for people who get failures but no results. A hub of the
-version before does not write it. Without the mark the notice counts as a result, so nobody gets more than they chose.
+version before does not write it. Without the mark the notice counts as a result, and people who chose failures only do not get it.
+There is one exception to what they chose: a result and a failure reported within the same three seconds become one
+notice. It counts as a failure, so they get the text of the result with it. Dropping the notice would lose the failure.
 
 In Slack the parts of a long message follow in the thread of the first one. Only the first has buttons and a receipt:
 a reply in the thread names no part. Parts beside each other would leave open which one a reply belongs to.

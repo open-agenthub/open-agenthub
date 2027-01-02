@@ -1,4 +1,3 @@
-using AgentHub.Api.Chat.Telegram;
 // -----------------------------------------------------------------------------
 // Open AgentHub Enterprise Edition — Slack integration.
 // Part of the Enterprise Edition; NOT covered by the AGPL-3.0 license of the
@@ -6,6 +5,7 @@ using AgentHub.Api.Chat.Telegram;
 // (see ee/LICENSE); a valid subscription is required for production use.
 // -----------------------------------------------------------------------------
 using AgentHub.Api.Chat;
+using AgentHub.Api.Chat.Telegram;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -211,10 +211,12 @@ public sealed class SlackClient : ISlackUserEmails
             var resp = await Client(_opts.BotToken).PostAsJsonAsync("https://slack.com/api/" + method, body, ct);
             if (resp.StatusCode != System.Net.HttpStatusCode.TooManyRequests ||
                 TelegramClient.Pause(After(resp), attempt, waited, current is not null) is not { } pause) return resp;
+            // Before the wait: it can be cancelled, and the check can fail.
+            resp.Dispose();
             await Task.Delay(pause, ct);
             waited += pause;
-            if (current is not null && !await current()) return resp;
-            resp.Dispose();
+            if (current is not null && !await current())
+                return new(System.Net.HttpStatusCode.TooManyRequests) { Content = new StringContent("""{"ok":false,"error":"no_longer_wanted"}""") };
         }
     }
 
