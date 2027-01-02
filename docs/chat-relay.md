@@ -230,6 +230,34 @@ address. `SignalClient` therefore has an HTTP client without them, as the one fo
 `tests/SignalServiceProof` runs the hub against the real service program, because a stand-in that answered with a
 number had hidden this.
 
+## Updating the Signal service, and the way back (#1166)
+
+signal-cli 0.14.8 and later raise the account files when they open them (account file 10 to 11, database 27 to 32 with the
+version in image 0.102). An older one then refuses the account: "Config file was created by a more recent version". A
+rollback of the chart alone would therefore end in a new registration of the number.
+
+So the init container `keep-account` (`helm/open-agenthub/files/keep-signal-account.sh`) copies `data` to
+`data-before-0.14.8` on the same volume before the newer version starts for the first time. It does so only if there is
+an account in the older format and the image holds a signal-cli that would raise it. It never overwrites a copy, and a
+copy counts only once it is complete and on the disk. The copy holds the keys of the account, with the same owner and
+rights as the original.
+
+If the copy fails, the service does not start and the log of `keep-account` names the reason; the account is unchanged.
+With too little room, enlarge the volume (`chat.signal.storage`) or go back to the image before.
+
+The way back:
+
+1. Scale `agenthub-signal-cli` to 0. Two versions must never use the account at the same time.
+2. On the volume, rename `data` to `data-after`, and `data-before-0.14.8` to `data`.
+3. Roll back the chart, or set `chat.signal.image` to the image before.
+
+Messages since the update have moved the encryption keys on, so some chats may be unreadable for a while after going back
+to an old copy. This was not tried with a registered number. Delete `data-before-0.14.8` once the new version has worked
+for some days: its use falls with every message, and it holds keys.
+
+Rejected: only a warning in the release notes, which most people would read after the rollback has failed. A copy at
+every start was rejected too, because it would replace the one from before the update with files already raised.
+
 ## Completion delivery (#656)
 
 A question used to be the only event that could open a conversation. A job that ran
