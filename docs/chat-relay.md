@@ -591,7 +591,9 @@ could deliver twice. Rate limits need time, and an identity or registration prob
 A failed message does not disable a connection. Sending the warning through the same chat could loop.
 
 The session shows the latest Signal outcome to its recipient only, including a Collaborator receiving
-copies. A question warning belongs to the exact pending question. A fallback after a missing part is
+copies. A question warning belongs to the exact pending question. Remember its ID when clearing the
+pending flag so another request cannot bring back the warning. Clearing the chat question itself
+would take away the ability to answer it from chat when someone opens the session. A fallback after a missing part is
 not another delivery. Use the send start time to order outcomes, assuming clocks on the hub replicas
 are in sync. Reading the database clock before each send would add a round trip to every part.
 

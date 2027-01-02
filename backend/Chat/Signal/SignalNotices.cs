@@ -39,7 +39,7 @@ public sealed class SignalNotices(IConfiguration configuration, SignalOptions op
                     CASE WHEN $7 IS NOT NULL AND $5 <> 'sent' THEN $5 || '-question' ELSE $5 END,$6,$8,$7
                 FROM app_users u CROSS JOIN sessions s
                 WHERE s.id=$1 AND s.owner=$2 AND u.owner=$3 AND u.signal_number=$4 AND u.signal_enabled AND u.signal_verified
-                  AND ($7 IS NULL OR (s.question_pending AND s.chat_question=$7))
+                  AND ($7 IS NULL OR (s.question_pending AND s.chat_question=$7 AND s.cleared_chat_question IS DISTINCT FROM $7))
                   AND ($8 IS NULL OR EXISTS (SELECT 1 FROM decision_requests d WHERE d.id=$8
                       AND d.session_id=s.id AND d.owner=s.owner AND d.status='pending'))
                 ON CONFLICT (recipient,session_id) DO UPDATE SET owner=excluded.owner,outcome=excluded.outcome,sent_at=excluded.sent_at,
@@ -81,7 +81,8 @@ public sealed class SignalNotices(IConfiguration configuration, SignalOptions op
                   AND (n.decision_id IS NULL OR EXISTS (SELECT 1 FROM decision_requests d
                       WHERE d.id=n.decision_id AND d.session_id=s.id AND d.owner=s.owner AND d.status='pending'
                         AND (d.deadline_at IS NULL OR d.deadline_at > now())))
-                  AND (n.question_id IS NULL OR (s.question_pending AND s.chat_question=n.question_id))
+                  AND (n.question_id IS NULL OR (s.question_pending AND s.chat_question=n.question_id
+                      AND s.cleared_chat_question IS DISTINCT FROM n.question_id))
                 """);
             cmd.Parameters.AddWithValue(person);
             cmd.Parameters.AddWithValue(ids);

@@ -389,6 +389,8 @@ public partial class SharedTelegramTests
         Assert.Equal("failed-question", (await read.ReadAsync("one", ["s"], Ct))["s"]);
         await db.Sessions.SetQuestionPendingAsync("s", false, Ct);
         Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
+        await db.Sessions.SetQuestionPendingAsync("s", true, Ct);
+        Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
         await db.Sessions.AskAsync("s", Guid.NewGuid(), Ct);
         Assert.Empty(await read.ReadAsync("one", ["s"], Ct));
     }
@@ -414,6 +416,7 @@ public partial class SharedTelegramTests
         var first = Guid.NewGuid();
         await db.Sessions.AskAsync("s", first, Ct);
         await db.Sessions.SetQuestionPendingAsync("s", false, Ct);
+        await db.Sessions.SetQuestionPendingAsync("s", true, Ct);
         await read.RecordAsync("s", "owner", "one", NumberOne, DateTime.UtcNow, default, first);
         await db.Sessions.AskAsync("s", Guid.NewGuid(), Ct);
         await read.RecordAsync("s", "owner", "one", NumberOne, DateTime.UtcNow, default, first);
